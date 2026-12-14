@@ -228,3 +228,30 @@ test('CLI summary keeps links, images and HTML inside code even when validation 
     ].join('\n'));
   }
 });
+
+test('empty shard receipts are accepted when the remaining shards cover every suite', () => {
+  const manifest = {
+    version: 1,
+    entries: { 'suite-0.mjs': { kind: 'suite' }, 'suite-1.mjs': { kind: 'suite' } },
+  };
+  const zeroCounts = { passed: 0, flaky: 0, failed: 0, timed_out: 0, quarantined_failed: 0, quarantined_passed: 0 };
+  const emptyReceipt = { exit_status: 0, commit: SHA, counts: zeroCounts, suites: [] };
+  const receipts = [
+    { exit_status: 0, commit: SHA, counts: { ...zeroCounts, passed: 1 }, suites: [{ file: 'suite-0.mjs', seconds: 1, attempts: 1, status: 'passed' }] },
+    { exit_status: 0, commit: SHA, counts: { ...zeroCounts, passed: 1 }, suites: [{ file: 'suite-1.mjs', seconds: 1, attempts: 1, status: 'passed' }] },
+    clone(emptyReceipt),
+    clone(emptyReceipt),
+    clone(emptyReceipt),
+    clone(emptyReceipt),
+  ];
+  assert.equal(checkReceipts(manifest, receipts, SHA), 2);
+  const badStatus = clone(receipts);
+  badStatus[2].exit_status = 1;
+  assert.throws(() => checkReceipts(manifest, badStatus, SHA), /exit_status must be 0/);
+  const badCounts = clone(receipts);
+  badCounts[2].counts.passed = 1;
+  assert.throws(() => checkReceipts(manifest, badCounts, SHA), /counts do not match/);
+  const missingSuite = clone(receipts);
+  missingSuite[1] = clone(emptyReceipt);
+  assert.throws(() => checkReceipts(manifest, missingSuite, SHA), /Missing suites: suite-1\.mjs/);
+});

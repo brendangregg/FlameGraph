@@ -26,6 +26,13 @@ End users (the packaged desktop app) never touch these.
 # Full Python suite (1423 tests as of 1.5.0)
 ./run-tests.sh
 
+# Selected tests for local changes
+scripts/check_fast.sh
+
+# Or compute and run affected Python tests directly
+python3 scripts/affected.py --python-out local/selected-tests.txt
+./run-tests.sh --only-from local/selected-tests.txt
+
 # Specific modules
 python3 -m unittest discover -s test -p "test_advisor.py" -v
 python3 -m unittest discover -s test -p "test_slice1_contracts.py" -v
@@ -35,7 +42,11 @@ python3 -m unittest discover -s test -p "test_teach.py" -v
 
 Every new feature or logic change **must** include tests. The Python suite is the primary correctness gate. **For lesson `.js` changes**, also run the headless animation harness — Python tests cannot catch runtime bugs in the embedded JavaScript.
 
+Every new source file (`myflames/` or `apps/workspace/src/`), `test/test_*.py` module and `scripts/workspace-suites.json` suite must also be assigned to a module in `scripts/modules.json` (checked by `python3 scripts/module_graph.py check`).
+
 ## Project structure
+
+Source files, scripts and tests are grouped in `scripts/modules.json` across five dependency layers (`core`, `platform`, `feature`, `shell` and `tooling`); see [Module map and test selection](docs/DEVELOPER_REFERENCE.md#module-map-and-test-selection).
 
 ```
 myflames/

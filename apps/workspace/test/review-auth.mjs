@@ -24,7 +24,7 @@ payload = {'connection': c, 'connection_id': 41, 'mode': 'connection', 'confirme
 print(json.dumps({'launch': s.launch_url, 'payload': payload}), flush=True)
 s.serve_forever()`;
   const proc = spawn(process.env.PYTHON || 'python3', ['-c', code, path.join(home, `workspace-${ttl}.sqlite3`), String(ttl)], {
-    cwd: root, env: { ...process.env, HOME: home, USERPROFILE: home, MYFLAMES_SECRET_BACKEND: 'vault', PYTHONPATH: `${root}/test:${root}` },
+    cwd: root, env: { ...process.env, HOME: home, USERPROFILE: home, MYFLAMES_SECRET_BACKEND: 'vault', PYTHONPATH: [`${root}/test`, root, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
   });
   processes.push(proc);
   return new Promise((resolve, reject) => {

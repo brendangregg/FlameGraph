@@ -8,11 +8,18 @@
 # changed against `git merge-base HEAD origin/master` plus staged, unstaged
 # and untracked files are checked. With neither, print usage and exit 2.
 #
-# Steps (each prints one PASS/FAIL line, details on the lines above it):
-#   python-tests        test/test_<m>.py for each changed myflames/<m>.py,
-#                       and each changed test/test_*.py itself, each in its
-#                       own throwaway HOME with MYFLAMES_SECRET_BACKEND=vault
-#                       and MYFLAMES_LIVE_DOCKER=0, up to 4 at a time.
+# Steps (each prints one PASS/FAIL/SKIP line, details on the lines above it):
+#   python-tests        selects test modules via scripts/affected.py (impact
+#                       map controlled by MYFLAMES_CHECK_FAST_IMPACT below) and
+#                       runs them with ./run-tests.sh --only-from (exporting
+#                       MYFLAMES_CHECK_FAST_ACTIVE=1 and MYFLAMES_LIVE_DOCKER=0
+#                       unless already set). When full_python is
+#                       true, runs only name-matched modules (test/test_<m>.py
+#                       for changed myflames/<m>.py and changed test/test_*.py
+#                       that exist), prints a NOTE pointing to ./run-tests.sh,
+#                       and skips when none match. When
+#                       MYFLAMES_CHECK_FAST_ACTIVE is already set, skips
+#                       python-tests to prevent nested recursion.
 #   typescript          tsc --noEmit -p . in apps/workspace when anything
 #                       under apps/workspace/src or apps/workspace/test
 #                       changed (skipped with a message when node_modules
@@ -20,6 +27,13 @@
 #   shell               sh -n on each changed .sh file.
 #   workflow-yaml       ruby -ryaml parse of each changed .github/workflows
 #                       file (skipped with a message when ruby is missing).
+#
+# Environment:
+#   MYFLAMES_CHECK_FAST_IMPACT  selects the impact map for scripts/affected.py:
+#                               unset (or empty) uses local/test_impact.json
+#                               when present; "none" disables the map; any
+#                               other value is passed to --impact as a path to
+#                               a map file.
 #
 # Exit status: 0 when every step passes, 1 when any step fails, 2 on usage
 # errors.
@@ -41,7 +55,9 @@ mark_failed() {
   esac
 }
 
+has_args=0
 if [ "$#" -gt 0 ]; then
+  has_args=1
   files="$*"
 else
   if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -87,60 +103,138 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # --- python-tests --------------------------------------------------------
-: > "$tmp/test-files-raw"
-for f in $files; do
-  case "$f" in
-    myflames/*.py)
-      m=${f##*/}
-      m=${m%.py}
-      if [ -f "test/test_$m.py" ]; then printf '%s\n' "test/test_$m.py" >> "$tmp/test-files-raw"; fi ;;
-    test/test_*.py)
-      printf '%s\n' "$f" >> "$tmp/test-files-raw" ;;
-  esac
-done
-sort -u "$tmp/test-files-raw" > "$tmp/test-files"
-if [ -s "$tmp/test-files" ]; then
-  if command -v python3 >/dev/null 2>&1; then
-    : > "$tmp/test-results"
-    n=0
-    while IFS= read -r t; do
-      (
-        home=$(mktemp -d)
-        HOME="$home" USERPROFILE="$home" MYFLAMES_SECRET_BACKEND=vault MYFLAMES_LIVE_DOCKER=0 \
-          python3 -m unittest discover -s test -p "${t##*/}" > "$home/out" 2>&1
-        code=$?
-        printf '%s %s\n' "$code" "$t" >> "$tmp/test-results"
-        if [ "$code" -ne 0 ]; then
-          echo "--- python-test $t failed (exit $code); last lines:"
-          tail -n 15 "$home/out"
-        fi
-        rm -rf "$home"
-      ) &
-      n=$((n + 1))
-      [ $((n % 4)) -eq 0 ] && wait
-    done < "$tmp/test-files"
-    wait
-    step_failed=0
-    while read -r code t; do
-      if [ "$code" -eq 0 ]; then
-        echo "PASS python-test $t"
-      else
-        echo "FAIL python-test $t"
-        step_failed=1
+run_affected() {
+  set -- scripts/affected.py --python-out "$tmp/selected" --github-output "$tmp/affected-gh" --json-out "$tmp/affected.json"
+  if [ "$has_args" -eq 1 ]; then
+    set -- "$@" --files-from "$tmp/files-from"
+  fi
+  case "${MYFLAMES_CHECK_FAST_IMPACT:-}" in
+    "")
+      if [ -f local/test_impact.json ]; then
+        set -- "$@" --impact local/test_impact.json
       fi
-    done < "$tmp/test-results"
-    if [ "$step_failed" -eq 0 ]; then
-      echo "PASS python-tests ($(wc -l < "$tmp/test-files" | tr -d ' ') modules)"
+      ;;
+    none)
+      ;;
+    *)
+      set -- "$@" --impact "$MYFLAMES_CHECK_FAST_IMPACT"
+      ;;
+  esac
+  python3 "$@" > "$tmp/affected-out" 2> "$tmp/affected-err"
+}
+
+if [ -n "${MYFLAMES_CHECK_FAST_ACTIVE:-}" ]; then
+  echo "SKIP python-tests (nested check_fast run)"
+elif command -v python3 >/dev/null 2>&1; then
+  if [ "$has_args" -eq 1 ]; then
+    : > "$tmp/files-from"
+    for f in "$@"; do
+      case "$f" in
+        /*)
+          case "$f" in
+            "$ROOT"/*) f=${f#"$ROOT"/} ;;
+            *) continue ;;
+          esac ;;
+      esac
+      printf '%s\n' "$f" >> "$tmp/files-from"
+    done
+  fi
+  : > "$tmp/affected-gh"
+  if run_affected; then
+    if python3 -I -c '
+import json, os, sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+root = sys.argv[2]
+out_path = sys.argv[3]
+full_python = bool(data.get("full_python"))
+py_items = data.get("python") or []
+reason = "full selection"
+if py_items:
+    reasons = py_items[0].get("reasons") or []
+    if reasons and reasons[0]:
+        reason = str(reasons[0]).replace("\r", " ").replace("\n", " ")
+matched = []
+if full_python:
+    seen = set()
+    for raw in data.get("changed") or []:
+        if not isinstance(raw, str):
+            continue
+        rel = raw.replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        cand = None
+        if rel.startswith("myflames/") and rel.endswith(".py") and "/" not in rel[9:]:
+            mod = rel[9:-3]
+            if mod:
+                cand = "test/test_" + mod + ".py"
+        elif rel.startswith("test/test_") and rel.endswith(".py") and "/" not in rel[5:]:
+            cand = rel
+        if cand and cand not in seen and os.path.isfile(os.path.join(root, cand)):
+            seen.add(cand)
+            matched.append(cand)
+    matched.sort()
+with open(out_path, "w", encoding="utf-8") as out:
+    if matched:
+        out.write("\n".join(matched) + "\n")
+print("true" if full_python else "false")
+print(len(py_items))
+print(len(matched))
+print(reason)
+' "$tmp/affected.json" "$ROOT" "$tmp/name-matched" > "$tmp/py-meta"; then
+      py_full="false"
+      py_count=0
+      matched_count=0
+      py_reason="full selection"
+      {
+        IFS= read -r py_full
+        IFS= read -r py_count
+        IFS= read -r matched_count
+        IFS= read -r py_reason
+      } < "$tmp/py-meta"
+      if [ "$py_full" = "true" ]; then
+        py_scope="full"
+      else
+        py_scope="partial"
+      fi
+      echo "python-tests selection: $py_count modules ($py_scope)"
+      if [ "$py_full" = "true" ]; then
+        printf '%s\n' "NOTE python-tests: the change reaches the full Python suite ($py_reason); run ./run-tests.sh before handback"
+        if [ -s "$tmp/name-matched" ]; then
+          if MYFLAMES_CHECK_FAST_ACTIVE=1 MYFLAMES_LIVE_DOCKER="${MYFLAMES_LIVE_DOCKER:-0}" ./run-tests.sh --only-from "$tmp/name-matched"; then
+            echo "PASS python-tests ($matched_count name-matched modules)"
+          else
+            echo "FAIL python-tests"
+            mark_failed python-tests
+          fi
+        else
+          echo "SKIP python-tests (no name-matched modules)"
+        fi
+      elif [ -s "$tmp/selected" ]; then
+        if MYFLAMES_CHECK_FAST_ACTIVE=1 MYFLAMES_LIVE_DOCKER="${MYFLAMES_LIVE_DOCKER:-0}" ./run-tests.sh --only-from "$tmp/selected"; then
+          echo "PASS python-tests ($py_count modules)"
+        else
+          echo "FAIL python-tests"
+          mark_failed python-tests
+        fi
+      else
+        echo "PASS python-tests (no test modules to run)"
+      fi
     else
       echo "FAIL python-tests"
       mark_failed python-tests
     fi
   else
-    echo "FAIL python-tests (python3 not found)"
+    if [ -s "$tmp/affected-err" ]; then
+      cat "$tmp/affected-err"
+    fi
+    echo "FAIL python-tests"
     mark_failed python-tests
   fi
 else
-  echo "PASS python-tests (no test modules to run)"
+  echo "FAIL python-tests (python3 not found)"
+  mark_failed python-tests
 fi
 
 # --- typescript ----------------------------------------------------------

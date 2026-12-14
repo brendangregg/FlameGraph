@@ -30,7 +30,7 @@ export function checkReceipts(manifest, receipts, commit) {
     const label = `Receipt ${index + 1}`;
     if (!object(receipt) || receipt.exit_status !== 0) throw new Error(`${label}: exit_status must be 0`);
     if (commit && receipt.commit !== commit) throw new Error(`${label}: commit does not match ${commit}`);
-    if (!Array.isArray(receipt.suites) || !receipt.suites.length) throw new Error(`${label}: suites must be nonempty`);
+    if (!Array.isArray(receipt.suites)) throw new Error(`${label}: suites must be an array`);
     const counts = Object.fromEntries(Object.values(COUNT_KEYS).map((key) => [key, 0]));
     for (const suite of receipt.suites) {
       if (!object(suite) || !expected.has(suite.file)) throw new Error(`${label}: unexpected suite ${suite?.file}`);

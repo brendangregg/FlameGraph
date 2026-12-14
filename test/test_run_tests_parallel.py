@@ -568,6 +568,315 @@ class ParallelRunnerTests(unittest.TestCase):
                        "Workspace npm dependencies are needed to bundle the actual TypeScript helper"):
             self.assertTrue(any(pattern.fullmatch(reason) for pattern in patterns), reason)
 
+    def label(self, name):
+        return (self.tests / (name + ".py")).as_posix()
+
+    def selection(self, *lines):
+        path = self.root / "selection.txt"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return str(path)
+
+    def test_only_from_runs_just_the_selected_module(self):
+        self.passing_module("test_one")
+        self.module("test_two", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_two(self):
+                    self.fail('UNSELECTED MODULE RAN')
+        ''')
+        code, output = self.run_runner("--only-from", self.selection(
+            "# the passing one", "", self.label("test_one")))
+        self.assertEqual(code, 0, output)
+        self.assertIn("1 test modules selected", output)
+        self.assertIn("Inventory: discovered 1 tests in 1 modules; ran 1 tests", output)
+        self.assertNotIn("UNSELECTED MODULE RAN", output)
+
+    def test_only_from_unknown_path_is_a_usage_error(self):
+        self.passing_module("test_one")
+        code, output = self.run_runner("--only-from", self.selection(
+            self.label("test_one"), self.label("test_missing")))
+        self.assertEqual(code, 2, output)
+        self.assertIn("test_missing", output)
+        code, output = self.run_runner("--only-from", str(self.root / "absent.txt"))
+        self.assertEqual(code, 2, output)
+
+    def test_only_from_empty_selection_selects_nothing(self):
+        self.module("test_two", "raise RuntimeError('MUST NOT BE IMPORTED')\n")
+        result = self.root / "result.json"
+        code, output = self.run_runner("--only-from", self.selection("# nothing"),
+                                       "--result-json", str(result))
+        self.assertEqual(code, 0, output)
+        self.assertIn("0 test modules selected", output)
+        self.assertNotIn("MUST NOT BE IMPORTED", output)
+        self.assertEqual(json.loads(result.read_text(encoding="utf-8")),
+                         {"version": 1, "exit": 0, "modules": {}, "run_errors": []})
+
+    def test_new_flags_need_parallel_mode(self):
+        self.passing_module("test_one")
+        for flags in (["--only-from", self.selection(self.label("test_one"))],
+                      ["--impact-out", str(self.root / "impact")],
+                      ["--result-json", str(self.root / "r.json")]):
+            code, output = self.run_runner(*flags, JOBS="1")
+            self.assertEqual(code, 2, output)
+            self.assertIn("parallel mode", output)
+
+    def test_only_from_does_not_report_unselected_allowlisted_skips(self):
+        self.passing_module("test_one")
+        self.module("test_skippy", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                @unittest.skip("Windows only thing")
+                def test_skipped(self):
+                    pass
+        ''')
+        allow = self.root / "allow.txt"
+        allow.write_text("^Windows only thing$\n", encoding="utf-8")
+        code, output = self.run_runner("--only-from", self.selection(self.label("test_one")),
+                                       "--skip-allowlist", str(allow), MYFLAMES_SKIP_BUDGET="1")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("Unexpected skips", output)
+        self.assertNotIn("Windows only thing", output)
+
+    def test_result_json_has_one_passing_and_one_failing_module(self):
+        self.passing_module("test_good")
+        self.module("test_bad", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_bad(self):
+                    self.fail('intentional')
+                @unittest.skip("no")
+                def test_skipped(self):
+                    pass
+        ''')
+        result = self.root / "result.json"
+        code, output = self.run_runner("--result-json", str(result))
+        self.assertEqual(code, 1, output)
+        data = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["exit"], 1)
+        good = data["modules"][self.label("test_good")]
+        bad = data["modules"][self.label("test_bad")]
+        self.assertEqual(
+            {key: good[key] for key in ("status", "tests", "failures", "errors", "skipped")},
+            {"status": "ok", "tests": 1, "failures": 0, "errors": 0, "skipped": 0})
+        self.assertEqual(
+            {key: bad[key] for key in ("status", "tests", "failures", "errors", "skipped")},
+            {"status": "failed", "tests": 2, "failures": 1, "errors": 0, "skipped": 1})
+        self.assertIsInstance(good["seconds"], float)
+
+    @unittest.skipIf(sys.version_info < (3, 12), "the impact hook needs sys.monitoring (3.12+)")
+    def test_impact_out_labels_records_with_the_test_path(self):
+        self.module("test_touch", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_touch(self):
+                    import myflames.parser
+        ''')
+        impact = self.root / "impact"
+        code, output = self.run_runner("--impact-out", str(impact))
+        self.assertEqual(code, 0, output)
+        prefix = self.label("test_touch").replace("/", "__") + "~"
+        records = [item for item in impact.iterdir() if item.name.startswith(prefix)]
+        self.assertEqual(len(records), 1, [item.name for item in impact.iterdir()])
+        lines = records[0].read_text(encoding="utf-8").splitlines()
+        self.assertIn("e myflames/parser.py", lines)
+        self.assertIn("i myflames/parser.py", lines)
+
+    def test_empty_only_from_is_a_usage_error(self):
+        self.module("test_never", "raise RuntimeError('MUST NOT RUN')\n")
+        code, output = self.run_runner("--only-from", "")
+        self.assertEqual(code, 2, output)
+        self.assertEqual(len(output.splitlines()), 1, output)
+        self.assertIn("Cannot read --only-from file", output)
+        for flags in (["--only-from", ""], ["--result-json", ""], ["--impact-out", ""]):
+            code, output = self.run_runner(*flags, JOBS="1")
+            self.assertEqual(code, 2, output)
+            self.assertIn("parallel mode", output)
+
+    def test_unwritable_result_json_exits_one_on_every_path(self):
+        self.passing_module("test_good")
+        bad_result = str(self.root)  # Existing directory cannot be replaced as a file.
+        code, output = self.run_runner("--result-json", bad_result)
+        self.assertEqual(code, 1, output)
+        self.assertIn("Cannot write --result-json", output)
+
+        code_empty, output_empty = self.run_runner(
+            "--only-from", self.selection("# empty"), "--result-json", bad_result
+        )
+        self.assertEqual(code_empty, 1, output_empty)
+        self.assertIn("Cannot write --result-json", output_empty)
+
+    def test_result_json_records_unexpected_skips_on_owning_module(self):
+        self.passing_module("test_clean")
+        self.module("test_skippy", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                @unittest.skip('allowed reason')
+                def test_allowed(self): pass
+                @unittest.skip('unexpected reason')
+                def test_unexpected(self): pass
+        ''')
+        allow = self.root / "allow.txt"
+        allow.write_text("allowed reason\n", encoding="utf-8")
+        result = self.root / "result.json"
+
+        code, output = self.run_runner(
+            "--skip-allowlist", str(allow), "--result-json", str(result), MYFLAMES_SKIP_BUDGET="1"
+        )
+        self.assertEqual(code, 1, output)
+        data = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual(data["exit"], 1)
+        self.assertEqual(data["run_errors"], [])
+        self.assertEqual(data["modules"][self.label("test_clean")]["status"], "ok")
+        self.assertNotIn("reason", data["modules"][self.label("test_clean")])
+        skippy = data["modules"][self.label("test_skippy")]
+        self.assertEqual(skippy["status"], "failed")
+        self.assertEqual(skippy["reason"], "unexpected skips")
+
+        code_off, output_off = self.run_runner(
+            "--skip-allowlist", str(allow), "--result-json", str(result), MYFLAMES_SKIP_BUDGET="0"
+        )
+        self.assertEqual(code_off, 0, output_off)
+        data_off = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual(data_off["modules"][self.label("test_skippy")]["status"], "ok")
+        self.assertNotIn("reason", data_off["modules"][self.label("test_skippy")])
+
+    def test_result_json_records_run_errors_for_inventory_and_write_failures(self):
+        self.module("test_inventory", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_one(self): pass
+                def test_two(self): pass
+            def load_tests(loader, tests, pattern):
+                if pattern == 'test_*.py':
+                    return tests
+                return unittest.TestSuite([Cases('test_one')])
+        ''')
+        result = self.root / "inv-result.json"
+        code, output = self.run_runner("--result-json", str(result))
+        self.assertEqual(code, 1, output)
+        data = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual(data["exit"], 1)
+        self.assertEqual(data["modules"][self.label("test_inventory")]["status"], "failed")
+        self.assertEqual(data["modules"][self.label("test_inventory")]["reason"], "inventory mismatch")
+        self.assertEqual(len(data["run_errors"]), 1)
+        self.assertIn("inventory mismatch:", data["run_errors"][0])
+        self.assertIn("inventory discovered 2, worker discovered 1", data["run_errors"][0])
+
+        # A failure to write --durations-out after passing modules also lands in run_errors.
+        durations_dir = self.root / "durations_is_dir"
+        durations_dir.mkdir()
+        write_result = self.root / "write-result.json"
+        self.passing_module("test_pass_only")
+        code2, output2 = self.run_runner(
+            "--only-from", self.selection(self.label("test_pass_only")),
+            "--durations-out", str(durations_dir),
+            "--result-json", str(write_result),
+        )
+        self.assertEqual(code2, 1, output2)
+        data2 = json.loads(write_result.read_text(encoding="utf-8"))
+        self.assertEqual(data2["exit"], 1)
+        self.assertEqual(data2["modules"][self.label("test_pass_only")]["status"], "ok")
+        self.assertTrue(any("Test runner error:" in err for err in data2["run_errors"]), data2)
+
+        # Fallback safeguard in write_result_json when exit is non-zero and all modules are ok.
+        fallback_path = self.root / "fallback.json"
+        runner.write_result_json(
+            str(fallback_path), 1,
+            [{"name": "test_pass_only", "tests": 1, "timed_out": False, "crashed": False,
+              "returncode": 0, "seconds": 0.1,
+              "counts": {"failures": 0, "errors": 0, "skipped": 0, "unexpected successes": 0}}],
+            {"test_pass_only": "test/test_pass_only.py"},
+        )
+        fallback = json.loads(fallback_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(fallback["run_errors"]), 1)
+
+    def test_result_json_marks_inventory_mismatch_failed_and_keeps_clean_ok(self):
+        self.passing_module("test_clean")
+        self.module("test_mismatch", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_one(self): pass
+                def test_two(self): pass
+                def test_three(self): pass
+            def load_tests(loader, tests, pattern):
+                if pattern == 'test_*.py':
+                    return tests
+                return unittest.TestSuite([Cases('test_one')])
+        ''')
+        result = self.root / "mismatch-result.json"
+        code, output = self.run_runner("--result-json", str(result))
+        self.assertEqual(code, 1, output)
+        data = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual(data["exit"], 1)
+        clean = data["modules"][self.label("test_clean")]
+        self.assertEqual(clean["status"], "ok")
+        self.assertNotIn("reason", clean)
+        mismatched = data["modules"][self.label("test_mismatch")]
+        self.assertEqual(mismatched["status"], "failed")
+        self.assertEqual(mismatched["reason"], "inventory mismatch")
+        self.assertEqual(len(data["run_errors"]), 1)
+        self.assertIn("inventory mismatch: test_mismatch: inventory discovered 3, worker discovered 1",
+                      data["run_errors"][0])
+
+        # When both unexpected skips and inventory mismatch apply, keep both reasons.
+        self.module("test_both", '''
+            import unittest
+            class Cases(unittest.TestCase):
+                @unittest.skip('unexpected reason')
+                def test_one(self): pass
+                def test_two(self): pass
+                def test_three(self): pass
+            def load_tests(loader, tests, pattern):
+                if pattern == 'test_*.py':
+                    return tests
+                return unittest.TestSuite([Cases('test_one')])
+        ''')
+        allow = self.root / "allow.txt"
+        allow.write_text("allowed reason\n", encoding="utf-8")
+        both_result = self.root / "both-result.json"
+        code_both, output_both = self.run_runner(
+            "--only-from", self.selection(self.label("test_clean"), self.label("test_both")),
+            "--skip-allowlist", str(allow),
+            "--result-json", str(both_result),
+            MYFLAMES_SKIP_BUDGET="1",
+        )
+        self.assertEqual(code_both, 1, output_both)
+        both_data = json.loads(both_result.read_text(encoding="utf-8"))
+        self.assertEqual(both_data["modules"][self.label("test_clean")]["status"], "ok")
+        both_entry = both_data["modules"][self.label("test_both")]
+        self.assertEqual(both_entry["status"], "failed")
+        self.assertEqual(both_entry["reason"], "unexpected skips; inventory mismatch")
+
+        # Discovered tests that never ran (without fixture skip) also mark the module failed.
+        labels = {"test_clean": "test/test_clean.py", "test_missing_run": "test/test_missing_run.py"}
+        modules = [
+            {"name": "test_clean", "count": 1},
+            {"name": "test_missing_run", "count": 3},
+        ]
+        results = [
+            {"name": "test_clean", "tests": 1, "discovered": 1, "fixture_skips": 0,
+             "timed_out": False, "crashed": False, "returncode": 0, "seconds": 0.1,
+             "counts": {"failures": 0, "errors": 0, "skipped": 0, "unexpected successes": 0}},
+            {"name": "test_missing_run", "tests": 1, "discovered": 3, "fixture_skips": 0,
+             "timed_out": False, "crashed": False, "returncode": 0, "seconds": 0.1,
+             "counts": {"failures": 0, "errors": 0, "skipped": 0, "unexpected successes": 0}},
+        ]
+        mismatch, unowned, mismatched_labels = runner.inventory_report(modules, results, labels)
+        self.assertTrue(mismatch)
+        self.assertEqual(mismatched_labels, {"test/test_missing_run.py"})
+        missing_path = self.root / "missing-run.json"
+        runner.write_result_json(
+            str(missing_path), 1, results, labels,
+            run_errors=["inventory mismatch: %s" % problem for problem in unowned],
+            mismatched_modules=mismatched_labels,
+        )
+        missing_data = json.loads(missing_path.read_text(encoding="utf-8"))
+        self.assertEqual(missing_data["modules"]["test/test_clean.py"]["status"], "ok")
+        self.assertEqual(missing_data["modules"]["test/test_missing_run.py"]["status"], "failed")
+        self.assertEqual(missing_data["modules"]["test/test_missing_run.py"]["reason"], "inventory mismatch")
+        self.assertEqual(len(missing_data["run_errors"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

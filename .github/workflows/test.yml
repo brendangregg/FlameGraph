@@ -17,6 +17,9 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -25,6 +28,9 @@ jobs:
         python-version: ["3.14"]
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
@@ -34,7 +40,22 @@ jobs:
           # skip budget fails the run on any other unlisted skip.
           MYFLAMES_LIVE_DOCKER: "0"
           MYFLAMES_SKIP_BUDGET: "1"
-        run: ./run-tests.sh
+        run: |
+          mkdir -p local
+          ./run-tests.sh --result-json local/py-results.json
+      - name: Compute test selection (shadow mode)
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: ./.github/actions/selection
+        with:
+          github-token: ${{ github.token }}
+      - name: Report selection misses (shadow mode)
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          output="$(python3 scripts/shadow_misses.py --selection local/selection/selection.json --python-results local/py-results.json --github-annotations)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -v '^::warning ' >> "$GITHUB_STEP_SUMMARY" || true
 
   # The whole suite with the live Docker classes required (never skipped):
   # end-to-end coverage against real servers on the shipped Python.
@@ -43,6 +64,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -63,6 +86,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -101,3 +126,19 @@ jobs:
           python -m myflames ui --help
           rc=0; python -m myflames frobnicate 2> /dev/null || rc=$?
           [ "$rc" -eq 2 ] || { echo "unknown command exited $rc, expected 2"; exit 1; }
+
+  module-map:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Check module map
+        run: python3 scripts/module_graph.py check
+      - name: Report module graph
+        if: always()
+        run: python3 scripts/module_graph.py report >> "$GITHUB_STEP_SUMMARY"

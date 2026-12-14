@@ -12,7 +12,7 @@ const workspace = fileURLToPath(new URL("../", import.meta.url));
 const root = path.resolve(workspace,"../..");
 const source = name => JSON.stringify(path.join(workspace,"src",name));
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(),"myflames-all-grants-"));
-const env = {...process.env, HOME:temporary, USERPROFILE:temporary, MYFLAMES_SECRET_BACKEND:"vault", PYTHONPATH:root};
+const env = {...process.env, HOME:temporary, USERPROFILE:temporary, MYFLAMES_SECRET_BACKEND:"vault", PYTHONPATH:[root, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)};
 delete env.MYFLAMES_VAULT_PASSPHRASE;
 const python = (args=[],input) => JSON.parse(execFileSync(process.env.PYTHON || "python3",[path.join(root,"test/_all_grant_cases.py"),...args],{cwd:root,env,input,encoding:"utf8",maxBuffer:4*1024*1024}));
 const cases = python();

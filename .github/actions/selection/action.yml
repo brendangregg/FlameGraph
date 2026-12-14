@@ -1,0 +1,135 @@
+name: Compute test selection
+description: Download the latest impact map and compute affected Python tests and workspace suites.
+
+inputs:
+  github-token:
+    description: GitHub token with actions:read permission for downloading the latest impact map artifact.
+    required: true
+  base:
+    description: Base Git revision to diff against.
+    required: false
+    default: HEAD^1
+  out-dir:
+    description: Directory where selection files are written.
+    required: false
+    default: local/selection
+
+outputs:
+  python_count:
+    description: Number of selected Python test modules.
+    value: ${{ steps.select.outputs.python_count }}
+  suites_count:
+    description: Number of selected workspace suites.
+    value: ${{ steps.select.outputs.suites_count }}
+  full_python:
+    description: Whether all Python test modules were selected.
+    value: ${{ steps.select.outputs.full_python }}
+  full_suites:
+    description: Whether all workspace suites were selected.
+    value: ${{ steps.select.outputs.full_suites }}
+  dir:
+    description: Directory containing the selection outputs.
+    value: ${{ steps.select.outputs.dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download latest impact map
+      id: impact
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        OUT_DIR: ${{ inputs.out-dir }}
+      run: |
+        set -u
+        out="$OUT_DIR"
+        gh_out="${GITHUB_OUTPUT:-/dev/null}"
+        mkdir -p "$out"
+
+        note_no_impact() {
+          printf '%s\n' "$1" > "$out/impact-note.txt"
+          echo "has_impact=false" >> "$gh_out"
+          exit 0
+        }
+
+        if [ -z "${GH_TOKEN:-}" ]; then
+          note_no_impact "Note: no GitHub token provided; computing selection without an impact map."
+        fi
+
+        if ! runs_json="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow impact.yml --branch master --status success --limit 20 --json databaseId,event,headBranch 2>"$out/impact-err.txt")"; then
+          cat "$out/impact-err.txt" >&2 || true
+          note_no_impact "Note: failed to query impact.yml runs on master; computing selection without an impact map."
+        fi
+
+        if ! id="$(printf '%s' "$runs_json" | python3 -I -c '
+        import json, sys
+        runs = json.load(sys.stdin)
+        for run in runs if isinstance(runs, list) else ():
+            if (
+                isinstance(run, dict)
+                and run.get("event") in ("schedule", "workflow_dispatch")
+                and run.get("headBranch") == "master"
+            ):
+                db_id = run.get("databaseId")
+                if type(db_id) is int and db_id > 0:
+                    print(db_id)
+                    break
+        ' 2>"$out/impact-err.txt")"; then
+          cat "$out/impact-err.txt" >&2 || true
+          note_no_impact "Note: failed to parse impact.yml runs on master; computing selection without an impact map."
+        fi
+
+        if [ -z "$id" ]; then
+          note_no_impact "Note: no successful scheduled or manual impact.yml run found on master; computing selection without an impact map."
+        fi
+
+        mkdir -p "$out/impact"
+        if ! gh run download "$id" --repo "$GITHUB_REPOSITORY" --name test-impact --dir "$out/impact" 2>"$out/impact-err.txt"; then
+          cat "$out/impact-err.txt" >&2 || true
+          note_no_impact "Note: failed to download test-impact artifact from impact.yml run $id; computing selection without an impact map."
+        fi
+
+        if [ ! -f "$out/impact/test_impact.json" ]; then
+          note_no_impact "Note: test-impact artifact from impact.yml run $id did not contain test_impact.json; computing selection without an impact map."
+        fi
+
+        echo "has_impact=true" >> "$gh_out"
+
+    - name: Run test selection
+      id: select
+      shell: bash
+      env:
+        BASE_REV: ${{ inputs.base }}
+        OUT_DIR: ${{ inputs.out-dir }}
+        HAS_IMPACT: ${{ steps.impact.outputs.has_impact }}
+      run: |
+        set -euo pipefail
+        out="$OUT_DIR"
+        summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+        gh_out="${GITHUB_OUTPUT:-/dev/null}"
+        mkdir -p "$out"
+
+        args=(
+          --base "$BASE_REV"
+          --json-out "$out/selection.json"
+          --python-out "$out/python.txt"
+          --suites-out "$out/suites.txt"
+          --github-output "$gh_out"
+          --estimate
+        )
+        if [ "${HAS_IMPACT:-}" = "true" ] && [ -f "$out/impact/test_impact.json" ]; then
+          args+=(--impact "$out/impact/test_impact.json")
+        fi
+
+        {
+          echo "### Test selection (shadow mode)"
+          echo ""
+          if [ -s "$out/impact-note.txt" ]; then
+            cat "$out/impact-note.txt"
+            echo ""
+          fi
+        } >> "$summary"
+
+        python3 scripts/affected.py "${args[@]}" | tee -a "$summary"
+        echo "" >> "$summary"
+        printf 'dir=%s\n' "$out" >> "$gh_out"

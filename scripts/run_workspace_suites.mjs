@@ -31,6 +31,8 @@ const help = `Usage: node scripts/run_workspace_suites.mjs [options]
   --no-build            Use the existing workspace build
   --log-dir PATH        Parent for a fresh run directory (default: temporary directory)
   --only a.mjs,b.mjs    Select suite entries by file name
+  --only-from FILE      Select suite entries listed in FILE (one file name per line, # comments)
+  --impact-out DIR      Record the myflames/ files each suite executes (Python 3.12+; scripts/impact_map.py)
   --kind suite|live     Run this kind (default: suite; live requires explicit selection)
   --shard I/N           Run one duration-balanced shard, numbered from 1
   --list                Print selected files without building or running them
@@ -52,7 +54,7 @@ function parseOptions(argv) {
   const options = { root: DEFAULT_ROOT, kind: 'suite', retries: 0,
     jobs: Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2))) };
   const values = new Set(['--jobs', '--timeout', '--durations', '--durations-out', '--log-dir',
-    '--only', '--kind', '--shard', '--receipt', '--root', '--retries']);
+    '--only', '--only-from', '--impact-out', '--kind', '--shard', '--receipt', '--root', '--retries']);
   const seen = new Set();
   for (let index = 0; index < argv.length; index += 1) {
     const [flag, ...suffix] = argv[index].split('=');
@@ -84,6 +86,12 @@ function parseOptions(argv) {
     }
     if (options.kind !== 'suite') throw new UsageError('--only selects suite entries; it cannot be combined with --kind live');
   }
+  if (options['only-from'] !== undefined && options.only !== undefined) {
+    throw new UsageError('--only and --only-from are mutually exclusive');
+  }
+  if (options['only-from'] !== undefined && options.kind !== 'suite') {
+    throw new UsageError('--only-from selects suite entries; it cannot be combined with --kind live');
+  }
   if (options.shard !== undefined) {
     const match = /^(\d+)\/(\d+)$/.exec(options.shard);
     if (!match) throw new UsageError('--shard must be I/N, numbered from 1');
@@ -93,7 +101,7 @@ function parseOptions(argv) {
   options.root = path.resolve(options.root);
   options.workspace = path.join(options.root, 'apps', 'workspace');
   options.durations = path.resolve(options.durations || path.join(options.root, 'scripts', 'workspace_suite_durations.json'));
-  for (const flag of ['durations-out', 'log-dir', 'receipt']) {
+  for (const flag of ['durations-out', 'log-dir', 'receipt', 'only-from', 'impact-out']) {
     if (options[flag]) options[flag] = path.resolve(options[flag]);
   }
   return options;
@@ -195,7 +203,32 @@ async function inventory(options) {
   return manifest.entries;
 }
 
+async function readSelection(file) {
+  let text;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    throw new UsageError(`Cannot read --only-from file: ${error.message}`);
+  }
+  const names = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+  if (new Set(names).size !== names.length) throw new UsageError('--only-from needs distinct file names');
+  return names;
+}
+
+// The impact environment reaches each suite process and the backends it starts.
+// PYTHONPATH is private to the runner otherwise, so it is set only for impact runs.
+function impactEnvironment(options, file) {
+  if (!options['impact-out']) return {};
+  const hook = path.join(options.root, 'scripts', 'impact');
+  return { MYFLAMES_IMPACT_OUT: options['impact-out'], MYFLAMES_IMPACT_LABEL: file,
+    PYTHONPATH: process.env.PYTHONPATH ? `${hook}${path.delimiter}${process.env.PYTHONPATH}` : hook };
+}
+
 async function selectSuites(options, entries) {
+  if (options['only-from'] !== undefined) {
+    options.only = await readSelection(options['only-from']);
+    options.fromFile = true;
+  }
   let durations = {};
   try {
     durations = JSON.parse(await fs.readFile(options.durations, 'utf8'));
@@ -208,7 +241,7 @@ async function selectSuites(options, entries) {
   }
   for (const file of options.only || []) {
     if (!Object.hasOwn(entries, file) || entries[file].kind !== 'suite') {
-      throw new UsageError(`--only requires suite entries: ${file}`);
+      throw new UsageError(`${options.fromFile ? '--only-from' : '--only'} requires suite entries: ${file}`);
     }
   }
   const suites = Object.entries(entries)
@@ -234,7 +267,7 @@ async function selectSuites(options, entries) {
   return bins[options.shard.index - 1]?.suites || [];
 }
 
-function isolatedEnvironment(home, temporary, forwarded = []) {
+function isolatedEnvironment(home, temporary, forwarded = [], extra = {}) {
   // Do not inherit database credentials, client options, NODE_OPTIONS or a real HOME.
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
@@ -253,7 +286,7 @@ function isolatedEnvironment(home, temporary, forwarded = []) {
   // at the real download, since each suite gets a fresh HOME.
   const browsers = process.env.PUPPETEER_CACHE_DIR || path.join(os.homedir(), '.cache', 'puppeteer');
   return { ...env, PUPPETEER_CACHE_DIR: browsers, HOME: home, USERPROFILE: home, TMPDIR: temporary,
-    TMP: temporary, TEMP: temporary, MYFLAMES_SECRET_BACKEND: 'vault' };
+    TMP: temporary, TEMP: temporary, MYFLAMES_SECRET_BACKEND: 'vault', ...extra };
 }
 
 function stopWorker(child) {
@@ -396,7 +429,7 @@ async function cleanupProcesses(child, home, name) {
   throw new Error(`${name}: private-path processes remain after cleanup`);
 }
 
-async function runProcess(command, args, name, timeout, options, state, forwarded = [], attempt = 1) {
+async function runProcess(command, args, name, timeout, options, state, forwarded = [], attempt = 1, extra = {}) {
   const started = performance.now();
   let home;
   let log;
@@ -413,7 +446,7 @@ async function runProcess(command, args, name, timeout, options, state, forwarde
     await fs.mkdir(temporary);
     log = await fs.open(logPath, 'wx', 0o600);
     child = spawn(command, args, { cwd: options.workspace, detached: true,
-      env: isolatedEnvironment(home, temporary, forwarded), stdio: ['ignore', log.fd, log.fd] });
+      env: isolatedEnvironment(home, temporary, forwarded, extra), stdio: ['ignore', log.fd, log.fd] });
     state.active.set(child, attempt > 1 ? `${name} (attempt ${attempt})` : name);
     const ended = new Promise((resolve) => {
       child.once('error', (error) => { failure = error; resolve(); });
@@ -514,6 +547,11 @@ async function execute(options, state) {
     for (const suite of suites) console.log(suite.file);
     return 0;
   }
+  if (!suites.length && options.fromFile) {
+    if (options.receipt) state.provenance = sourceProvenance(options.root);
+    console.log('0 suites selected');
+    return 0;
+  }
   if (!suites.length) throw new UsageError('No suites selected; refusing an empty run');
   const missing = suites.flatMap((suite) => {
     const names = suite.needs.filter((name) => !process.env[name]?.trim());
@@ -522,6 +560,7 @@ async function execute(options, state) {
   if (missing.length) throw new UsageError(`Missing live suite environment variables:\n  ${missing.join('\n  ')}`);
   // Capture source state before this run creates untracked logs in the checkout.
   if (options.receipt) state.provenance = sourceProvenance(options.root);
+  if (options['impact-out']) await fs.mkdir(options['impact-out'], { recursive: true });
   if (options['log-dir']) await fs.mkdir(options['log-dir'], { recursive: true });
   state.logDir = await fs.mkdtemp(path.join(options['log-dir'] || os.tmpdir(), 'myflames-workspace-suites-'));
   console.log(`Workspace suite logs: ${state.logDir}`);
@@ -554,7 +593,8 @@ async function execute(options, state) {
           // runProcess owns a fresh HOME/TMPDIR and completes cleanup before
           // returning, so every retry starts from the same isolated boundary.
           const attempt = await runProcess(process.execPath, [`test/${suite.file}`], suite.file, suite.timeout, options, state,
-            [...suite.needs, ...suite.env, ...(SUITE_ENV[suite.file] || [])], attempts.length + 1);
+            [...suite.needs, ...suite.env, ...(SUITE_ENV[suite.file] || [])], attempts.length + 1,
+            impactEnvironment(options, suite.file));
           attempts.push(attempt);
           // Runner/cleanup errors and interruptions must remain gating. Only
           // ordinary suite failures/timeouts can be retried, never live labs.

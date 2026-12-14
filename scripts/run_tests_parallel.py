@@ -10,10 +10,12 @@ count against what its own worker discovers and runs.
 import argparse
 import ast
 import collections
+import errno
 import json
 import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import signal
 import subprocess
@@ -237,9 +239,11 @@ def inventory(start_dir, destination):
                    "unsupported": unsupported}, handle)
 
 
-def isolated_environment(home):
+def isolated_environment(home, extra=None):
     env = os.environ.copy()
     env.update(HOME=home, USERPROFILE=home, MYFLAMES_SECRET_BACKEND="vault")
+    if extra:
+        env.update(extra)
     return env
 
 
@@ -308,7 +312,7 @@ def kill_group(process):
 
 
 class Job(object):
-    def __init__(self, name, command, structured=False):
+    def __init__(self, name, command, structured=False, extra_env=None):
         self.name = name
         self.home = tempfile.TemporaryDirectory(prefix="myflames-test-")
         self.result_path = None
@@ -324,7 +328,7 @@ class Job(object):
             "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         try:
             self.process = subprocess.Popen(
-                command, env=isolated_environment(self.home.name),
+                command, env=isolated_environment(self.home.name, extra_env),
                 stdout=self.output, stderr=subprocess.STDOUT, **options)
         except BaseException:
             self.output.close()
@@ -369,9 +373,10 @@ def run_jobs(tasks, jobs, timeout, started, total=None):
                               if not serial_busy or task[0] not in SERIAL_MODULES), None)
                 if index is None:
                     break
-                name, command, structured = pending.pop(index)
+                task = pending.pop(index)
+                name, command, structured = task[:3]
                 try:
-                    active.append(Job(name, command, structured))
+                    active.append(Job(name, command, structured, task[3] if len(task) > 3 else None))
                 except OSError as exc:
                     finished.append({"name": name, "output": str(exc), "returncode": -1,
                                      "seconds": 0.0, "timed_out": False,
@@ -563,43 +568,65 @@ def child_command(start_dir, module):
     return command
 
 
-def inventory_report(modules, results):
+def inventory_report(modules, results, labels=None):
     """Compare each module's inventory count with what its worker discovered and ran."""
     by_name = {}
     for result in results:
         by_name.setdefault(result["name"], []).append(result)
     problems = []
+    unowned_problems = []
+    mismatched = set()
     notes = []
     discovered = ran = fixture_skips = 0
+
+    def label_for(name):
+        return labels.get(name, name) if labels else name
+
     for module in modules:
         name = module["name"]
         expected = module["count"]
         discovered += expected
         runs = by_name.pop(name, [])
         if len(runs) != 1:
-            problems.append("%s ran %d times (expected exactly once)" % (name, len(runs)))
+            problem = "%s ran %d times (expected exactly once)" % (name, len(runs))
+            problems.append(problem)
+            unowned_problems.append(problem)
+            mismatched.add(label_for(name))
             continue
         result = runs[0]
         child_count = result.get("discovered")
         fixture = result.get("fixture_skips") or 0
         ran += result["tests"]
         if child_count is None:
-            problems.append("%s did not report a discovery count" % name)
+            problem = "%s did not report a discovery count" % name
+            problems.append(problem)
+            if not (result["crashed"] or result["timed_out"]):
+                unowned_problems.append(problem)
+            mismatched.add(label_for(name))
             continue
         if child_count != expected:
-            problems.append("%s: inventory discovered %d, worker discovered %d" % (
-                name, expected, child_count))
+            problem = "%s: inventory discovered %d, worker discovered %d" % (
+                name, expected, child_count)
+            problems.append(problem)
+            unowned_problems.append(problem)
+            mismatched.add(label_for(name))
             continue
         fixture_skips += fixture
         missing = child_count - result["tests"] - fixture
         if missing > 0:
-            problems.append("%s: %d discovered tests never ran, and no class or module "
-                            "fixture skip explains them" % (name, missing))
+            problem = "%s: %d discovered tests never ran, and no class or module " \
+                      "fixture skip explains them" % (name, missing)
+            problems.append(problem)
+            unowned_problems.append(problem)
+            mismatched.add(label_for(name))
         elif fixture:
             notes.append("  %s: discovered %d; ran %d; %d not run because a class or "
                          "module fixture skipped" % (name, child_count, result["tests"], fixture))
     for name in sorted(by_name):
-        problems.append("%s ran but is not in the inventory" % name)
+        problem = "%s ran but is not in the inventory" % name
+        problems.append(problem)
+        unowned_problems.append(problem)
+        mismatched.add(label_for(name))
     if notes:
         print("\nInventory per module:")
         for line in notes:
@@ -611,7 +638,100 @@ def inventory_report(modules, results):
         print("INVENTORY MISMATCH:")
         for problem in problems:
             print("  " + problem)
-    return bool(problems)
+    return bool(problems), unowned_problems, mismatched
+
+
+IMPACT_DIR = Path(__file__).resolve().parent / "impact"
+
+
+def module_label(start_dir, module):
+    """The repository-style path of a discovered module, for example test/test_x.py."""
+    relative = module["name"].replace(".", "/") + ".py"
+    return posixpath.join(Path(start_dir).as_posix(), relative)
+
+
+def normalize_label(text):
+    text = text.strip().replace("\\", "/")
+    return posixpath.normpath(text) if text else text
+
+
+def read_selection(path):
+    """One test path per line; blank lines and # comments are ignored."""
+    with open(path, encoding="utf-8") as handle:
+        lines = [line.strip() for line in handle]
+    return [normalize_label(line) for line in lines if line and not line.startswith("#")]
+
+
+def impact_environment(impact_out, label):
+    pythonpath = str(IMPACT_DIR)
+    if os.environ.get("PYTHONPATH"):
+        pythonpath += os.pathsep + os.environ["PYTHONPATH"]
+    return {"MYFLAMES_IMPACT_OUT": impact_out, "MYFLAMES_IMPACT_LABEL": label,
+            "PYTHONPATH": pythonpath}
+
+
+def module_status(result):
+    counts = result["counts"]
+    if result["timed_out"]:
+        return "timeout"
+    if result["crashed"]:
+        return "error"
+    if counts["failures"] or counts["unexpected successes"]:
+        return "failed"
+    if counts["errors"]:
+        return "error"
+    return "ok" if result["returncode"] == 0 else "failed"
+
+
+def write_result_json(path, exit_status, results, labels, unexpected_modules=None,
+                      run_errors=None, mismatched_modules=None):
+    if not path:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    unexpected_modules = unexpected_modules or set()
+    mismatched_modules = mismatched_modules or set()
+    modules = {}
+    for result in results:
+        counts = result["counts"]
+        status = module_status(result)
+        label = labels.get(result["name"], result["name"])
+        entry = {
+            "status": status, "tests": result["tests"],
+            "failures": counts["failures"], "errors": counts["errors"],
+            "skipped": counts["skipped"], "seconds": round(result["seconds"], 3)}
+        reasons = []
+        if result["name"] in unexpected_modules or label in unexpected_modules:
+            if entry["status"] == "ok":
+                entry["status"] = "failed"
+            if entry["status"] == "failed":
+                reasons.append("unexpected skips")
+        if result["name"] in mismatched_modules or label in mismatched_modules:
+            if entry["status"] == "ok":
+                entry["status"] = "failed"
+            if entry["status"] == "failed":
+                reasons.append("inventory mismatch")
+        if reasons:
+            entry["reason"] = "; ".join(reasons)
+        modules[label] = entry
+    errors = list(run_errors or ())
+    if exit_status != 0 and not errors and all(entry["status"] == "ok" for entry in modules.values()):
+        errors.append("run exited with status %d while all modules passed" % exit_status)
+    temporary = path + ".part"
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump({
+                "version": 1,
+                "exit": exit_status,
+                "modules": dict(sorted(modules.items())),
+                "run_errors": errors,
+            }, handle, indent=2)
+            handle.write("\n")
+        os.replace(temporary, path)
+    except OSError:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def positive_int(value):
@@ -639,6 +759,15 @@ def main(argv=None):
                         help="recorded module seconds for longest-first scheduling (default: scripts/test_durations.json)")
     parser.add_argument("--durations-out", help="write measured module seconds as JSON (suite seconds with JOBS=1)")
     parser.add_argument("--skip-allowlist", help="one full-match regular expression per line; # comments allowed")
+    parser.add_argument("--only-from", metavar="FILE",
+                        help="run only the test modules listed in FILE, one path per line "
+                             "(for example test/test_x.py); blank lines and # comments ignored; "
+                             "needs parallel mode")
+    parser.add_argument("--result-json", metavar="PATH",
+                        help="write per-module results as JSON, even when tests fail; needs parallel mode")
+    parser.add_argument("--impact-out", metavar="DIR",
+                        help="record the myflames/ files each module executes into DIR "
+                             "(Python 3.12+; see scripts/impact_map.py); needs parallel mode")
     parser.add_argument("--_inventory-out", help=argparse.SUPPRESS)
     parser.add_argument("--_child", nargs=2, metavar=("START_DIR", "PATTERN"), help=argparse.SUPPRESS)
     parser.add_argument("--_child-top", help=argparse.SUPPRESS)
@@ -654,7 +783,33 @@ def main(argv=None):
         inventory(args.start_dir, args._inventory_out)
         return 0
     started = time.monotonic()
+    if args.jobs == 1 and (args.only_from is not None or args.result_json is not None or args.impact_out is not None):
+        print("--only-from, --result-json and --impact-out need parallel mode (JOBS above 1); "
+              "JOBS=1 runs one plain unittest process", file=sys.stderr)
+        return 2
+    selection = None
+    if args.only_from is not None:
+        try:
+            selection = read_selection(args.only_from)
+        except (OSError, UnicodeDecodeError) as exc:
+            print("Cannot read --only-from file: %s" % exc, file=sys.stderr)
+            return 2
+        if not selection:
+            print("0 test modules selected")
+            if args.result_json is not None:
+                try:
+                    write_result_json(args.result_json, 0, [], {})
+                except OSError as exc:
+                    print("Cannot write --result-json: %s" % exc, file=sys.stderr)
+                    return 1
+            return 0
+    impact_out = None
+    labels = {}
+    results = []
     try:
+        if args.impact_out is not None:
+            os.makedirs(args.impact_out, exist_ok=True)
+            impact_out = os.path.abspath(args.impact_out)
         allowlist = load_allowlist(args.skip_allowlist)
         discovered = None
         if args.jobs == 1:
@@ -671,12 +826,33 @@ def main(argv=None):
                     print("Inventory failed%s:\n%s" % (
                         " (timed out)" if probe["timed_out"] else "", probe["output"]), file=sys.stderr)
                     print("Ran 0 tests in %.3fs\n\nFAILED (inventory errors=1)" % (time.monotonic() - started))
+                    if args.result_json is not None:
+                        try:
+                            write_result_json(
+                                args.result_json, 1, [], {},
+                                run_errors=["inventory failed" + (" (timed out)" if probe["timed_out"] else "")],
+                            )
+                        except OSError as exc:
+                            print("Cannot write --result-json: %s" % exc, file=sys.stderr)
                     return 1
                 with open(manifest, encoding="utf-8") as handle:
                     discovered = json.load(handle)
             if discovered["unsupported"]:
                 raise ValueError("cannot isolate package-level tests: %s; use JOBS=1" % ", ".join(discovered["unsupported"]))
-            tasks = [(module["name"], child_command(args.start_dir, module), True)
+            labels = {module["name"]: module_label(args.start_dir, module)
+                      for module in discovered["modules"]}
+            if selection is not None:
+                known = set(labels.values())
+                unknown = [item for item in selection if item not in known]
+                if unknown:
+                    print("Unknown test module in --only-from: %s" % ", ".join(unknown), file=sys.stderr)
+                    return 2
+                chosen = set(selection)
+                discovered["modules"] = [module for module in discovered["modules"]
+                                         if labels[module["name"]] in chosen]
+                print("%d test modules selected" % len(discovered["modules"]))
+            tasks = [(module["name"], child_command(args.start_dir, module), True,
+                      impact_environment(impact_out, labels[module["name"]]) if impact_out else None)
                      for module in schedule(discovered["modules"], args.durations)]
         results = [parse_result(result) for result in run_jobs(tasks, args.jobs, args.timeout, started)]
         if args.durations_out:
@@ -686,6 +862,12 @@ def main(argv=None):
                 handle.write("\n")
     except (OSError, ValueError) as exc:
         print("Test runner error: %s" % exc, file=sys.stderr)
+        if args.result_json is not None:
+            try:
+                write_result_json(args.result_json, 1, results, labels,
+                                  run_errors=["Test runner error: %s" % exc])
+            except OSError as write_exc:
+                print("Cannot write --result-json: %s" % write_exc, file=sys.stderr)
         return 1
     counts = collections.Counter()
     skips = []
@@ -719,12 +901,18 @@ def main(argv=None):
         for module, test_id, reason in unexpected:
             print("  %s: %s: %s" % (module, test_id, json.dumps(reason, ensure_ascii=True)))
     tests = sum(result["tests"] for result in results)
-    mismatch = discovered is not None and inventory_report(discovered["modules"], results)
+    mismatch, unowned_inventory, mismatched_modules = (
+        inventory_report(discovered["modules"], results, labels)
+        if discovered is not None else (False, [], set())
+    )
+    skip_budget = os.environ.get("MYFLAMES_SKIP_BUDGET") == "1"
+    unexpected_modules = {skip[0] for skip in unexpected} if skip_budget else set()
     extra = collections.Counter({"crashes": sum(result["crashed"] for result in results),
                                  "timeouts": sum(result["timed_out"] for result in results),
                                  "inventory mismatches": int(mismatch),
-                                 "unexpected skips": len(unexpected) if os.environ.get("MYFLAMES_SKIP_BUDGET") == "1" else 0})
+                                 "unexpected skips": len(unexpected) if skip_budget else 0})
     failed = any(counts[key] for key in ("failures", "errors", "unexpected successes")) or any(extra.values())
+    run_errors = ["inventory mismatch: %s" % problem for problem in unowned_inventory]
     summary = counts.copy()
     summary.update(extra)
     fields = ["%s=%d" % (key, summary[key]) for key in (
@@ -732,6 +920,15 @@ def main(argv=None):
         "crashes", "timeouts", "inventory mismatches", "unexpected skips") if summary[key]]
     print("Ran %d tests in %.3fs" % (tests, time.monotonic() - started))
     print("\n%s%s" % ("FAILED" if failed else "OK", " (%s)" % ", ".join(fields) if fields else ""))
+    if args.result_json is not None:
+        try:
+            write_result_json(args.result_json, 1 if failed else 0, results, labels,
+                              unexpected_modules=unexpected_modules,
+                              run_errors=run_errors,
+                              mismatched_modules=mismatched_modules)
+        except OSError as exc:
+            print("Cannot write --result-json: %s" % exc, file=sys.stderr)
+            return 1
     return 1 if failed else 0
 
 

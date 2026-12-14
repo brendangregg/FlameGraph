@@ -147,10 +147,14 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -174,3 +178,22 @@ jobs:
             echo "Workspace shards finished with: $SHARD_RESULT"
             exit 1
           fi
+      - name: Set up Python for selection (shadow mode)
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Compute test selection (shadow mode)
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: ./.github/actions/selection
+        with:
+          github-token: ${{ github.token }}
+      - name: Report selection misses (shadow mode)
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          output="$(python3 scripts/shadow_misses.py --selection local/selection/selection.json --suite-receipts local/workspace-suite-receipts --github-annotations)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -v '^::warning ' >> "$GITHUB_STEP_SUMMARY" || true

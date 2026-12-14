@@ -1,0 +1,184 @@
+name: Impact map
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Run Python tests with impact tracing
+        id: py_tests
+        continue-on-error: true
+        env:
+          MYFLAMES_LIVE_DOCKER: "0"
+          MYFLAMES_SKIP_BUDGET: "1"
+        run: |
+          mkdir -p local/impact/python
+          ./run-tests.sh --impact-out local/impact/python --result-json local/impact/python-results.json
+      - name: Report Python test outcome
+        if: always()
+        env:
+          OUTCOME: ${{ steps.py_tests.outcome }}
+        run: |
+          {
+            echo "### Python impact run"
+            echo ""
+            echo "Test step outcome: **$OUTCOME**"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        name: Upload Python impact traces
+        if: always()
+        with:
+          name: impact-python
+          path: |
+            local/impact/python
+            local/impact/python-results.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  suites:
+    name: suites (${{ matrix.shard }}/6)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      PUPPETEER_CACHE_DIR: ${{ github.workspace }}/local/puppeteer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/workspace/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Set suite Python
+        run: python3 -c 'import sys; print("PYTHON=" + sys.executable)' >> "$GITHUB_ENV"
+      - name: Read Puppeteer version
+        id: puppeteer
+        run: node -e "console.log('version=' + require('./apps/workspace/package-lock.json').packages['node_modules/puppeteer'].version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.PUPPETEER_CACHE_DIR }}
+          key: puppeteer-${{ runner.os }}-${{ runner.arch }}-${{ steps.puppeteer.outputs.version }}
+      - name: Install workspace dependencies
+        working-directory: apps/workspace
+        run: npm ci
+      - name: Allow Chrome sandbox
+        if: runner.environment == 'github-hosted'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run workspace suites with impact tracing
+        id: suite_run
+        working-directory: apps/workspace
+        continue-on-error: true
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/local/impact/suites-$SHARD" "$GITHUB_WORKSPACE/local/impact/receipts"
+          npm run test:suites -- --jobs 1 --retries 1 --shard "$SHARD/6" \
+            --impact-out "$GITHUB_WORKSPACE/local/impact/suites-$SHARD" \
+            --receipt "$GITHUB_WORKSPACE/local/impact/receipts/shard-$SHARD.json"
+      - name: Report workspace suites outcome
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+          OUTCOME: ${{ steps.suite_run.outcome }}
+        run: |
+          {
+            echo "### Workspace suites shard $SHARD/6 impact run"
+            echo ""
+            echo "Suite step outcome: **$OUTCOME**"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        name: Upload workspace suites impact traces
+        if: always()
+        with:
+          name: impact-suites-${{ matrix.shard }}
+          path: |
+            local/impact/suites-${{ matrix.shard }}
+            local/impact/receipts/shard-${{ matrix.shard }}.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  merge:
+    needs: [python, suites]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v7
+        name: Download impact traces
+        with:
+          pattern: impact-*
+          path: local/impact
+          merge-multiple: true
+      - name: Build impact map and module report
+        run: |
+          mkdir -p local/impact local/impact/receipts
+          for f in local/impact/shard-*.json; do
+            if [ -e "$f" ]; then mv "$f" local/impact/receipts/; fi
+          done
+          python3 scripts/impact_map.py build local/impact -o local/test_impact.json --commit "$GITHUB_SHA" \
+            --python-results local/impact/python-results.json \
+            --suite-receipts local/impact/receipts
+          python3 scripts/module_graph.py report --json > local/module-report.json
+      - name: Summarize impact map
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          with open("local/test_impact.json", "r", encoding="utf-8") as handle:
+              data = json.load(handle)
+          py_count = len(data.get("python", {}))
+          suite_count = len(data.get("suites", {}))
+          dropped = data.get("dropped", {})
+          dropped_py = len(dropped.get("python", []))
+          dropped_suites = len(dropped.get("suites", []))
+          commit = data.get("commit") or "unknown"
+          print("### Impact map")
+          print("")
+          print("- Commit: `%s`" % commit)
+          print("- Python test modules: %d" % py_count)
+          print("- Workspace suites: %d" % suite_count)
+          print("- Dropped: %d python, %d suites" % (dropped_py, dropped_suites))
+          PY
+      - uses: actions/upload-artifact@v7
+        name: Upload impact map
+        with:
+          name: test-impact
+          path: local/test_impact.json
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        name: Upload module report
+        with:
+          name: module-report
+          path: local/module-report.json
+          retention-days: 30
