@@ -14409,8 +14409,9 @@ evaluates each completed desktop run separately.
   downloads all `workspace-suites-receipt-*` artifacts with
   `actions/download-artifact@v7`, retaining each artifact's directory. It
   runs `scripts/check_workspace_receipts.mjs` against the checked-out
-  manifest and `GITHUB_SHA`: exactly six JSON receipts must have
-  `exit_status: 0` and the current commit, their `suites` must cover every
+  manifest and `GITHUB_SHA` (required in GitHub Actions): exactly six JSON
+  receipts must have `exit_status: 0`, the current commit and
+  `clean_tree: true`, their `suites` must cover every
   manifest `suite` entry exactly once (no extras, omissions or duplicates),
   and every non-quarantined suite must report `passed` or non-safety `flaky`.
   Every suite must report a positive integer `attempts`; a `flaky` suite
@@ -14797,6 +14798,11 @@ Rules evaluated in order per changed file:
      closure file are selected, with reasons naming the chain's first hop.
 7. Any other unmapped file: runs every Python test and every suite.
 
+On top of these rules, any change under `apps/workspace/src/` or to
+`apps/workspace/index.html` selects every manifest suite with a truthy
+`safety` field (reason `safety suite (front-end change: <path>)`), whatever
+module owns the file.
+
 Runner flags for selected execution: `./run-tests.sh --only-from FILE` (and
 `scripts/run_tests_parallel.py --only-from FILE`) runs only the listed Python
 test modules (`0 test modules selected` and exit 0 when empty) and
@@ -14888,7 +14894,48 @@ selection with a note when unavailable) and runs `scripts/affected.py` with
 
 #### CI shadow mode
 
-Pull requests still run every Python test and every workspace suite. In
+Pull requests still run every Python test and every workspace suite. The
+required `Check Python receipts` step of the `test` and `live` jobs
+(`python3 -I scripts/check_python_receipts.py local/py-results.json`, right
+after the Python tests) fails unless the result file lists every
+`test/test_*.py` module exactly once and each passed, as
+`scripts/check_workspace_receipts.mjs` does for the suites (a module skipped in
+`setUpClass` counts as passed, and `test_*.py` files inside test packages count
+as unittest discovery finds them). In GitHub Actions the result file must carry
+the run's commit (`GITHUB_SHA`, a full lowercase SHA, which
+`scripts/run_tests_parallel.py` records as `commit` from `git rev-parse HEAD`
+when the repository root is Git's top level), and the module inventory comes
+from that commit's tree (`git ls-tree`), not from the working tree; a symbolic
+link or submodule under `test/` fails the check. Both inventories count only
+file names unittest discovery imports (its `VALID_MODULE_NAME`), and Git runs
+without the caller's `GIT_*` variables.
+`test/test_ci_selection_workflow.py` pins whole the steps that run and
+prove the full suites (`Run Python tests`, the `live` job's
+`Run Python tests with live servers required`, `Check Python receipts`,
+`Run workspace suites`, `Prove complete suite coverage`,
+`Require every shard to succeed`), refuses `if:`, `continue-on-error:`,
+`defaults:` and `shell:` on their jobs other than the `suites` job's
+`if: always()` (anywhere in the job, since YAML keys are unordered), pins the
+six-shard strategy with no `include` or `exclude`, and refuses `--only`,
+`--only-from` and any abbreviation of them in `test.yml` and `workspace.yml`;
+`scripts/run_tests_parallel.py` refuses abbreviated flags. The same test pins
+the SHA-256 of the whole text of the `test`, `live`, `shard` and `suites` jobs
+(without the comments at job-id depth that introduce the next job) and of each
+workflow's text before `jobs:`, requires `jobs:` to be the last top-level key,
+requires every line at job-id depth to be a plain key naming a known job, and
+requires both files' text, as read with LF line ends (a CRLF checkout reads
+the same), to be printable ASCII (YAML also breaks lines at U+0085, U+2028 and
+U+2029), so an added step, `env:`, `container:`, `needs:`, checkout option,
+trigger filter or job on the required gate is a deliberate edit of that test
+(its failure prints the new digest). In every workflow, only the jobs behind
+the required checks (`test`, `live` and `windows` in `test.yml`, `changelog`
+in `docs-sync.yml`, `integration` in `integration.yml`) may use those ids as
+keys. No `name:` value other than the workflow's own name at column 0 may
+start with an expression or have, before its first ` (`, text equal to one of
+those ids (compared case-insensitively; `Test database` passes, `Test (3.14)`
+and a step named `Live` do not). A job's `name:` also keeps expressions out of
+that part before ` (`. Both receipt checkers are in the
+module map's `rules.full_run`. In
 `.github/workflows/test.yml` (the `test` job, passing
 `--result-json local/py-results.json` to `./run-tests.sh`) and
 `.github/workflows/workspace.yml` (the `suites` job, reading downloaded shard

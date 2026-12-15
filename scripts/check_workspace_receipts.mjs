@@ -30,6 +30,9 @@ export function checkReceipts(manifest, receipts, commit) {
     const label = `Receipt ${index + 1}`;
     if (!object(receipt) || receipt.exit_status !== 0) throw new Error(`${label}: exit_status must be 0`);
     if (commit && receipt.commit !== commit) throw new Error(`${label}: commit does not match ${commit}`);
+    // Provenance is captured before the build, so a tree a step had changed
+    // (deleted suites, an edited runner) cannot certify the commit.
+    if (commit && receipt.clean_tree !== true) throw new Error(`${label}: clean_tree must be true`);
     if (!Array.isArray(receipt.suites)) throw new Error(`${label}: suites must be an array`);
     const counts = Object.fromEntries(Object.values(COUNT_KEYS).map((key) => [key, 0]));
     for (const suite of receipt.suites) {
@@ -113,7 +116,11 @@ async function main() {
       catch (error) { throw new Error(`${file}: ${error.message}`); }
     }));
     try {
-      const count = checkReceipts(manifest, receipts, process.env.GITHUB_SHA);
+      const commit = process.env.GITHUB_SHA;
+      if (process.env.GITHUB_ACTIONS === 'true' && !/^[a-f0-9]{40}$/.test(commit || '')) {
+        throw new Error('GITHUB_SHA must be a full commit SHA in GitHub Actions');
+      }
+      const count = checkReceipts(manifest, receipts, commit);
       console.log(`Workspace receipts: ${SHARDS} successful shards cover all ${count} suites exactly once.`);
     } finally {
       // Preserve the flaky evidence even when another shard or suite failed.

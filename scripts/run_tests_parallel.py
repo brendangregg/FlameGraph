@@ -26,6 +26,7 @@ import types
 import unittest
 
 
+ROOT = Path(__file__).resolve().parents[1]
 PATTERN = "test_*.py"
 STATUS_INTERVAL = 30.0
 # These start real Docker containers. Keep their complete module lifetimes in
@@ -683,8 +684,37 @@ def module_status(result):
     return "ok" if result["returncode"] == 0 else "failed"
 
 
+def source_commit():
+    """Best-effort provenance, captured once before the run imports any tests.
+
+    A copy of the runner nested in another checkout must not borrow that
+    checkout's SHA, so ROOT itself has to be the repository's top level.
+    """
+    # GIT_DIR, GIT_WORK_TREE and the like would point Git elsewhere.
+    environment = dict((key, value) for key, value in os.environ.items()
+                       if not key.upper().startswith("GIT_"))
+
+    def git(*args):
+        result = subprocess.run(
+            ["git"] + list(args), cwd=str(ROOT),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
+            universal_newlines=True, env=environment)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    try:
+        top = git("rev-parse", "--show-toplevel")
+        if top is None or Path(top).resolve() != ROOT.resolve():
+            return None
+        commit = git("rev-parse", "--verify", "HEAD")
+        if commit is not None and re.fullmatch(r"[0-9a-f]{40}", commit):
+            return commit
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        pass
+    return None
+
+
 def write_result_json(path, exit_status, results, labels, unexpected_modules=None,
-                      run_errors=None, mismatched_modules=None):
+                      run_errors=None, mismatched_modules=None, commit=None):
     if not path:
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
     unexpected_modules = unexpected_modules or set()
@@ -720,6 +750,7 @@ def write_result_json(path, exit_status, results, labels, unexpected_modules=Non
         with open(temporary, "w", encoding="utf-8") as handle:
             json.dump({
                 "version": 1,
+                "commit": commit,
                 "exit": exit_status,
                 "modules": dict(sorted(modules.items())),
                 "run_errors": errors,
@@ -749,7 +780,9 @@ def positive_seconds(value):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    # No abbreviations: CI pins the exact flags it passes, and "--only-f" must
+    # not select a subset under a spelling the workflow checks do not refuse.
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--start-dir", default="test")
     parser.add_argument("--jobs", type=positive_int, default=os.environ.get("JOBS", str(min(os.cpu_count() or 1, 8))),
                         help="worker processes; 1 keeps the original single-process command "
@@ -782,6 +815,7 @@ def main(argv=None):
         fix_sys_path()
         inventory(args.start_dir, args._inventory_out)
         return 0
+    commit = source_commit()
     started = time.monotonic()
     if args.jobs == 1 and (args.only_from is not None or args.result_json is not None or args.impact_out is not None):
         print("--only-from, --result-json and --impact-out need parallel mode (JOBS above 1); "
@@ -798,7 +832,7 @@ def main(argv=None):
             print("0 test modules selected")
             if args.result_json is not None:
                 try:
-                    write_result_json(args.result_json, 0, [], {})
+                    write_result_json(args.result_json, 0, [], {}, commit=commit)
                 except OSError as exc:
                     print("Cannot write --result-json: %s" % exc, file=sys.stderr)
                     return 1
@@ -829,7 +863,7 @@ def main(argv=None):
                     if args.result_json is not None:
                         try:
                             write_result_json(
-                                args.result_json, 1, [], {},
+                                args.result_json, 1, [], {}, commit=commit,
                                 run_errors=["inventory failed" + (" (timed out)" if probe["timed_out"] else "")],
                             )
                         except OSError as exc:
@@ -864,7 +898,7 @@ def main(argv=None):
         print("Test runner error: %s" % exc, file=sys.stderr)
         if args.result_json is not None:
             try:
-                write_result_json(args.result_json, 1, results, labels,
+                write_result_json(args.result_json, 1, results, labels, commit=commit,
                                   run_errors=["Test runner error: %s" % exc])
             except OSError as write_exc:
                 print("Cannot write --result-json: %s" % write_exc, file=sys.stderr)
@@ -923,7 +957,7 @@ def main(argv=None):
     if args.result_json is not None:
         try:
             write_result_json(args.result_json, 1 if failed else 0, results, labels,
-                              unexpected_modules=unexpected_modules,
+                              unexpected_modules=unexpected_modules, commit=commit,
                               run_errors=run_errors,
                               mismatched_modules=mismatched_modules)
         except OSError as exc:

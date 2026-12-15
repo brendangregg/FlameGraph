@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -256,6 +257,95 @@ class _RepoMixin(object):
         rc, out, err = self.run_affected("--json-out", str(json_out), *args)
         payload = json.loads(json_out.read_text(encoding="utf-8")) if json_out.exists() else None
         return rc, payload, out, err
+
+
+class AffectedSafetySuiteTests(unittest.TestCase):
+    """Safety coverage must not depend on the changed front-end file's owner."""
+
+    def _select_real(self, changed):
+        return affected.select_affected(
+            REPO, module_map.load(REPO), [changed], affected._load_suite_manifest(REPO))
+
+    def test_receipt_checker_changes_select_all_tests_and_suites(self):
+        manifest = affected._load_suite_manifest(REPO)
+        all_tests = module_map.discover_test_files(REPO)
+        all_suites = sorted(name for name, kind in manifest.items() if kind == "suite")
+        live_suites = sorted(name for name, kind in manifest.items() if kind == "live")
+        mmap = module_map.load(REPO)
+        for changed in ("scripts/check_python_receipts.py", "scripts/check_workspace_receipts.mjs"):
+            with self.subTest(changed=changed):
+                # Listed in rules.full_run itself, not full only because unmapped.
+                self.assertTrue(affected._first_matching_glob(changed, mmap.full_run), changed)
+                data = self._select_real(changed)
+                self.assertTrue(data["full_python"])
+                self.assertTrue(data["full_suites"])
+                self.assertEqual([entry["test"] for entry in data["python"]], all_tests)
+                self.assertEqual([entry["suite"] for entry in data["suites"]], all_suites)
+                self.assertEqual(data["live_suites"], live_suites)
+
+    def test_required_workflow_scripts_have_full_run_rules(self):
+        mmap = module_map.load(REPO)
+        required = set()
+        for workflow in ("test.yml", "workspace.yml"):
+            text = (REPO / ".github/workflows" / workflow).read_text(encoding="utf-8") + "\n"
+            # Steps have six spaces in these workflows. Limit extraction to
+            # run values, including block continuations, and ignore soft gates.
+            for step in re.split(r"(?m)^      - ", text)[1:]:
+                if re.search(r"(?m)^        continue-on-error:\s*true\s*$", step):
+                    continue
+                run = re.search(r"(?m)^(?:        )?run:\s*([^\n]*)(?:\n((?:          [^\n]*\n|\n)*))?", step)
+                if run:
+                    required.update(re.findall(r"scripts/[A-Za-z0-9_./-]*[A-Za-z0-9_]", run.group(0)))
+        self.assertTrue({"scripts/check_python_receipts.py", "scripts/check_workspace_receipts.mjs",
+                         "scripts/module_graph.py"}.issubset(required), required)
+        for script in sorted(required):
+            with self.subTest(script=script):
+                self.assertTrue(affected._first_matching_glob(script, mmap.full_run),
+                                "Required workflow script lacks full_run coverage: " + script)
+
+    def test_connections_grid_selects_every_real_manifest_safety_suite(self):
+        manifest = json.loads((REPO / "scripts/workspace-suites.json").read_text(encoding="utf-8"))
+        safety = {name for name, entry in manifest["entries"].items()
+                  if entry.get("kind") == "suite" and entry.get("safety")}
+        self.assertTrue(safety)
+        # Explicitly retain the eight omissions reported by security gate F3.
+        omissions = {name + ".mjs" for name in (
+            "iframe-attributes-unit", "auth", "safe-frames", "report-teach-abuse",
+            "decline-review-token-unit", "extensions", "instruments", "villagesql-identity-unit")}
+        self.assertTrue(omissions <= safety, omissions - safety)
+        for changed in ("apps/workspace/src/ConnectionsGrid.tsx", "apps/workspace/index.html"):
+            with self.subTest(changed=changed):
+                data = self._select_real(changed)
+                by_suite = {entry["suite"]: entry["reasons"] for entry in data["suites"]}
+                self.assertTrue(safety <= set(by_suite), safety - set(by_suite))
+                for suite in sorted(safety):
+                    self.assertIn("safety suite (front-end change: %s)" % changed, by_suite[suite])
+                if changed.endswith("ConnectionsGrid.tsx"):
+                    self.assertFalse(data["full_suites"])
+                    self.assertTrue(any(not reason.startswith("safety suite (")
+                                        for reasons in by_suite.values() for reason in reasons))
+
+    def test_safety_rule_normalizes_windows_and_dot_slash_paths(self):
+        manifest = json.loads((REPO / "scripts/workspace-suites.json").read_text(encoding="utf-8"))
+        safety = {name for name, entry in manifest["entries"].items()
+                  if entry.get("kind") == "suite" and entry.get("safety")}
+        for changed, shown in (("apps\\workspace\\src\\ConnectionsGrid.tsx", "apps/workspace/src/ConnectionsGrid.tsx"),
+                               ("./apps/workspace/index.html", "apps/workspace/index.html")):
+            with self.subTest(changed=changed):
+                by_suite = {entry["suite"]: entry["reasons"] for entry in self._select_real(changed)["suites"]}
+                self.assertTrue(safety <= set(by_suite), safety - set(by_suite))
+                for suite in sorted(safety):
+                    self.assertIn("safety suite (front-end change: %s)" % shown, by_suite[suite])
+                    if shown.endswith(".tsx"):
+                        # Other rules' reasons come first, the safety reason last
+                        # (a full run adds its reason to every suite afterwards).
+                        self.assertEqual(by_suite[suite][-1], "safety suite (front-end change: %s)" % shown)
+
+    def test_python_feature_change_does_not_apply_front_end_safety_rule(self):
+        data = self._select_real("myflames/locks.py")
+        self.assertFalse(data["full_suites"])
+        self.assertFalse(any(reason.startswith("safety suite (")
+                             for entry in data["suites"] for reason in entry["reasons"]))
 
 
 @unittest.skipUnless(HAS_GIT, "git is not available")
