@@ -20,6 +20,7 @@ Engine ground truth:
   ../galera/galera/src/replicator_smm_stats.cpp:9-65
   (1 = WSREP_MEMBER_JOINER, 2 = WSREP_MEMBER_DONOR, 3 = WSREP_MEMBER_JOINED, 4 = WSREP_MEMBER_SYNCED)
 """
+import contextlib
 import os
 import sys
 import unittest
@@ -97,6 +98,26 @@ class Phase2GrAndGaleraVerifyTests(unittest.TestCase):
         self.addCleanup(patch_timeout.stop)
         self.addCleanup(patch_gtimeout.stop)
         self.addCleanup(patch_poll.stop)
+
+    @contextlib.contextmanager
+    def _virtual_verify_clock(self, step_s=0.25):
+        """Patch remote_actions.time with a fixed-step monotonic clock (2 polls per 0.5 s window)."""
+        real_time = remote_actions.time
+
+        class _ClockShim:
+            def __init__(self):
+                self._now = 0.0
+
+            def monotonic(self):
+                self._now += step_s
+                return self._now
+
+            def __getattr__(self, name):
+                return getattr(real_time, name)
+
+        # Pre-spawn checks at lines 3130/3175 advance at most 3 * step_s (< PRE_SPAWN_TIMEOUT), unchanged.
+        with mock.patch.object(remote_actions, 'time', _ClockShim()):
+            yield
 
     def _restart_handler(self, members_after=None, vars_after=None, pid=208, started='@1700000200',
                          now='1700000210', uptime='10', version='8.4.7', active='active', sub='running'):
@@ -512,7 +533,9 @@ class Phase2GrAndGaleraVerifyTests(unittest.TestCase):
 
         self.write_cmds.clear()
         self.write_handler = restart_joining_then_inactive
-        with mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_then_inactive):
+        # Virtual clock (0.25 s/call, 0.5 s timeout): Poll 1 sees Joining, Poll 2 clears it and hits deadline -> timeout.
+        with self._virtual_verify_clock(), \
+                mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_then_inactive):
             res_inact = self._run(planned_inact)
         self.assertEqual(res_inact['steps'][0]['verification']['state'], 'timeout')
 
@@ -533,7 +556,9 @@ class Phase2GrAndGaleraVerifyTests(unittest.TestCase):
 
         self.write_cmds.clear()
         self.write_handler = restart_joining_then_inactive
-        with mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_then_unit_failed):
+        # Virtual clock (0.25 s/call, 0.5 s timeout): Poll 1 passes remaining > 0; Poll 2 sees failed unit.
+        with self._virtual_verify_clock(), \
+                mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_then_unit_failed):
             res_unit_fail = self._run(planned_fail)
         self.assertEqual(res_unit_fail['steps'][0]['verification']['state'], 'failed')
         self.assertIn('failed state', res_unit_fail['steps'][0]['verification']['detail'])
@@ -558,7 +583,9 @@ class Phase2GrAndGaleraVerifyTests(unittest.TestCase):
 
         self.write_cmds.clear()
         self.write_handler = restart_joining_then_inactive
-        with mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_then_sst_failed):
+        # Virtual clock (0.25 s/call, 0.5 s timeout): Poll 1 passes remaining > 0; Poll 2 sees SST failed.
+        with self._virtual_verify_clock(), \
+                mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_then_sst_failed):
             res_sst_fail = self._run(planned_sst)
         self.assertEqual(res_sst_fail['steps'][0]['verification']['state'], 'failed')
         self.assertIn('Joining: State Transfer failed', res_sst_fail['steps'][0]['verification']['detail'])
@@ -742,7 +769,9 @@ class Phase2GrAndGaleraVerifyTests(unittest.TestCase):
             return {'exit_code': 0, 'output': '', 'truncated': False, 'outcome': 'ok', 'reason': None}
 
         self.write_handler = restart_into_joined
-        res_joined = self._run(planned_joined)
+        # Virtual clock (0.25 s/call, 0.5 s timeout): 2 polls in Joined before deadline -> joining.
+        with self._virtual_verify_clock():
+            res_joined = self._run(planned_joined)
         self.assertEqual(res_joined['steps'][0]['verification']['state'], 'joining')
 
         # 2. 'Joining: State Transfer request failed' (replicator_smm_stats.cpp:41) -> immediate state='failed'.
@@ -782,7 +811,9 @@ class Phase2GrAndGaleraVerifyTests(unittest.TestCase):
 
         self.write_cmds.clear()
         self.write_handler = restart_into_joined
-        with mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_joining_then_init):
+        # Virtual clock (0.25 s/call, 0.5 s timeout): Poll 1 sees Joined, Poll 2 clears it and hits deadline -> timeout.
+        with self._virtual_verify_clock(), \
+                mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_joining_then_init):
             res_init = self._run(planned_init)
         self.assertEqual(res_init['steps'][0]['verification']['state'], 'timeout')
 
@@ -805,7 +836,9 @@ class Phase2GrAndGaleraVerifyTests(unittest.TestCase):
 
         self.write_cmds.clear()
         self.write_handler = restart_into_joined
-        with mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_joining_then_synced):
+        # Virtual clock (0.25 s/call, 0.5 s timeout): Poll 1 passes remaining > 0; Poll 2 sees Synced -> verified.
+        with self._virtual_verify_clock(), \
+                mock.patch.object(remote_actions, '_read_sql_state', side_effect=sql_joining_then_synced):
             res_sync = self._run(planned_sync)
         self.assertEqual(res_sync['steps'][0]['verification']['state'], 'verified')
 

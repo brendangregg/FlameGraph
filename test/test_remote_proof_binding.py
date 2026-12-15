@@ -737,7 +737,10 @@ class RemoteProofBindingTests(unittest.TestCase):
         self.sql_main_pid = [['208']]
         self.sftp_files['/run/mysqld/mysqld.pid'] = b'208\n'
 
+        import threading
+        max_polls = 25
         polls = {'count': 0}
+        cancel1 = threading.Event()
 
         def transition_on_second_poll(sql):
             if sql == remote_actions.SQL_PING:
@@ -745,43 +748,51 @@ class RemoteProofBindingTests(unittest.TestCase):
                 if polls['count'] == 2:
                     self.sql_galera_status[3] = ['wsrep_local_state', '4']
                     self.sql_galera_status[4] = ['wsrep_ready', 'ON']
+                elif polls['count'] > max_polls:
+                    cancel1.set()
 
-        # Start Joining on iteration 1 (records last_proved, bumping revision), then Synced on iteration 2.
-        self.sql_galera_status[3] = ['wsrep_local_state', '2']
-        self.sql_galera_status[4] = ['wsrep_ready', 'OFF']
-        self.sql_hook = transition_on_second_poll
-        import threading
-        ver, proved = remote_actions._verify_after(self.workspace, pre, threading.Event())
-        self.assertEqual(ver['state'], 'verified')
-        self.assertIsNotNone(proved)
-        self.assertGreaterEqual(polls['count'], 2)
-        self.assertGreater(self.store.remote_access_get('p1')['revision'], pre['link']['revision'])
+        # End by state, not wall clock; cancel_event caps any regression at max_polls.
+        with mock.patch.object(remote_actions, 'VERIFY_TIMEOUT_S', 60), \
+                mock.patch.object(remote_actions, 'VERIFY_GALERA_TIMEOUT_S', 60):
+            # Start Joining on iteration 1 (records last_proved, bumping revision), then Synced on iteration 2.
+            self.sql_galera_status[3] = ['wsrep_local_state', '2']
+            self.sql_galera_status[4] = ['wsrep_ready', 'OFF']
+            self.sql_hook = transition_on_second_poll
+            ver, proved = remote_actions._verify_after(self.workspace, pre, cancel1)
+            self.assertEqual(ver['state'], 'verified')
+            self.assertIsNotNone(proved)
+            self.assertGreaterEqual(polls['count'], 2)
+            self.assertGreater(self.store.remote_access_get('p1')['revision'], pre['link']['revision'])
 
-        # If an external remote_access edit happens on iteration 2, poll_guard catches it.
-        pre2 = remote_actions._preflight(self.workspace, self._conn_dict(), 'p1', 'service_restart')
-        self.show_text = _show_block(pid=309, started='@1700000300')
-        self.sql_identity = [['/run/mysqld/mysqld.pid', 'db1.example', '1700000310', '10.11.14-MariaDB']]
-        self.sql_main_pid = [['309']]
-        self.sftp_files['/run/mysqld/mysqld.pid'] = b'309\n'
-        self.sql_galera_status[3] = ['wsrep_local_state', '2']
-        self.sql_galera_status[4] = ['wsrep_ready', 'OFF']
-        polls2 = {'count': 0}
+            # If an external remote_access edit happens on iteration 2, poll_guard catches it.
+            pre2 = remote_actions._preflight(self.workspace, self._conn_dict(), 'p1', 'service_restart')
+            self.show_text = _show_block(pid=309, started='@1700000300')
+            self.sql_identity = [['/run/mysqld/mysqld.pid', 'db1.example', '1700000310', '10.11.14-MariaDB']]
+            self.sql_main_pid = [['309']]
+            self.sftp_files['/run/mysqld/mysqld.pid'] = b'309\n'
+            self.sql_galera_status[3] = ['wsrep_local_state', '2']
+            self.sql_galera_status[4] = ['wsrep_ready', 'OFF']
+            polls2 = {'count': 0}
+            cancel2 = threading.Event()
 
-        def external_edit_on_second_poll(sql):
-            if sql == remote_actions.SQL_PING:
-                polls2['count'] += 1
-                if polls2['count'] == 2:
-                    cur = self.store.remote_access_get('p1')
-                    self.store.remote_access_save(
-                        'p1',
-                        {'ssh_connection_id': self.ssh['id'], 'unit': 'mariadb.service'},
-                        expect_revision=cur['revision'],
-                    )
+            def external_edit_on_second_poll(sql):
+                if sql == remote_actions.SQL_PING:
+                    polls2['count'] += 1
+                    if polls2['count'] == 2:
+                        cur = self.store.remote_access_get('p1')
+                        self.store.remote_access_save(
+                            'p1',
+                            {'ssh_connection_id': self.ssh['id'], 'unit': 'mariadb.service'},
+                            expect_revision=cur['revision'],
+                        )
+                    elif polls2['count'] > max_polls:
+                        cancel2.set()
 
-        self.sql_hook = external_edit_on_second_poll
-        ver2, _proved2 = remote_actions._verify_after(self.workspace, pre2, threading.Event())
-        self.assertEqual(ver2['state'], 'failed')
-        self.assertIn('changed during verification', ver2['detail'])
+            self.sql_hook = external_edit_on_second_poll
+            ver2, _proved2 = remote_actions._verify_after(self.workspace, pre2, cancel2)
+            self.assertEqual(ver2['state'], 'failed')
+            self.assertGreaterEqual(polls2['count'], 2)
+            self.assertIn('changed during verification', ver2['detail'])
 
 
 if __name__ == '__main__':
