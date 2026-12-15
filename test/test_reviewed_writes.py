@@ -9,10 +9,16 @@ import unittest
 
 from myflames import cluster, reviewed_writes
 
-EXACT = cluster._shell_check_clusterset(cluster.SHELL_MIN_VERSION)
+# The one read-only MySQL Shell statement, pinned as text: computing it with
+# the function under test would let a change to it pass unnoticed.
+EXACT = ('print(__import__("json").dumps(myflames_cluster_set.status({"extended": 1}), indent=2, '
+         'allow_nan=False, default=lambda v: dict(v.items()) if hasattr(v, "items") else list(v)))')
 
 
 class PlanVerdictTest(unittest.TestCase):
+    def test_the_pinned_statement_is_what_the_check_builds(self):
+        self.assertEqual(cluster._shell_check_clusterset(cluster.SHELL_MIN_VERSION), EXACT)
+
     def test_the_exact_check_clusterset_plan_is_read(self):
         plan = {"action": "check_clusterset", "statements": [EXACT]}
         out = reviewed_writes.plan_verdict("cluster", plan)

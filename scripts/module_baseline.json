@@ -86,8 +86,6 @@
     "myflames/remote_actions.py -> myflames/ui.py [layer]",
     "myflames/remote_cluster_actions.py -> myflames/ui.py [layer]",
     "myflames/replication.py -> myflames/error_log.py [undeclared]",
-    "myflames/reviewed_writes.py -> myflames/cluster.py [layer]",
-    "myflames/reviewed_writes.py -> myflames/cluster_shell.py [layer]",
     "myflames/schema_diagram_api.py -> myflames/ui_routes.py [layer]",
     "myflames/schema_lint.py -> myflames/accounts.py [undeclared]",
     "myflames/schema_lint.py -> myflames/lifecycle.py [undeclared]",

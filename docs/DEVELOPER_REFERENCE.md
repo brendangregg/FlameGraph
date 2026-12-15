@@ -9996,7 +9996,7 @@ unchecked AdminAPI session.
 | `check_clusterset` | `print(__import__("json").dumps(myflames_cluster_set.status({"extended": 1}), indent=2, allow_nan=False, default=...))` (untagged) | readable set identity with a primary cluster recorded in the view; Shell opens connections to every member; permitted on Read-only connections | none, read-only |
 
 The table shows equivalent argument notation; the review contains the exact
-one-line call. `cluster_shell.py_literal` (`cluster._py`) encodes every server
+one-line call. `shell_guard.py_literal` (`shell_guard._py`) encodes every server
 or user value as a pure-ASCII Python literal (data only, never concatenated
 into code): strings escape `<`, newlines, NUL, quotes, backslashes and Unicode
 separators, unpaired Unicode surrogates (`U+D800`–`U+DFFF`) and integers outside

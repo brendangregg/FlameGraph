@@ -268,8 +268,8 @@ def plan_verdict(kind, plan):
     """
     calls = plan.get("statements") or []
     if kind == "cluster" and plan.get("action") == "check_clusterset":
-        from . import cluster
-        if calls == [cluster._shell_check_clusterset(cluster.SHELL_MIN_VERSION)]:
+        from . import shell_guard
+        if calls == [shell_guard._shell_check_clusterset(shell_guard.SHELL_MIN_VERSION)]:
             return {"kind": "read", "category": "read", "reasons": [], "statements": calls}
     return worst_kind(calls)
 
@@ -322,7 +322,7 @@ def session_guard(plan):
     expect = plan.get("expect") or {}
     identity = expect.get("server_identity") or expect.get("server")
     if plan.get("via") == "mysqlsh":
-        from .cluster_shell import target_session_guard as shell_guard
+        from .shell_guard import target_session_guard as shell_guard
         return shell_guard(identity)
     if expect.get("engine") not in (
             "mysql", "percona", "percona_server", "pxc", "mariadb"):
