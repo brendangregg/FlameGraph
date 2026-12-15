@@ -1,7 +1,7 @@
 {
   "name": "myflames-desktop",
   "productName": "myflames",
-  "version": "3.7.1",
+  "version": "3.7.2",
   "private": true,
   "description": "Local desktop launcher for the myflames workspace",
   "license": "Apache-2.0",
