@@ -42,7 +42,8 @@ function history() {
     // chooseMember is a state update: it applies on a later render (applyMember).
     // requestTopologyTab asks the place for a tab; the tab on screen is the
     // place's acknowledgement (topologyShown), one render later (ackTab).
-    topologyMemberNav: "", clusterMemberId: "", chosenMember: "", groupActive: null, memberChoices: [],
+    // Saved connections (profiles): a Cluster stop's label prefers their name.
+    topologyMemberNav: "", clusterMemberId: "", chosenMember: "", groupActive: null, memberChoices: [], profiles: [],
     clusterRestore: { current: "" }, topologyCardFocus: { current: "" }, setTopologyFocusCard() {},
     chooseMember: (place, id) => { ctx.memberChoices.push([place, id]); if (place === "cluster") pendingMember = id; },
     requestTopologyTab: (tab) => { ctx.topologyNavigation = { tab, n: (ctx.topologyNavigation?.n || 0) + 1 }; },
@@ -453,4 +454,88 @@ test("a Cluster stop whose member has no saved name keeps the tab's label", () =
   const h = history(); h.ctx.groupActive = { members: [{ profile_id: "mA" }], active_member_profile_id: "mA" };
   h.topology("map"); h.topology("cluster", "mA");
   assert.deepEqual(h.ctx.navHistory.current.entries.map((e) => e.label), ["topology::map", "topology::cluster"]);
+});
+
+test("a Cluster stop is named by its member's saved connection, renamed since the topology was read", () => {
+  const h = history(); h.ctx.groupActive = members("mA", "mB");
+  h.ctx.profiles = [{ id: "mA", name: "East primary" }];
+  h.topology("map"); h.topology("cluster", "mA"); h.topology("cluster", "mB");
+  assert.deepEqual(h.ctx.navHistory.current.entries.map((e) => e.label),
+    ["topology::map", "topology::cluster · East primary", "topology::cluster · Member mB"]);
+});
+
+test("a new or reopened workspace clears its history and drops a Cluster member restore", () => {
+  for (const name of ["resetWorkspace", "applySession"]) {
+    const body = named(main, name).body.getText();
+    assert.match(body, /\bclearNavigation\(\);/, `${name} starts its history over through clearNavigation`);
+    assert.doesNotMatch(body, /navHistory\.current\s*=/, `${name} keeps no history reset of its own`);
+  }
+  const h = history(); h.ctx.groupActive = members("mA", "mB");
+  h.topology("cluster", "mA"); h.topology("cluster", "mB");
+  const controller = new AbortController(), restoring = [];
+  // Back to mA was asked while the tab was busy: the restore waits, and a read
+  // of it is on its way.
+  h.ctx.clusterRestore.current = "mA";
+  h.ctx.clusterRestoreRead = { current: { key: "A", controller } };
+  h.ctx.setClusterRestoring = (value) => restoring.push(value);
+  h.ctx.stopClusterRestore = run(`(${variable(main, "stopClusterRestore").initializer.arguments[0].getText()})`, h.ctx);
+  run(`(${named(main, "clearNavigation").getText()})`, h.ctx)();
+  assert.equal(h.ctx.clusterRestore.current, "", "the waiting restore is dropped");
+  assert.equal(controller.signal.aborted, true, "the restore's read is stopped");
+  assert.equal(h.ctx.clusterRestoreRead.current, null);
+  assert.deepEqual(restoring, [""], "the busy line goes away");
+  assert.deepEqual(plain(h.ctx.navHistory.current), { entries: [], index: -1 });
+  assert.equal(h.ctx.traversing.current, null);
+  assert.equal(h.ctx.observedNav.current, "");
+});
+
+test("a Cluster restore waits while the tab is hidden, reads once it is back and drops for another member", async () => {
+  const body = effect(main, "const member = clusterRestore.current");
+  const reads = [];
+  const ctx = {
+    clusterRestore: { current: "mA" }, clusterRestoreRead: { current: null }, clusterReport: null,
+    clusterKey: "A|mA", clusterMemberId: "mA", labBusy: true, clusterShown: true, groupActive: members("mA", "mB"),
+    clusterRequest: { host: "mA" }, clusterRequestRef: { current: { host: "mA" } }, resetKeyRef: { current: 0 },
+    connectionKey: (c) => `A|${c.host}`, connectionLabel: (c) => c.host,
+    nextGeneration: () => 1, latestGeneration: () => 1, setClusterRestoring() {}, stopClusterRestore() {},
+    sharedRead: (key) => { reads.push(key); return Promise.resolve({}); },
+    readCluster() {}, shareCluster() {}, failCluster() {}, AbortController,
+  };
+  const restore = run(`(${body})`, ctx);
+  restore();
+  assert.deepEqual(reads, [], "busy: the read waits");
+  // The window leaves the Cluster tab before the busy work ends.
+  ctx.clusterShown = false; restore(); ctx.labBusy = false; restore();
+  assert.deepEqual(reads, [], "a hidden tab is never read for");
+  assert.equal(ctx.clusterRestore.current, "mA", "the restore waits for the tab");
+  ctx.clusterShown = true; restore();
+  assert.deepEqual(reads, ["A|mA"], "back on the tab, the member is read once");
+  assert.equal(ctx.clusterRestore.current, "");
+  restore();
+  assert.deepEqual(reads, ["A|mA"], "never twice");
+  await flush();
+  // Another member chosen while the tab was hidden: the restore is dropped.
+  ctx.clusterRestore.current = "mA"; ctx.clusterShown = false; restore();
+  ctx.clusterMemberId = "mB"; ctx.clusterKey = "A|mB"; restore(); ctx.clusterShown = true; restore();
+  assert.deepEqual(reads, ["A|mA"]);
+  assert.equal(ctx.clusterRestore.current, "");
+});
+
+test("the Cluster tab counts as shown only once Topology has settled on it", () => {
+  const ctx = { topologyTabNav: "cluster", navKey: "A", topologyShown: { tab: "cluster", n: 1, connection: "A" },
+    topologyNavigation: { tab: "cluster", n: 1 } };
+  const shown = run(`(() => ${variable(main, "clusterShown").initializer.getText()})`, ctx);
+  assert.equal(shown(), true, "settled on Cluster for the connection in use");
+  ctx.topologyNavigation = undefined;
+  assert.equal(shown(), true, "no tab request since Topology mounted");
+  // Map or Cluster actions asked for: the place still reports Cluster until it
+  // answers, one render later, and that tab may already be hidden.
+  ctx.topologyNavigation = { tab: "actions", n: 2 };
+  assert.equal(shown(), false);
+  ctx.topologyNavigation = { tab: "cluster", n: 1 }; ctx.topologyShown = { tab: "cluster", n: 1, connection: "B" };
+  assert.equal(shown(), false, "another connection's tab");
+  ctx.topologyShown = { tab: "cluster", n: 1, connection: "A" }; ctx.topologyTabNav = "map";
+  assert.equal(shown(), false);
+  ctx.topologyTabNav = null;
+  assert.equal(shown(), false, "another place");
 });

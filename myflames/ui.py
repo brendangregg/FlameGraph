@@ -2282,9 +2282,13 @@ def _connect_response(payload, workspace):
     stopped), an active member the client cannot reach or log in to (a
     ConnectorError or OSError) does not fail the request; a missing saved
     password, a consent refusal or a member outside the topology (ValueError)
-    still raises, and so does a missing or unusable client (ClientMissingError,
-    including ClientAuthPluginError, also as a wrapper's cause), which would
-    fail every member alike.
+    still raises. A missing or unusable client (ClientMissingError, including
+    ClientAuthPluginError, also as a wrapper's cause) never opens the topology
+    as one where no member answered: it raises at once without
+    ``probe_members``; with it the other members are tried first (an
+    authentication plugin can be one account's alone), a member that answers
+    becomes active and the failing one is reported unreachable, and the
+    original error raises when none of them answered.
     With ``probe_members`` the first member (in saved order) that
     answered becomes the active member; when none answered the topology opens
     with no discovery fields and the probed members ``reachable: false``,
@@ -2339,20 +2343,28 @@ def _connect_response(payload, workspace):
             return _connection_test_report(conn, options, options.get("password")), \
                 _member_live_facts(conn) if with_facts else None
 
+    others = [p for p in members if p["id"] != active["id"]]
+    client_error = None
     try:
         discovery, active_facts = open_member(active, True)
     except (ConnectorError, OSError) as exc:
-        # A missing client fails every member alike, also when a wrapper
-        # carries it as the cause: say so, never "no member answered".
-        if not allow_unreachable or client_missing_error(exc) is not None:
+        if not allow_unreachable:
             raise
+        # A client problem, also when a wrapper carries it as the cause, never
+        # opens the topology as "no member answered". It may be this member's
+        # alone (its account needs an authentication plugin the client lacks),
+        # so with probe_members the other members are tried first; it is
+        # raised when none of them answers.
+        if client_missing_error(exc) is not None:
+            if not (probe and others):
+                raise
+            client_error = exc
         # Cluster actions on a stopped cluster: the members' saved connections
         # are what its commands use, so the topology opens without this member.
         discovery, active_facts = None, None
     facts_by_id = {active["id"]: active_facts}
     reachable = {active["id"]: discovery is not None}
     reports = {}
-    others = [p for p in members if p["id"] != active["id"]]
     if probe and others:
         from concurrent.futures import ThreadPoolExecutor
         registry = request_secrets.current()
@@ -2380,6 +2392,8 @@ def _connect_response(payload, workspace):
         fallback = next((p for p in others if reachable.get(p["id"]) and p["id"] in reports), None)
         if fallback is not None:
             active, discovery = fallback, reports[fallback["id"]]
+        elif client_error is not None:
+            raise client_error
         else:
             # No member answered: the reply still names the original active
             # member, so its consent must hold now (a member that left the

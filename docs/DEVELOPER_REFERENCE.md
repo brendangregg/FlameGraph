@@ -763,10 +763,10 @@ cross-compile, so `.github/workflows/windows-desktop.yml` builds the backend on 
 Windows runner, packages the installer, runs the packaged smoke on
 `dist/win-unpacked` and uploads the installer with its SHA-256; releases attach
 that artifact (`myflames-<version>-windows-x64-setup.exe` and its `.sha256`,
-from the workflow run of the release commit) as an unsigned preview (the
-Microsoft Store copy from the same workflow run is signed by Microsoft; see
-[Microsoft Store submission](#microsoft-store-submission)) until Windows crash
-supervision and installer signing land. Windows quits with
+from the workflow run of the release commit) as the GitHub installer, which
+is not code signed (the Microsoft Store copy from the same workflow run is
+signed by Microsoft; see
+[Microsoft Store submission](#microsoft-store-submission)). Windows quits with
 `taskkill /PID backend /T /F`, run by absolute path from `%SystemRoot%\System32`,
 and is unsigned. Crash supervision is partial
 there: an SSH tunnel's ssh.exe ends with the backend however the backend ends
@@ -1732,7 +1732,19 @@ so the client secret stays in reviewed stdlib code.
      uncommitted or differing listing refuses before the package download,
      before `--out` is created, before Store credentials are read and before
      any Store request.
-  3. *Package and WACK gate*: imports and runs `scripts/fetch_store_package.py`
+  3. *Package and WACK gate*: before selecting the run, `submit` (real and
+     `--dry-run`) polls `windows-desktop.yml` runs for `<commit>` on `master`
+     (same repository, event, branch and `head_sha` filters as `select_run`)
+     every 60 s for up to 50 minutes while the qualifying push run is not
+     `completed` (`queued`, `in_progress`, `waiting`, `requested`, `pending`),
+     printing one progress line per poll (run id and status); it refuses naming
+     the run id and conclusion if the run completes unsuccessfully, refuses
+     naming the run id and status if the wait times out, and refuses as before
+     when no such run exists. The deadline is absolute (the last sleep is cut
+     to the time left), and each `gh api` request is bounded at 120 s
+     (`GH_API_TIMEOUT_SECONDS`); artifact downloads stay within the job's
+     `timeout-minutes`. It then imports and runs
+     `scripts/fetch_store_package.py`
      (never copying its logic) to download the `myflames-windows-x64-store`
      artifact from `<commit>`'s successful push run of `Windows desktop` on
      `master` into `<out>/package` and check its `.sha256`, identity and
@@ -2041,7 +2053,8 @@ so the client secret stays in reviewed stdlib code.
   the commit and version itself). `StoreSubmitWorkflowInvariantsTest` pins
   these guards and runs each job's step with a recording `python3` to pin the
   arguments of every action. Job `rehearse` (when `dry_run`; `action` must be
-  `submit` or `listing`) uses no environment and no Store secrets, runs
+  `submit` or `listing`) sets `timeout-minutes: 60`, uses no environment and
+  no Store secrets, runs
   `submit ... --dry-run` or
   `listing --commit "$STORE_COMMIT" --out "$out_dir" --publish-mode "$STORE_PUBLISH_MODE" --release-notes-version "$STORE_VERSION" --dry-run`
   and uploads only the `--out` folder's top-level `*.json`
@@ -2052,7 +2065,7 @@ so the client secret stays in reviewed stdlib code.
   2026-12-10, when Windows Store publishing became automatic like macOS;
   admins cannot bypass, deployments only from branch `master`, holding secrets
   `MYFLAMES_STORE_TENANT_ID`, `MYFLAMES_STORE_CLIENT_ID` and
-  `MYFLAMES_STORE_CLIENT_SECRET`), sets `timeout-minutes: 45`, passes the three
+  `MYFLAMES_STORE_CLIENT_SECRET`), sets `timeout-minutes: 90`, passes the three
   secrets and `GH_TOKEN: ${{ github.token }}` in `env`, runs `submit`,
   `listing --commit "$STORE_COMMIT" --out "$out_dir" --publish-mode "$STORE_PUBLISH_MODE" --release-notes-version "$STORE_VERSION"`
   or `status`, and uploads only the
@@ -2071,7 +2084,8 @@ so the client secret stays in reviewed stdlib code.
   package as soon as it passes certification. Anything else fails the job with
   one line and submits nothing. A submission still pending in Partner Center
   makes `store-submit.yml` refuse (no `replace_pending`), and so does a release
-  commit whose `Windows desktop` run has not finished. A prerelease that later
+  commit whose `Windows desktop` run has not started, fails, or does not finish
+  within the 50-minute wait. A prerelease that later
   becomes final starts no `published` event. In those cases, run
   `store-submit.yml` by hand (status, dry run, or a retry with
   `replace_pending` work as before). The job runs only in `vgrippa/myflames`
@@ -2201,9 +2215,11 @@ messages, never in the notes.
   on). The release commit moves those entries into the new page and leaves
   `[Unreleased]` empty.
 - **Page layout.** The first line is `# myflames X.Y.Z (YYYY-MM-DD)`. Under it
-  comes one sentence on where the version runs (from 3.3.0: "myflames X.Y.Z is
-  available for macOS on Apple Silicon and, as an unsigned preview, for
-  Windows x64."). Then these `##` sections, in this order, each left out when
+  comes one sentence on where the version runs (from 3.7.2: "myflames X.Y.Z is
+  available for macOS on Apple Silicon and for Windows x64 as the GitHub
+  installer, which is not code signed; the Microsoft Store copy, signed by
+  Microsoft, follows once Microsoft certifies the update."; earlier
+  releases used other wordings). Then these `##` sections, in this order, each left out when
   empty: Release highlights, New features, Improvements, Bug fixes, Security
   fixes, Deprecations and removals, Packaging notes, Additional resources
   (always present: the download links, the Quickstart and GitHub Issues). No
@@ -2517,7 +2533,7 @@ connections, the investigation notebook, `ClientMissingNotice` (`CLIENT_HINT`),
 the shared kit, the shared database catalog cache in `schemaCatalog.ts`
 (re-exported through `PerfShared.tsx` for command-palette object search, while
 `sqlHighlight.ts` stays out of the entry chunk), and two parts that
-intentionally stay eager (about 471 KB, `471,484` bytes measured by
+intentionally stay eager (about 471 KB, `471,517` bytes measured by
 `npm run build && node test/bundle-split.mjs` in `apps/workspace`, down from
 `499,503` bytes in 3.5.1 and 1.1 MB before the original split, after moving
 `CommandPalette`, `ClientToolsDialog`, the `accountsApi` runtime code,
@@ -3742,11 +3758,16 @@ Saved connections and their saved passwords are managed in the Connections UI
   `allow_unreachable` is honored only as a literal `true`: with it, a
   `ConnectorError` or `OSError` opening the active member does not fail the
   request, while a `ValueError` (missing saved password, consent refusal or
-  membership refusal) and a `ClientMissingError` (no usable `mysql` or
-  `mariadb` client, `ClientAuthPluginError` included, which fails every member
-  alike; also when a wrapping error carries it as its cause, as
-  `client_missing_error` finds it) still fail it. When the
-  active member fails with
+  membership refusal) still fails it. A `ClientMissingError` (no usable
+  `mysql` or `mariadb` client, `ClientAuthPluginError` included; also when a
+  wrapping error carries it as its cause, as `client_missing_error` finds it)
+  never opens the topology as one where no member answered: without
+  `probe_members: true` it fails the request at once; with it the other
+  members are tried first, because `ClientAuthPluginError` can belong to the
+  active member's account alone. A member that answers becomes active (the
+  failing one is reported `reachable: false`); when none answered, the
+  original error fails the request.
+  When the active member fails with
   `allow_unreachable: true` and `probe_members: true` is set, the first member
   in saved order that answered becomes the active member
   (`active_member_profile_id`, with `effective_safety.read_only` reflecting
@@ -12691,7 +12712,8 @@ logs in.
     read yet: `"Not known yet whether these members are cluster nodes: …"`;
     the runner (`useTopologyActions`) plans them on a node, never on a
     ProxySQL, Readyset or replica member). While a plan's review sheet is
-    open, its Confirm waits (`RemoteActionSheet` `blocked`) when the write
+    open, its command button (the plan's `label`, such as **Restart
+    service**) stays disabled (`RemoteActionSheet` `blocked`) when the write
     policy blocks writes or when the plan's basis changed (`planBasis` in
     `remoteInline.tsx`: the target's `connectionKey`, so its saved id,
     endpoint, TLS settings, SSH route, safety and topology, plus Topology's
@@ -14994,18 +15016,30 @@ prove the full suites (`Run Python tests`, the `live` job's
 six-shard strategy with no `include` or `exclude`, and refuses `--only`,
 `--only-from` and any abbreviation of them in `test.yml` and `workspace.yml`;
 `scripts/run_tests_parallel.py` refuses abbreviated flags. The same test pins
-the SHA-256 of the whole text of the `test`, `live`, `shard` and `suites` jobs
-(without the comments at job-id depth that introduce the next job) and of each
-workflow's text before `jobs:`, requires `jobs:` to be the last top-level key,
-requires every line at job-id depth to be a plain key naming a known job, and
-requires both files' text, as read with LF line ends (a CRLF checkout reads
-the same), to be printable ASCII (YAML also breaks lines at U+0085, U+2028 and
+the SHA-256 of the whole text of the jobs behind every required check (`test`,
+`live` and `windows` in `test.yml`, `shard` and `suites` in `workspace.yml`,
+`changelog` in `docs-sync.yml`, `integration` in `integration.yml`; without
+the comments at job-id depth that introduce the next job) and of each of those
+workflows' text before `jobs:`, pins their critical steps, job-level guards
+(`if:`, `continue-on-error:`, `defaults:`, `needs:`, each allowed one with the
+line after it), the Windows job's `shell: bash` default and the integration
+engine matrix, requires `jobs:` to be the last top-level key, requires every
+line at job-id depth to be a plain key naming a known job, and requires those
+files' text, as read with LF line ends (a CRLF checkout reads the same), to be
+printable ASCII (YAML also breaks lines at U+0085, U+2028 and
 U+2029), so an added step, `env:`, `container:`, `needs:`, checkout option,
 trigger filter or job on the required gate is a deliberate edit of that test
 (its failure prints the new digest). In every workflow, only the jobs behind
 the required checks (`test`, `live` and `windows` in `test.yml`, `changelog`
 in `docs-sync.yml`, `integration` in `integration.yml`) may use those ids as
-keys. No `name:` value other than the workflow's own name at column 0 may
+keys. Every workflow file, read as stored, keeps the shape this line-based
+check can read: no control character, CR, BOM or Unicode line separator,
+a first key at column 0, plain known top-level keys with one `jobs:` line
+last, plain job ids with the first at two spaces under `jobs:`, plain
+known job keys at four spaces and a one-line plain or simply quoted job
+`name:` with no backslash, so no YAML spelling of a key or a name (block
+scalar, tag, anchor, alias, escape, explicit `? ` key, flow mapping) hides a
+job behind a required check's name. No `name:` value other than the workflow's own name at column 0 may
 start with an expression or have, before its first ` (`, text equal to one of
 those ids (compared case-insensitively; `Test database` passes, `Test (3.14)`
 and a step named `Live` do not). A job's `name:` also keeps expressions out of
@@ -16300,7 +16334,7 @@ and imported diagrams are preserved. Parameters and Instruments read on open (on
 Session editor ownership remain mandatory.
 
 Back and Forward (`main.tsx` `navHistory`, `QueryLab.tsx`), cross-link chips and `⌘K` object search (`CommandPalette.tsx`, `myflames/schema_browser.py`, `POST /api/live/object-search`):
-- **Back and Forward**: in-memory `navHistory` (capped at 100 entries) records settled places, `Server` and `Workload` views, `Topology` tabs (`tab: TopologyTab | null`, waiting while `topologyNavigation && topologyShown.n !== topologyNavigation.n` before recording and labelled `"Topology · <tab>"` or `"Topology"` when `tab` is `null`), `Plans` active plan (`selection.plan`) or `Compare` pair (`selection.compare`), and `Query editor` tab and schema-browser reveal (`selection.query = {tabId, reveal}`). `⌘[` and `⌘]` (`Ctrl+[` / `Ctrl+]`, plus `Alt+Left` / `Alt+Right` on Windows and Linux when no `<dialog open>` is active) and the top bar's Back / Forward controls step through the history. Traversal never switches the connection in use; when an entry was recorded on another connection, a notice says `"<label> was open on <entry.connectionName>; this window is on <now.name>. Nothing was switched: views read the connection in use."` Back to Topology restores the tab via `requestTopologyTab` and focuses the map card via `focusCard`. A Topology **Cluster** stop also records `member` (the profile id `memberOf("cluster")` resolves; `""` on other tabs), so Cluster stops for different members are separate stops; restoring one calls `chooseMember("cluster", member)` only when that member is in `groupActive.members` and the stop's connection is the one in use, and otherwise keeps the current member and says so through `setNotice` (`"<label>: that member is no longer in this topology. Nothing was switched: the Cluster tab keeps its current member."`). A Cluster stop's label adds the member's saved connection name (`"Topology · Cluster · <profile_name>"`, from `groupActive.members` when the stop is recorded; the tab's label alone when the member has none), so the palette's Recent destinations, the Back chip and these notices tell two members' stops apart. When the restore changes the member, the shell reads that member's cluster report once after the commit that makes its request current (an opening; the cluster view stays mounted, so a sent reviewed change keeps its busy state), skipping the read only when the shared report is already that member's. A read of that member already on its way (the view's open read, Refresh all) is joined through `sharedRead(key, "cluster")`, so no second request is sent, but with a new `cluster` generation: the other read's own answer can be dropped as older than another member's read since (Refresh all's generation check), and joining keeps the restore. While it waits, ClusterPlace's `restoring` prop shows it as the view's own loading line and busy Refresh (one `ViewStatus` line even when the view's read joins the same request), and `onStopRestore` makes that line's Stop stop both waiters. Its answer is shared only while it is the latest `cluster` generation, the reset is the same and `clusterRequest` still has its key. The traversal also ends only once the Cluster tab reads the member it restored or kept (while that member is still in the topology), so a member update that lands after the tab records no stop and keeps Forward. Restoring never opens, switches or probes a connection. The palette's Recent destinations dedupe on `[mode, view, tab, member, connection, selection]`, so Topology · Cluster and Topology · Map are two destinations, and so are the Cluster stops of two members. Cross-links (`openServerTable`, `openDigest`, `openInstrumentsRow`, `openAudit`, `onNavigatePlace`, `SchemaVersionsPlace` `onOpenSql`, `Server` `onOpenSql` / `onOpenInvestigation`, `openObject` from `⌘K`) capture the origin via `linkOrigin()` and render a `.nav-back-chip` (**Back to `<label>`**) in the top bar that jumps back to the captured origin entry (re-inserting it if aged past 100 entries).
+- **Back and Forward**: in-memory `navHistory` (capped at 100 entries) records settled places, `Server` and `Workload` views, `Topology` tabs (`tab: TopologyTab | null`, waiting while `topologyNavigation && topologyShown.n !== topologyNavigation.n` before recording and labelled `"Topology · <tab>"` or `"Topology"` when `tab` is `null`), `Plans` active plan (`selection.plan`) or `Compare` pair (`selection.compare`), and `Query editor` tab and schema-browser reveal (`selection.query = {tabId, reveal}`). `⌘[` and `⌘]` (`Ctrl+[` / `Ctrl+]`, plus `Alt+Left` / `Alt+Right` on Windows and Linux when no `<dialog open>` is active) and the top bar's Back / Forward controls step through the history. Traversal never switches the connection in use; when an entry was recorded on another connection, a notice says `"<label> was open on <entry.connectionName>; this window is on <now.name>. Nothing was switched: views read the connection in use."` Back to Topology restores the tab via `requestTopologyTab` and focuses the map card via `focusCard`. A Topology **Cluster** stop also records `member` (the profile id `memberOf("cluster")` resolves; `""` on other tabs), so Cluster stops for different members are separate stops; restoring one calls `chooseMember("cluster", member)` only when that member is in `groupActive.members` and the stop's connection is the one in use, and otherwise keeps the current member and says so through `setNotice` (`"<label>: that member is no longer in this topology. Nothing was switched: the Cluster tab keeps its current member."`). A Cluster stop's label adds the member's saved connection name (`"Topology · Cluster · <name>"`, when the stop is recorded: the member's saved connection `name` from `profiles`, else its `profile_name` in `groupActive.members`; the tab's label alone when the member has neither), so the palette's Recent destinations, the Back chip and these notices tell two members' stops apart. When the restore changes the member, the shell reads that member's cluster report once after the commit that makes its request current, while the window is not busy and the Cluster tab is on screen (`clusterShown`): a restore that waits for either reads once both hold and the tab still reads that member, and is dropped when another member is chosen first; `clearNavigation` (a new or reopened workspace: `resetWorkspace`, `applySession`) drops it and stops its read (an opening; the cluster view stays mounted, so a sent reviewed change keeps its busy state), skipping the read only when the shared report is already that member's. A read of that member already on its way (the view's open read, Refresh all) is joined through `sharedRead(key, "cluster")`, so no second request is sent, but with a new `cluster` generation: the other read's own answer can be dropped as older than another member's read since (Refresh all's generation check), and joining keeps the restore. While it waits, ClusterPlace's `restoring` prop shows it as the view's own loading line and busy Refresh (one `ViewStatus` line even when the view's read joins the same request), and `onStopRestore` makes that line's Stop stop both waiters. Its answer is shared only while it is the latest `cluster` generation, the reset is the same and `clusterRequest` still has its key. The traversal also ends only once the Cluster tab reads the member it restored or kept (while that member is still in the topology), so a member update that lands after the tab records no stop and keeps Forward. Restoring never opens, switches or probes a connection. The palette's Recent destinations dedupe on `[mode, view, tab, member, connection, selection]`, so Topology · Cluster and Topology · Map are two destinations, and so are the Cluster stops of two members. Cross-links (`openServerTable`, `openDigest`, `openInstrumentsRow`, `openAudit`, `onNavigatePlace`, `SchemaVersionsPlace` `onOpenSql`, `Server` `onOpenSql` / `onOpenInvestigation`, `openObject` from `⌘K`) capture the origin via `linkOrigin()` and render a `.nav-back-chip` (**Back to `<label>`**) in the top bar that jumps back to the captured origin entry (re-inserting it if aged past 100 entries).
 - **`⌘K` / `Ctrl+K` recent destinations and object search**: when the search input is empty, up to five deduplicated **Recent** destinations from `navHistory` lead the list (`group: "Recent"`). Typing 2 to 128 characters filters commands (ranking commands whose `label` contains every word before keyword or group matches) and searches schema objects on the connection in use: first matching cached schema names from `useSchemaCatalog` (`group: "Database"`), then after a 250 ms debounce calling `POST /api/live/object-search` (`ui._OBJECT_SEARCH_PATHS`, read-only, saved-password helper, 2 s `query_timeout`, tagged `/*myflames:editor*/ `). `schema_browser.object_search` answers `object-search-1.0` (`{schema_version: "object-search-1.0", text, objects, limit: 50, truncated}`) from one `UNION ALL` over `information_schema.{TABLES, ROUTINES, TRIGGERS, EVENTS}` with `LIKE <hex-literal> ESCAPE '!'` (filtering `ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION')`), ordered by `BINARY obj_name, BINARY obj_schema, obj_kind`, bounded to `OBJECT_SEARCH_LIMIT = 50`. `perf_common.named_rows` reversibly escapes XML-forbidden control characters, CR (`\x0d`) and its own escape marker before parsing client XML (and preserves literal LF and tab in `<field name>` attributes), then restores them in field names and values, so object groups, search and replication errors retain exact strings rather than folding CR, stripping controls or failing the whole read (lone surrogates become U+FFFD). Choosing a database, table or view opens **Query editor** and calls `revealInSchemaBrowser` (setting the table filter to the table name so targets past the first unfiltered page are reachable in one bounded catalog read); choosing a procedure, function, trigger or event opens `SHOW CREATE {PROCEDURE|FUNCTION|TRIGGER|EVENT} <schema>.<name>` in a new query tab, selected and not run.
 
 The Settings page (`SettingsPage.tsx`, `settings.css`) is a page in the main area, not a place: while it is shown the gear carries `aria-current=page` and no place is current. The gear at the bottom of the sidebar, ⌘, (Ctrl+, on Windows and Linux) and the command palette's Settings action open it (a palette query about the editor opens it at the Query editor section); Escape and Back return to where the user was, skipping the consecutive Settings entries a reload that restored the page can leave, and focus returns to the gear. Its section list (the kit `SourceList`) holds Appearance, Query editor, Workspace, Updates and news and Client tools, with Audit log and About myflames as actions at the bottom; at 720 px and below the list sits above the controls. `main.tsx` loads the page lazily, so the settings UI and `editorSettings.ts` stay out of the entry chunk. Every control keeps its own storage and behavior; the page only lays them out. A section change focuses its heading. Each shell entry also increments `focusRequest`, so choosing the brand version while Updates and news is already open focuses that heading again. `test/settings-page.mjs` covers it.

@@ -70,7 +70,7 @@ def _number(value):
 
 
 def _endpoint(value):
-    from .cluster import _split_address
+    from .shell_guard import _split_address
     host, port = _split_address(value or "")
     return ((host or "").lower(), port or 3306)
 

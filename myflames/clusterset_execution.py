@@ -194,7 +194,8 @@ def _supervise_peer(peer, groups):
 def read_candidate(conn, report, action, checks):
     """Read only the selected, consenting spare, during review and pre-send."""
     from . import cluster as c
-    from .cluster_shell import ShellWriter, target_session_guard
+    from .cluster_shell import ShellWriter
+    from .shell_guard import SHELL_CLUSTERSET_MIN_VERSION, _ADDRESS, target_session_guard
     groups = getattr(conn, "_tool_groups", None)
     if groups is not None and groups.closed:
         raise ConnectorError("The workspace is closing; the client was not started.")
@@ -254,14 +255,14 @@ def read_candidate(conn, report, action, checks):
         # (mysql-shell instance.cc:96-112; dba/create_cluster.cc:379-417).
         reported_address = c.join_address(variables.get("report_host") or variables.get("hostname"),
                                           c._number(variables.get("report_port") or variables.get("port")))
-        if not isinstance(address, str) or not c._ADDRESS.fullmatch(address):
+        if not isinstance(address, str) or not _ADDRESS.fullmatch(address):
             raise ValueError("The standalone saved connection has no valid direct host:port for MySQL Shell.")
         if address != reported_address:
             raise ValueError("The standalone server's reported address (%s) differs from its saved endpoint (%s). "
                              "Make report_host and report_port match the saved direct endpoint, then read and review "
                              "again; myflames will not send Shell to another reported address." %
                              (reported_address or "not reported", address))
-        if c._version_of({"server_version": variables.get("version")}) < c.SHELL_CLUSTERSET_MIN_VERSION or "mariadb" in str(
+        if c._version_of({"server_version": variables.get("version")}) < SHELL_CLUSTERSET_MIN_VERSION or "mariadb" in str(
                 variables.get("version")).lower():
             raise ValueError("The standalone server needs MySQL 8.0.27 or later.")
         members = reader.rows("SELECT MEMBER_ID, MEMBER_STATE FROM performance_schema.replication_group_members")

@@ -244,11 +244,16 @@ class FakeGitHub:
         wack_sha256="match",
         store_files=None,
         store_overrides=None,
+        workflow_runs_sequence=None,
     ):
         # apps/desktop/store at the release commit: {path inside it: bytes}; overrides map a path
         # to a committed blob sha, to None (not committed) or to a full contents entry dict.
         self.store_files = store_files
         self.store_overrides = dict(store_overrides or {})
+        self.workflow_runs_sequence = (
+            None if workflow_runs_sequence is None
+            else [json.loads(json.dumps(runs)) for runs in workflow_runs_sequence]
+        )
         self.version = version
         self.commit = commit
         self.tag_commit = tag_commit
@@ -305,20 +310,25 @@ class FakeGitHub:
                 body = {"status": self.compare_status, "merge_base_commit": {"sha": self.merge_base}}
                 return subprocess.CompletedProcess(["gh", *args], 0, stdout=json.dumps(body), stderr="")
             if endpoint.startswith("repos/vgrippa/myflames/actions/workflows/windows-desktop.yml/runs?"):
-                runs = [
-                    {
-                        "id": 42,
-                        "run_number": 100,
-                        "run_attempt": 1,
-                        "head_sha": self.commit,
-                        "event": "push",
-                        "head_branch": "master",
-                        "status": "completed",
-                        "conclusion": "success",
-                        "repository": REPO,
-                        "head_repository": REPO,
-                    }
-                ]
+                if self.workflow_runs_sequence is None:
+                    runs = [
+                        {
+                            "id": 42,
+                            "run_number": 100,
+                            "run_attempt": 1,
+                            "head_sha": self.commit,
+                            "event": "push",
+                            "head_branch": "master",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "repository": REPO,
+                            "head_repository": REPO,
+                        }
+                    ]
+                elif len(self.workflow_runs_sequence) > 1:
+                    runs = self.workflow_runs_sequence.pop(0)
+                else:
+                    runs = self.workflow_runs_sequence[0]
                 return subprocess.CompletedProcess(["gh", *args], 0, stdout=json.dumps({"workflow_runs": runs}), stderr="")
             if endpoint == "repos/vgrippa/myflames/contents/docs/release-notes/%s.md?ref=%s" % (self.version, self.commit):
                 if self.release_notes_md is None:
@@ -2238,6 +2248,225 @@ class SecurityGateFollowUpTest(StoreSubmitTestBase):
         self.assertEqual(submit._retry_delay(1, {"Retry-After": "٥"}), 2.0)
 
 
+def _workflow_run(**changes):
+    base = {
+        "id": 42,
+        "run_number": 100,
+        "run_attempt": 1,
+        "head_sha": COMMIT,
+        "event": "push",
+        "head_branch": "master",
+        "status": "completed",
+        "conclusion": "success",
+        "repository": REPO,
+        "head_repository": REPO,
+    }
+    base.update(changes)
+    return base
+
+
+class PushRunWaitTest(StoreSubmitTestBase):
+    def _runs_polls(self, gh):
+        return [
+            call[1] for call in gh.calls
+            if call[:1] == ["api"]
+            and call[1].startswith("repos/vgrippa/myflames/actions/workflows/windows-desktop.yml/runs?")
+        ]
+
+    def test_in_progress_then_success_submits_and_sleeps_per_poll(self):
+        statuses = ("queued", "in_progress", "waiting", "requested", "pending")
+        pr_noise = _workflow_run(id=99, run_number=200, event="pull_request", status="in_progress", conclusion=None)
+        sequence = [[pr_noise, _workflow_run(status=st, conclusion=None)] for st in statuses]
+        sequence.append([pr_noise, _workflow_run(status="completed", conclusion="success")])
+
+        gh = FakeGitHub(workflow_runs_sequence=sequence)
+        store = FakeStoreTransport()
+        code, stdout, stderr, sleeps = self.run_cli(
+            SUBMIT_ARGS + ["--out", self.out_dir], gh=gh, transport=store
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(sleeps, [60] * len(statuses) + [30, 30])
+        self.assertEqual(len(self._runs_polls(gh)), len(statuses) + 1)
+        wait_lines = [line for line in stdout.splitlines() if "windows-desktop.yml run 42" in line]
+        self.assertEqual(len(wait_lines), len(statuses))
+        for line, st in zip(wait_lines, statuses):
+            self.assertIn(st, line)
+        self.assertTrue(os.path.isfile(os.path.join(self.out_dir, "store-submission-%s.json" % VERSION)))
+
+        # Dry run also waits before selecting the run.
+        dry_out = os.path.join(self.parent, "dry_wait")
+        dry_gh = FakeGitHub(workflow_runs_sequence=[
+            [_workflow_run(status="in_progress", conclusion=None)],
+            [_workflow_run(status="in_progress", conclusion=None)],
+            [_workflow_run(status="completed", conclusion="success")],
+        ])
+        dry_store = FakeStoreTransport()
+        dry_code, dry_out_text, dry_err, dry_sleeps = self.run_cli(
+            SUBMIT_ARGS + ["--out", dry_out, "--dry-run"], gh=dry_gh, transport=dry_store
+        )
+        self.assertEqual(dry_code, 0, dry_err)
+        self.assertEqual(dry_store.requests, [])
+        self.assertEqual(dry_sleeps, [60, 60])
+        self.assertEqual(dry_out_text.count("windows-desktop.yml run 42 (status: in_progress)"), 2)
+        self.assertTrue(os.path.isfile(os.path.join(dry_out, "plan.json")))
+
+    def test_in_progress_then_failure_refuses_with_run_id_and_conclusion(self):
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                out_dir = os.path.join(self.parent, "fail_" + conclusion)
+                gh = FakeGitHub(workflow_runs_sequence=[
+                    [_workflow_run(id=42, status="in_progress", conclusion=None)],
+                    [_workflow_run(id=42, status="completed", conclusion=conclusion)],
+                ])
+                store = FakeStoreTransport()
+                code, stdout, stderr, sleeps = self.run_cli(
+                    SUBMIT_ARGS + ["--out", out_dir], gh=gh, transport=store
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("42", stderr)
+                self.assertIn(conclusion, stderr)
+                self.assertEqual(sleeps, [60])
+                self.assertEqual(stdout.count("windows-desktop.yml run 42 (status: in_progress)"), 1)
+                self.assertEqual(store.requests, [])
+                self.assertEqual(gh.downloads, [])
+                self.assertFalse(os.path.exists(out_dir))
+
+        # Already completed unsuccessfully on the first poll.
+        out_first = os.path.join(self.parent, "fail_immediate")
+        gh_first = FakeGitHub(workflow_runs_sequence=[
+            [_workflow_run(id=77, status="completed", conclusion="failure")],
+        ])
+        store_first = FakeStoreTransport()
+        code, _, stderr, sleeps = self.run_cli(
+            SUBMIT_ARGS + ["--out", out_first], gh=gh_first, transport=store_first
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("77", stderr)
+        self.assertIn("failure", stderr)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(store_first.requests, [])
+        self.assertFalse(os.path.exists(out_first))
+
+    def test_never_completes_refuses_after_bound_without_real_sleep(self):
+        for extra_flags in ([], ["--dry-run"]):
+            label = "dry" if extra_flags else "real"
+            with self.subTest(mode=label):
+                out_dir = os.path.join(self.parent, "timeout_" + label)
+                gh = FakeGitHub(workflow_runs_sequence=[
+                    [_workflow_run(id=42, status="in_progress", conclusion=None)]
+                ])
+                store = FakeStoreTransport()
+                started = submit.time.monotonic()
+                code, stdout, stderr, sleeps = self.run_cli(
+                    SUBMIT_ARGS + ["--out", out_dir] + extra_flags, gh=gh, transport=store
+                )
+                elapsed = submit.time.monotonic() - started
+                self.assertLess(elapsed, 5.0)
+                self.assertEqual(code, 1)
+                self.assertEqual(sleeps, [60] * 50)
+                self.assertEqual(sum(sleeps), 50 * 60)
+                self.assertIn("42", stderr)
+                self.assertIn("in_progress", stderr)
+                self.assertEqual(len(self._runs_polls(gh)), 51)
+                self.assertEqual(stdout.count("windows-desktop.yml run 42 (status: in_progress)"), 51)
+                self.assertEqual(store.requests, [])
+                self.assertEqual(gh.downloads, [])
+                self.assertFalse(os.path.exists(out_dir))
+
+    def test_wait_bound_holds_with_api_latency_and_cuts_the_last_sleep(self):
+        clock = [0.0]
+        sleeps = []
+        gh = FakeGitHub(workflow_runs_sequence=[[_workflow_run(id=42, status="in_progress", conclusion=None)]])
+
+        def slow_gh(args):
+            clock[0] += 7.0
+            return gh(args)
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        endpoint = (
+            "repos/%s/actions/workflows/%s/runs?head_sha=%s&event=push&branch=master&per_page=100"
+            % (submit.REPOSITORY, submit.WORKFLOW_FILE, COMMIT)
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(submit.Refused) as raised:
+                submit._wait_for_push_run(
+                    slow_gh, endpoint, COMMIT, sleep=fake_sleep, monotonic=lambda: clock[0],
+                    wait_interval=60, wait_timeout=3000,
+                )
+        self.assertLessEqual(clock[0], 3000 + 7.0, "at most one API request past the deadline")
+        self.assertLess(sleeps[-1], 60, "the last sleep is cut to the time left")
+        self.assertIn("timed out", str(raised.exception))
+        self.assertIn("42", str(raised.exception))
+
+    def test_gh_api_requests_are_bounded_and_a_timeout_refuses(self):
+        expired = subprocess.TimeoutExpired(["gh", "api"], submit.GH_API_TIMEOUT_SECONDS)
+        with mock.patch.object(submit.subprocess, "run", side_effect=expired) as run:
+            with self.assertRaises(submit.Refused) as raised:
+                submit._gh_api_json(submit.default_gh_runner, "repos/vgrippa/myflames/commits/x")
+        self.assertEqual(run.call_args[1].get("timeout"), submit.GH_API_TIMEOUT_SECONDS)
+        self.assertIn("timed out", str(raised.exception))
+        # Artifact downloads keep no limit of their own (the job's timeout bounds them).
+        with mock.patch.object(submit.subprocess, "run") as run:
+            submit.default_gh_runner(["run", "download", "1", "-R", submit.REPOSITORY])
+        self.assertIsNone(run.call_args[1].get("timeout"))
+
+    def test_no_run_keeps_today_refusal(self):
+        expected = (
+            "no successful push run of windows-desktop.yml on master for %s; "
+            "merge the release and let it build first" % COMMIT
+        )
+        non_qualifying = [
+            [],
+            [_workflow_run(id=11, event="pull_request", status="in_progress", conclusion=None)],
+            [_workflow_run(id=12, event="workflow_dispatch", status="in_progress", conclusion=None)],
+            [_workflow_run(id=13, head_branch="other", status="in_progress", conclusion=None)],
+            [_workflow_run(id=14, head_repository={"full_name": "someone/myflames"}, status="in_progress", conclusion=None)],
+            [_workflow_run(id=15, repository={"full_name": "someone/myflames"}, status="in_progress", conclusion=None)],
+            [_workflow_run(id=16, head_sha=OTHER_COMMIT, status="in_progress", conclusion=None)],
+        ]
+        for index, runs in enumerate(non_qualifying):
+            with self.subTest(index=index):
+                out_dir = os.path.join(self.parent, "none_%d" % index)
+                gh = FakeGitHub(workflow_runs_sequence=[runs])
+                store = FakeStoreTransport()
+                code, stdout, stderr, sleeps = self.run_cli(
+                    SUBMIT_ARGS + ["--out", out_dir], gh=gh, transport=store
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(expected, stderr)
+                self.assertEqual(sleeps, [])
+                self.assertEqual(stdout, "")
+                self.assertEqual(store.requests, [])
+                self.assertEqual(gh.downloads, [])
+                self.assertFalse(os.path.exists(out_dir))
+
+    def test_completed_success_on_first_read_does_not_sleep(self):
+        gh = FakeGitHub()
+        store = FakeStoreTransport(
+            status_sequence=[{"status": "PreProcessing", "statusDetails": {"errors": [], "warnings": []}}]
+        )
+        code, stdout, stderr, sleeps = self.run_cli(
+            SUBMIT_ARGS + ["--out", self.out_dir], gh=gh, transport=store
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(len(self._runs_polls(gh)), 1)
+        self.assertNotIn("waiting for", stdout)
+
+        dry_out = os.path.join(self.parent, "dry_immediate")
+        dry_gh = FakeGitHub()
+        dry_code, dry_stdout, dry_err, dry_sleeps = self.run_cli(
+            SUBMIT_ARGS + ["--out", dry_out, "--dry-run"], gh=dry_gh, transport=FakeStoreTransport()
+        )
+        self.assertEqual(dry_code, 0, dry_err)
+        self.assertEqual(dry_sleeps, [])
+        self.assertEqual(len(self._runs_polls(dry_gh)), 1)
+        self.assertNotIn("waiting for", dry_stdout)
+
+
 def _listing(**changes):
     """A copy of FIXTURE_LISTING with keys replaced; a value of None removes the key."""
     listing = json.loads(json.dumps(FIXTURE_LISTING))
@@ -3533,7 +3762,7 @@ class StoreSubmitWorkflowInvariantsTest(unittest.TestCase):
         self.text = (ROOT / ".github" / "workflows" / "store-submit.yml").read_text(encoding="utf-8")
         self.lines = self.text.splitlines()
 
-    WORKFLOW_SHA256 = "f6cb20d3941b6f939ed75a3fd18ee8642916cdb1a7e94f576a966d73946e9a26"
+    WORKFLOW_SHA256 = "c5b6dc9fe1ce548e6094435f390a9970001ec99deaa6d61300eda5473ab51c4d"
 
     def test_workflow_bytes_require_security_review(self):
         data = (ROOT / ".github/workflows/store-submit.yml").read_bytes()

@@ -1376,13 +1376,7 @@ function App() {
     setTopologyShown({ tab: null, n: 0, connection: "" });
     setServerLink(null);
     setInstrumentsLink(null);
-    navHistory.current = { entries: [], index: -1 };
-    traversing.current = null;
-    observedNav.current = "";
-    pendingObjectLink.current = null;
-    pendingServerView.current = null;
-    setLinkBack(null);
-    setNavRevision((v) => v + 1);
+    clearNavigation();
     setError("");
     setNotice("");
   }
@@ -1588,13 +1582,7 @@ function App() {
     setServerNavigation(undefined);
     setServerLink(null);
     setInstrumentsLink(null);
-    navHistory.current = { entries: [], index: -1 };
-    traversing.current = null;
-    observedNav.current = "";
-    pendingObjectLink.current = null;
-    pendingServerView.current = null;
-    setLinkBack(null);
-    setNavRevision((v) => v + 1);
+    clearNavigation();
     const snapshotText = serializeSession(
       {
         mode: nextMode,
@@ -2110,8 +2098,10 @@ function App() {
     const h = navHistory.current;
     const named = navEntryLabel(mode, serverViewNow, topologyTabNav);
     // A Cluster stop names its member, so Recent and the Back chip tell two
-    // members' stops apart.
-    const memberName = topologyMemberNav ? groupActive?.members.find((m) => m.profile_id === topologyMemberNav)?.profile_name : "";
+    // members' stops apart: its saved connection's current name, as the
+    // connection line gives it, else the name the topology keeps for it.
+    const memberName = topologyMemberNav ? profiles.find((p) => p.id === topologyMemberNav)?.name
+      || groupActive?.members.find((m) => m.profile_id === topologyMemberNav)?.profile_name : "";
     const { icon } = named;
     const label = memberName ? `${named.label} · ${memberName}` : named.label;
     h.entries = h.entries.slice(0, h.index + 1);
@@ -2120,7 +2110,7 @@ function App() {
     if (h.entries.length > 100) h.entries.shift();
     h.index = h.entries.length - 1;
     setNavRevision((v) => v + 1);
-  }, [ready, mode, serverViewNow, topologyTabNav, topologyMemberNav, groupActive, topologyNavigation, topologyShown, navKey, labState.tab_id, activeId, beforeId, afterId, navStop, navRevision]);
+  }, [ready, mode, serverViewNow, topologyTabNav, topologyMemberNav, groupActive, profiles, topologyNavigation, topologyShown, navKey, labState.tab_id, activeId, beforeId, afterId, navStop, navRevision]);
   /** Capture the origin itself, not a relative Back step that can change
    * after another tab or cross-link is opened. */
   function linkOrigin() {
@@ -2241,17 +2231,41 @@ function App() {
   // member: a late answer never lands after another Back, Forward or switch.
   // The cluster view shows the read as its loading line (restoring).
   const clusterKey = connectionKey(clusterRequest);
+  // The Cluster tab is on screen once Topology has settled on it for the
+  // connection in use: the place answers a tab request one render after the
+  // shell, so until then the tab it last reported may already be hidden.
+  const clusterShown = topologyTabNav === "cluster" && topologyShown.connection === navKey
+    && (!topologyNavigation || topologyShown.n === topologyNavigation.n);
   const stopClusterRestore = useCallback(() => {
     const running = clusterRestoreRead.current;
     clusterRestoreRead.current = null;
     running?.controller.abort();
     setClusterRestoring("");
   }, []);
+  /** A new or reopened workspace starts its history over: Back, Forward,
+   * Recent and the Back chip forget the old stops, and a Cluster member
+   * restore still waiting or reading is dropped, so it never reads that
+   * member into the new workspace. */
+  function clearNavigation() {
+    navHistory.current = { entries: [], index: -1 };
+    traversing.current = null;
+    observedNav.current = "";
+    pendingObjectLink.current = null;
+    pendingServerView.current = null;
+    clusterRestore.current = "";
+    stopClusterRestore();
+    setLinkBack(null);
+    setNavRevision((v) => v + 1);
+  }
   useEffect(() => {
     if (clusterRestoreRead.current && clusterRestoreRead.current.key !== clusterKey) stopClusterRestore();
     const member = clusterRestore.current;
-    // Paused like the cluster view itself (disabled={labBusy}): the read waits.
-    if (!member || (member === clusterMemberId && labBusy)) return;
+    // Paused like the cluster view itself (disabled={labBusy}): the read waits,
+    // and it also waits while the Cluster tab is not on screen (the window left
+    // it before the read could start): it never reads for a hidden tab, and
+    // it reads once the tab is back on the same member. A read already on its
+    // way when the tab is left still lands: it is that member's report.
+    if (!member || (member === clusterMemberId && (labBusy || !clusterShown))) return;
     clusterRestore.current = "";
     if (member !== clusterMemberId || !groupActive) return;
     if (clusterReport?.key === clusterKey) return;
@@ -2272,7 +2286,7 @@ function App() {
         clusterRestoreRead.current = null;
         setClusterRestoring("");
       });
-  }, [clusterKey, clusterMemberId, labBusy]);
+  }, [clusterKey, clusterMemberId, labBusy, clusterShown]);
   // The Topology item carries the cluster's status (the cluster lives in
   // Topology's Cluster tab), read on the member that tab reads (clusterRequest)
   // once the tab or Refresh all has read it; nothing when the connection is not

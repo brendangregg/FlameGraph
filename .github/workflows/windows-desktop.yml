@@ -5,8 +5,9 @@ name: Windows desktop
 # app and on a silent install on the runner, verifies silent uninstall, and
 # uploads the installer, its checksum and the install evidence as a workflow
 # artifact. PyInstaller cannot cross-compile, so the Windows backend is built
-# here; releases attach this installer and its .sha256 as an unsigned preview
-# (see apps/desktop/README.md).
+# here; releases attach this installer and its .sha256 as the GitHub installer,
+# which is not code signed (the Microsoft Store copy is signed by Microsoft;
+# see apps/desktop/README.md).
 
 on:
   workflow_dispatch:

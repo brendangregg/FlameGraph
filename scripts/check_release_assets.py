@@ -14,7 +14,7 @@ A release of VERSION must carry, each with its ".sha256" beside it:
 
 - myflames-VERSION-macos-arm64.dmg          (the download for new installs)
 - myflames-VERSION-macos-arm64.zip          (the in-app update file)
-- myflames-VERSION-windows-x64-setup.exe    (the Windows preview installer)
+- myflames-VERSION-windows-x64-setup.exe    (the Windows GitHub installer)
 
 plus windows-install-evidence.json, written by the Windows desktop workflow:
 its recorded commit must be the tag commit and its sha256 must be the attached

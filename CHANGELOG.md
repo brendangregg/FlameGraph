@@ -8,7 +8,7 @@ This file lists the changes merged since the last release. Add an entry under [U
 
 ### New features
 
-- Adds a **Cluster actions** tab to **Topology** for cluster topologies with per-node **Restart…**, **Stop…** and **Start…** (or **Start / Rejoin…**) over SSH, whole-cluster **Rolling restart…** and **Bootstrap Primary…** on Galera and Percona XtraDB Cluster, and **Recovery** (**Recover a stopped cluster…**). Every command opens a plan to review first. Members that the **Map** read finds outside the cluster (ProxySQL, Readyset, replicas) are skipped, and members not read yet wait for **Read the Map** before any whole-cluster command runs. A **Rolling restart…** stopped part way names each node's outcome on the **Cluster actions** tab. If a member's saved connection or the topology's members change while a plan is open, its **Confirm** waits until it is planned again.
+- Adds a **Cluster actions** tab to **Topology** for cluster topologies with per-node **Restart…**, **Stop…** and **Start…** (or **Start / Rejoin…**) over SSH, whole-cluster **Rolling restart…** and **Bootstrap Primary…** on Galera and Percona XtraDB Cluster, and **Recovery** (**Recover a stopped cluster…**). Every command opens a plan to review first. Members that the **Map** read finds outside the cluster (ProxySQL, Readyset, replicas) are skipped, and members not read yet wait for **Read the Map** before any whole-cluster command runs. A **Rolling restart…** stopped part way names each node's outcome on the **Cluster actions** tab. If the saved connection a command runs on, or the topology's members or their addresses, change while its plan is open, the plan's command button (such as **Restart service**) stays disabled with a note to plan again.
 
 ### Improvements
 
@@ -20,4 +20,4 @@ This file lists the changes merged since the last release. Add an entry under [U
 
 ### Bug fixes
 
-- Fixed an issue where Back and Forward returned to the **Cluster** tab of a topology but showed another member than the one that stop was reading. Each **Cluster** stop now remembers its member and restores it when that member is still in the topology; otherwise the current member stays and a notice says so. A **Cluster** stop is labelled with its member's name, and **Recent** lists each **Topology** tab and each **Cluster** member as a separate destination.
+- Fixed an issue where Back and Forward returned to the **Cluster** tab of a topology but showed another member than the one that stop was reading. Each **Cluster** stop now remembers its member and restores it while the window is still on that topology and the member is still in it; otherwise the current member stays and a notice says so. A **Cluster** stop is labelled with its member's name, and **Recent** lists each **Topology** tab and each **Cluster** member as a separate destination.

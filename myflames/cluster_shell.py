@@ -253,7 +253,7 @@ def _check_clusterset_script(script, shell):
     status and the global session's view narrow the identity check, but
     cannot pin AdminAPI's internal sessions through a load-balanced address.
     """
-    from .cluster import _shell_check_clusterset
+    from .shell_guard import _shell_check_clusterset
     from .reviewed_writes import Refusal
     identity = _clusterset_identity(script, full=True)
     if identity is None:
@@ -341,7 +341,8 @@ def _probe_instance_target(conn, script):
     """
     from .connection_groups import ProfileReadError
     from .connector import MySQLConnection
-    from .cluster import CLUSTER_TAG, _split_address
+    from .cluster import CLUSTER_TAG
+    from .shell_guard import _split_address
     from .perf_common import Reader
     from .reviewed_writes import Refusal
     if not script.startswith("r'myflames:instance"):

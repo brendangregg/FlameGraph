@@ -185,6 +185,12 @@ HTTP_TIMEOUT_SECONDS = 60
 HTTP_MAX_RETRIES = 3
 POLL_INTERVAL_SECONDS = 30
 POLL_TIMEOUT_SECONDS = 20 * 60
+RUN_WAIT_INTERVAL_SECONDS = 60
+RUN_WAIT_TIMEOUT_SECONDS = 50 * 60
+# One `gh api` request; artifact downloads (`gh run download`) keep no limit
+# of their own and stay within the job's timeout-minutes.
+GH_API_TIMEOUT_SECONDS = 120
+INCOMPLETE_RUN_STATUSES = frozenset(("queued", "in_progress", "waiting", "requested", "pending"))
 
 ENV_TENANT_ID = "MYFLAMES_STORE_TENANT_ID"
 ENV_CLIENT_ID = "MYFLAMES_STORE_CLIENT_ID"
@@ -526,7 +532,8 @@ def _gh_environment():
 def default_gh_runner(args):
     """Run gh with args and return CompletedProcess without raising on non-zero exit."""
     return subprocess.run(
-        ["gh", *args], check=False, capture_output=True, text=True, env=_gh_environment()
+        ["gh", *args], check=False, capture_output=True, text=True, env=_gh_environment(),
+        timeout=GH_API_TIMEOUT_SECONDS if args[:1] == ["api"] else None,
     )
 
 
@@ -553,6 +560,8 @@ def _gh_api_json(gh_runner, endpoint, *, allow_not_found=False):
         proc = gh_runner(["api", endpoint])
     except OSError as err:
         raise Refused("cannot run gh: %s" % (err.strerror or err)) from None
+    except subprocess.TimeoutExpired:
+        raise Refused("gh api %s timed out after %d s" % (endpoint, GH_API_TIMEOUT_SECONDS)) from None
     if proc.returncode != 0:
         if allow_not_found and _is_gh_not_found(proc):
             return None
@@ -714,19 +723,117 @@ def check_wack_report(gh_runner, run_id, wack_dir, version):
     return {"run_id": run_id, "overall_result": overall, "failed_tests": failed, "package_sha256": package_sha256}
 
 
-def fetch_and_check_package(gh_runner, commit, version, out_dir):
+def _qualifying_push_runs(runs, commit):
+    """Push runs of WORKFLOW_FILE on master in REPOSITORY for commit (matching select_run)."""
+    return [
+        run for run in runs
+        if isinstance(run, dict)
+        and run.get("head_sha") == commit
+        and run.get("event") == "push"
+        and run.get("head_branch") == "master"
+        and isinstance(run.get("repository"), dict)
+        and run["repository"].get("full_name") == REPOSITORY
+        and isinstance(run.get("head_repository"), dict)
+        and run["head_repository"].get("full_name") == REPOSITORY
+    ]
+
+
+def _run_sort_key(run):
+    """Order qualifying runs newest-first the same way select_run does."""
+    num = run.get("run_number")
+    att = run.get("run_attempt")
+    rid = run.get("id")
+    return (
+        num if isinstance(num, int) and not isinstance(num, bool) else 0,
+        att if isinstance(att, int) and not isinstance(att, bool) else 0,
+        rid if isinstance(rid, int) and not isinstance(rid, bool) else 0,
+    )
+
+
+def _wait_for_push_run(
+    gh_runner,
+    runs_endpoint,
+    commit,
+    *,
+    sleep,
+    monotonic,
+    wait_interval,
+    wait_timeout,
+):
+    """Poll runs_endpoint until commit's qualifying push run completes, or raise Refused.
+
+    The deadline is absolute: the last sleep is cut to the time left, so the
+    wait ends at most one API request past wait_timeout. A run found completed
+    is judged whenever it is read, the last read included.
+    """
+    deadline = monotonic() + wait_timeout
+    while True:
+        runs_data = _gh_api_json(gh_runner, runs_endpoint)
+        runs = runs_data.get("workflow_runs") if isinstance(runs_data, dict) else None
+        if not isinstance(runs, list):
+            raise Refused("unexpected workflow_runs response for %s" % commit)
+        qualifying = _qualifying_push_runs(runs, commit)
+        if not qualifying:
+            return runs
+        latest = max(qualifying, key=_run_sort_key)
+        run_id = latest.get("id")
+        if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+            raise Refused("qualifying workflow run has invalid id %r" % (run_id,))
+        raw_status = latest.get("status")
+        status = sanitize_line(raw_status)[:40] if isinstance(raw_status, str) else ""
+        if status == "completed":
+            raw_conclusion = latest.get("conclusion")
+            conclusion = sanitize_line(raw_conclusion)[:40] if isinstance(raw_conclusion, str) else ""
+            if conclusion == "success":
+                return runs
+            raise Refused(
+                "push run %d of %s on master for %s completed with conclusion %s"
+                % (run_id, WORKFLOW_FILE, commit, conclusion or "unknown")
+            )
+        if status not in INCOMPLETE_RUN_STATUSES:
+            raise Refused(
+                "push run %d of %s on master for %s has unexpected status %s"
+                % (run_id, WORKFLOW_FILE, commit, status or "unknown")
+            )
+        print("waiting for %s run %d (status: %s)" % (WORKFLOW_FILE, run_id, status), flush=True)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise Refused(
+                "timed out waiting for push run %d of %s on master for %s (still %s)"
+                % (run_id, WORKFLOW_FILE, commit, status)
+            )
+        sleep(min(wait_interval, remaining))
+
+
+def fetch_and_check_package(
+    gh_runner,
+    commit,
+    version,
+    out_dir,
+    *,
+    sleep=time.sleep,
+    monotonic=time.monotonic,
+    wait_interval=RUN_WAIT_INTERVAL_SECONDS,
+    wait_timeout=RUN_WAIT_TIMEOUT_SECONDS,
+):
     """Reuse fetch_store_package to select, download and verify the Store package.
 
-    The WACK report of the same run must say PASS or WARNING first.
+    Waits while the release commit's qualifying push run is still running, and
+    requires the WACK report of the same run to say PASS or WARNING first.
     """
     runs_endpoint = (
         "repos/%s/actions/workflows/%s/runs?head_sha=%s&event=push&branch=master&per_page=100"
         % (REPOSITORY, WORKFLOW_FILE, commit)
     )
-    runs_data = _gh_api_json(gh_runner, runs_endpoint)
-    runs = runs_data.get("workflow_runs") if isinstance(runs_data, dict) else None
-    if not isinstance(runs, list):
-        raise Refused("unexpected workflow_runs response for %s" % commit)
+    runs = _wait_for_push_run(
+        gh_runner,
+        runs_endpoint,
+        commit,
+        sleep=sleep,
+        monotonic=monotonic,
+        wait_interval=wait_interval,
+        wait_timeout=wait_timeout,
+    )
     try:
         run = fetch_store_package.select_run(runs, commit)
     except fetch_store_package.Refused as err:
@@ -2187,6 +2294,8 @@ def run_submit(
     poll_interval,
     poll_timeout,
     redactor,
+    wait_interval=RUN_WAIT_INTERVAL_SECONDS,
+    wait_timeout=RUN_WAIT_TIMEOUT_SECONDS,
 ):
     """Execute the `submit` subcommand workflow."""
     if os.path.lexists(args.out):
@@ -2201,7 +2310,14 @@ def run_submit(
     verify_listing_at_commit(gh_runner, listing, args.commit)
     listing_plan["verified_at_commit"] = args.commit
     package_path, package_sha256, run_id, wack = fetch_and_check_package(
-        gh_runner, args.commit, args.version, args.out
+        gh_runner,
+        args.commit,
+        args.version,
+        args.out,
+        sleep=sleep,
+        monotonic=monotonic,
+        wait_interval=wait_interval,
+        wait_timeout=wait_timeout,
     )
     package_filename = os.path.basename(package_path)
 
@@ -2572,6 +2688,8 @@ def main(
     block_size=UPLOAD_BLOCK_SIZE,
     poll_interval=POLL_INTERVAL_SECONDS,
     poll_timeout=POLL_TIMEOUT_SECONDS,
+    wait_interval=RUN_WAIT_INTERVAL_SECONDS,
+    wait_timeout=RUN_WAIT_TIMEOUT_SECONDS,
 ):
     """CLI entry point with injectable seams for unit tests."""
     parser = _build_parser()
@@ -2604,9 +2722,23 @@ def main(
     redactor = Redactor()
 
     try:
-        if args.command in ("submit", "listing"):
-            runner = run_submit if args.command == "submit" else run_listing
-            return runner(
+        if args.command == "submit":
+            return run_submit(
+                args,
+                env=active_env,
+                gh_runner=active_gh,
+                transport=active_transport,
+                sleep=active_sleep,
+                monotonic=active_monotonic,
+                block_size=block_size,
+                poll_interval=poll_interval,
+                poll_timeout=poll_timeout,
+                redactor=redactor,
+                wait_interval=wait_interval,
+                wait_timeout=wait_timeout,
+            )
+        if args.command == "listing":
+            return run_listing(
                 args,
                 env=active_env,
                 gh_runner=active_gh,

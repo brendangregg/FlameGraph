@@ -176,6 +176,50 @@ def old_module_only(source, names):
     return problems
 
 
+PACKAGE_DIR = Path(shell_guard.__file__).resolve().parent
+_OLD_SHORT = {'cluster': 'myflames.cluster', 'cluster_shell': 'myflames.cluster_shell'}
+
+
+def indirect_reads(source, names):
+    """'line: module.name' for each shell_guard name *source* (a module of the
+    package) reads through cluster or cluster_shell: an import of the name
+    from either, or an attribute of either imported as a module. A patch on
+    shell_guard, the one the tests above require, never reaches such a read."""
+    tree = ast.parse(source)
+    modules = {}
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ''
+            if node.level == 1:
+                old = _OLD_SHORT.get(module)
+                package = not module
+            else:
+                old = module if module in OLD_MODULES else None
+                package = module == 'myflames'
+            if old:
+                found.extend('%d: %s.%s' % (node.lineno, old, alias.name)
+                             for alias in node.names if alias.name in names)
+            elif package:
+                for alias in node.names:
+                    if alias.name in _OLD_SHORT:
+                        modules[alias.asname or alias.name] = _OLD_SHORT[alias.name]
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in OLD_MODULES and alias.asname:
+                    modules[alias.asname] = alias.name
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute) or node.attr not in names:
+            continue
+        if isinstance(node.value, ast.Name) and node.value.id in modules:
+            found.append('%d: %s.%s' % (node.lineno, modules[node.value.id], node.attr))
+        elif _dotted(node.value) in OLD_MODULES:
+            # The module by its full name (import myflames.cluster, or
+            # import myflames), with no alias.
+            found.append('%d: %s.%s' % (node.lineno, _dotted(node.value), node.attr))
+    return sorted(found, key=lambda item: (int(item.split(':')[0]), item))
+
+
 class ShellGuardBindingsTest(unittest.TestCase):
 
     def test_every_name_cluster_and_cluster_shell_share_with_shell_guard_is_its_object(self):
@@ -278,6 +322,47 @@ class ShellGuardBindingsTest(unittest.TestCase):
         for source, expected in cases:
             with self.subTest(source=source):
                 self.assertEqual(old_module_only(head + source, names), expected)
+
+    def test_no_module_reads_a_shell_guard_name_through_cluster_or_cluster_shell(self):
+        names = shell_guard_names()
+        problems = []
+        for path in sorted(PACKAGE_DIR.rglob('*.py')):
+            for problem in indirect_reads(path.read_text(encoding='utf-8'), names):
+                problems.append('%s %s' % (path.relative_to(PACKAGE_DIR), problem))
+        self.assertEqual(problems, [])
+
+    def test_the_package_scan_sees_each_way_a_module_reads_a_name(self):
+        names = shell_guard_names()
+        source = '\n'.join((
+            'from .cluster import CLUSTER_TAG, _split_address',
+            'from .cluster_shell import ShellWriter, target_session_guard',
+            'from myflames.cluster import SHELL_MIN_VERSION',
+            'from . import cluster as c, cluster_shell',
+            'import myflames.cluster_shell as CS',
+            'c._ADDRESS.fullmatch(x)',
+            'c.SHELL_CLUSTERSET_MIN_VERSION',
+            'cluster_shell.py_literal(1)',
+            'CS._instance_target',
+            'c.join_address(a, b)',
+            'from .shell_guard import _split_address, SHELL_CLUSTERSET_MIN_VERSION',
+            'from . import shell_guard as sg',
+            'sg._ADDRESS',
+            'import myflames.cluster',
+            'myflames.cluster._ADDRESS',
+            'myflames.cluster_shell.target_session_guard(x)',
+            'myflames.shell_guard._ADDRESS',
+        ))
+        self.assertEqual(indirect_reads(source, names), [
+            '1: myflames.cluster._split_address',
+            '2: myflames.cluster_shell.target_session_guard',
+            '3: myflames.cluster.SHELL_MIN_VERSION',
+            '6: myflames.cluster._ADDRESS',
+            '7: myflames.cluster.SHELL_CLUSTERSET_MIN_VERSION',
+            '8: myflames.cluster_shell.py_literal',
+            '9: myflames.cluster_shell._instance_target',
+            '15: myflames.cluster._ADDRESS',
+            '16: myflames.cluster_shell.target_session_guard',
+        ])
 
 if __name__ == '__main__':
     unittest.main()

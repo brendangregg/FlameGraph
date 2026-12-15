@@ -1948,6 +1948,99 @@ class TestGroupConnect(GroupCase):
                               'allow_unreachable': True}, self.workspace)
         self.assertIsInstance(client_missing_error(raised.exception), ClientMissingError)
 
+    def test_allow_unreachable_tries_other_members_after_one_members_client_error(self):
+        # An authentication plugin the client lacks can be the active member's
+        # account alone: another member that answers becomes active, and the
+        # error stays out of the reply.
+        from myflames.connector import ClientAuthPluginError
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        original = _FakeMemberConn.__enter__
+
+        def enter(conn):
+            if conn.host == 'dev-a.example':
+                raise ClientAuthPluginError('The client cannot load the auth_gssapi_client plugin.')
+            return original(conn)
+
+        base = {'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True}
+        _FakeMemberConn.reset(uuids=self.UUIDS)
+        with mock.patch.object(_FakeMemberConn, '__enter__', enter):
+            reply = self.connect(dict(base, allow_unreachable=True), self.workspace)
+            group = reply['group_connection']
+            self.assertEqual(group['active_member_profile_id'], 'prod-b')
+            by_id = {m['profile_id']: m for m in group['members']}
+            self.assertIs(by_id['dev-a']['reachable'], False)
+            self.assertIs(by_id['prod-b']['reachable'], True)
+            self.assertNotIn('auth_gssapi_client', json.dumps(reply))
+            # Without probe_members, or without allow_unreachable, the error
+            # fails the open as before and no other member is tried.
+            for payload in (dict(base, probe_members=False, allow_unreachable=True), base):
+                with self.subTest(payload=payload):
+                    _FakeMemberConn.reset(uuids=self.UUIDS)
+                    with self.assertRaises(ClientAuthPluginError):
+                        self.connect(payload, self.workspace)
+                    self.assertEqual(_FakeMemberConn.logins, ['dev-a.example'])
+
+    def test_allow_unreachable_reports_the_active_members_client_error_when_no_member_answers(self):
+        from myflames.connector import ClientAuthPluginError, ConnectorError
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+
+        def enter(conn):
+            if conn.host == 'dev-a.example':
+                raise ClientAuthPluginError('The client cannot load the auth_gssapi_client plugin.')
+            raise ConnectorError('Access denied for user')
+
+        _FakeMemberConn.reset(uuids=self.UUIDS)
+        with mock.patch.object(_FakeMemberConn, '__enter__', enter):
+            with self.assertRaises(ClientAuthPluginError):
+                self.connect({'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True,
+                              'allow_unreachable': True}, self.workspace)
+        self.assertEqual(sorted(_FakeMemberConn.logins), ['dev-a.example', 'prod-b.example'],
+                         'the other member was tried before the error was reported')
+
+    def test_allow_unreachable_client_error_never_names_a_member_that_left(self):
+        # The active member leaves the topology while the others are probed
+        # and none answers: the open fails, and no reply names it active.
+        from myflames import connection_groups
+        from myflames.connector import ClientAuthPluginError, ConnectorError
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+
+        def enter(conn):
+            if conn.host == 'dev-a.example':
+                raise ClientAuthPluginError('The client cannot load the auth_gssapi_client plugin.')
+            self.save('dev-a', group='', type='development')
+            raise ConnectorError('Access denied for user')
+
+        _FakeMemberConn.reset(uuids=self.UUIDS)
+        with mock.patch.object(_FakeMemberConn, '__enter__', enter):
+            with self.assertRaises((ClientAuthPluginError, connection_groups.ProfileReadError)):
+                self.connect({'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True,
+                              'allow_unreachable': True}, self.workspace)
+
+    def test_allow_unreachable_unexpected_probe_error_logs_no_password(self):
+        # A probe's unexpected error is logged, with the saved password removed,
+        # while the active member's client error is still what the open reports.
+        from myflames.connector import ClientAuthPluginError
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+
+        def enter(conn):
+            if conn.host == 'dev-a.example':
+                raise ClientAuthPluginError('The client cannot load the auth_gssapi_client plugin.')
+            raise RuntimeError('probe failed with test-password in its text')
+
+        stderr = io.StringIO()
+        _FakeMemberConn.reset(uuids=self.UUIDS)
+        with mock.patch.object(_FakeMemberConn, '__enter__', enter), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(ClientAuthPluginError):
+                self.connect({'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True,
+                              'allow_unreachable': True}, self.workspace)
+        log = stderr.getvalue()
+        self.assertIn('RuntimeError', log, 'the unexpected error is logged')
+        self.assertNotIn('test-password', log)
+
     def test_allow_unreachable_still_refuses_app_errors(self):
         self.save('dev-a', group='G', type='development')
         self.save('prod-b', group='G')

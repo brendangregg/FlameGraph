@@ -64,7 +64,7 @@ jobs:
   rehearse:
     if: inputs.dry_run
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -121,7 +121,7 @@ jobs:
     if: github.repository == 'vgrippa/myflames' && github.ref == 'refs/heads/master' && !inputs.dry_run
     environment: microsoft-store
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
