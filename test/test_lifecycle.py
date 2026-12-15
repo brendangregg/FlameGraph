@@ -5403,10 +5403,24 @@ class LifecycleTests(unittest.TestCase):
         events: ('signal', sig) to the tool's group, ('start kill',) when
         the watch starts KILL QUERY, and the kill connection's own."""
         ready = self.root / ('ready-%s' % uuid.uuid4().hex)
+        emitted = self.root / ('emitted-%s' % uuid.uuid4().hex)
+        # "hold": a tool that stops on SIGTERM only once the marker line was emitted, as a real
+        # tool's output reader only emits while the tool runs. A marker emitted after process_tool
+        # took its last look at the KILL QUERY left that KILL QUERY unwaited, and a busy machine
+        # read the events before its thread sent anything.
         program = self.tool_script(
-            'import pathlib, signal, sys, time\n'
+            'import os, pathlib, signal, sys, time\n'
             'if sys.argv[2] == "ignore":\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'elif sys.argv[2] == "hold":\n'
+            '    def held(signum, frame):\n'
+            '        deadline = time.monotonic() + 10\n'
+            '        while not pathlib.Path(sys.argv[3]).exists() and time.monotonic() < deadline:\n'
+            '            time.sleep(0.01)\n'
+            '        signal.signal(signal.SIGTERM, signal.SIG_DFL)\n'
+            '        os.kill(os.getpid(), signal.SIGTERM)\n'
+            '    signal.signal(signal.SIGTERM, held)\n'
             'pathlib.Path(sys.argv[1]).touch()\ntime.sleep(30)\n')
+        mode = 'ignore' if ignore_sigterm else 'hold' if marker_after_loss else 'stop'
         events, lost = kill.events, threading.Event()
         job = lc.LifecycleJob(operation, lambda job: None, CONNECTION, kill)
         if server is not None:
@@ -5431,7 +5445,7 @@ class LifecycleTests(unittest.TestCase):
 
         def run():
             try:
-                job.process_tool([program, str(ready), 'ignore' if ignore_sigterm else 'stop'],
+                job.process_tool([program, str(ready), mode, str(emitted)],
                                  dict(os.environ), tunnel=lease)
             except lc.LifecycleError as exc:
                 errors.append(exc)
@@ -5454,6 +5468,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue(job._run_tunnel_lost)
                 self.assertEqual([e for e in events if e[0] == 'kill'], [])  # No KILL QUERY yet.
                 job.emit(line, 'stdout')
+                emitted.touch()
             else:
                 job.emit(line, 'stdout')
                 self.assertEqual(job.connection_id, 41)

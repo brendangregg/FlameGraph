@@ -321,7 +321,7 @@ def _remote_value(profile_id, value, stored=False):
 
 
 def _galera_path(value, field):
-    from .galera_recovery import _path
+    from .galera_install import _path
     if value is not None and (not isinstance(value, str) or len(value) > 4096):
         raise ValueError('%s must be an absolute path of at most 4096 characters.' % field)
     return _path(value, field)
@@ -329,7 +329,7 @@ def _galera_path(value, field):
 
 def _galera_installation(value):
     """Only named installation facts, never arbitrary JSON or credentials."""
-    from .galera_recovery import _config_problem, _installation, _unit
+    from .galera_install import _config_problem, _installation, _unit
     if value is None:
         return None
     if not isinstance(value, dict) or set(value) - set(_GALERA_INSTALL_FIELDS):
@@ -562,7 +562,7 @@ def _validate_evidence(raw_evidence):
     if not isinstance(raw_evidence, list) or len(raw_evidence) > EVIDENCE_MAX_ITEMS:
         raise ValueError('An investigation can contain up to %d evidence items.' % EVIDENCE_MAX_ITEMS)
     from .dbops import redact, redact_value
-    from .watch import format_evidence_text
+    from .evidence_text import format_evidence_text
     seen_ids = set()
     items = []
     for raw in raw_evidence:
@@ -3281,7 +3281,7 @@ class WorkspaceStore:
         host, port and database). Returns its summary with ``same_as``: the
         latest earlier version of that database when it has the same
         checksum (nothing changed since), else null."""
-        from .schema_versions import encode_snapshot, source_key, version_summary, validate_snapshot
+        from .schema_snapshot import encode_snapshot, source_key, version_summary, validate_snapshot
         snapshot = validate_snapshot(snapshot)
         name, note = _version_label(name, note)
         key, payload, source = uuid.uuid4().hex, encode_snapshot(snapshot), source_key(snapshot)
@@ -3340,7 +3340,7 @@ class WorkspaceStore:
 
     def schema_version_get(self, key):
         """One saved version: its summary plus ``snapshot``, or None."""
-        from .schema_versions import decode_snapshot
+        from .schema_snapshot import decode_snapshot
         if not self.path.exists() or not isinstance(key, str):
             return None
         with closing(self._connect()) as conn, conn:
@@ -3409,10 +3409,10 @@ class WorkspaceStore:
             raise ValueError('No saved schema version matches %r; Schema versions lists them.' % ref)
         return matches[0]
 
-    # -- Parameter snapshots (param_compare.py) -------------------------------
+    # -- Parameter snapshots (param_snapshot.py) -------------------------------
 
     def parameter_snapshot_save(self, snapshot, label=''):
-        from .param_compare import validate_snapshot, source_key
+        from .param_snapshot import validate_snapshot, source_key
         snapshot = dict(snapshot, label=label or snapshot.get('label', ''))
         snapshot = validate_snapshot(snapshot)
         key, source, saved_at = uuid.uuid4().hex, source_key(snapshot), _now()
@@ -3452,7 +3452,7 @@ class WorkspaceStore:
         return result
 
     def parameter_snapshot_get(self, key):
-        from .param_compare import validate_snapshot
+        from .param_snapshot import validate_snapshot
         if not self.path.exists() or not isinstance(key, str):
             return None
         with closing(self._connect()) as conn, conn:
@@ -4032,7 +4032,7 @@ def _scrub_session_state(state):
 
 def _parameter_snapshot_json(payload):
     """Bound inflation identically for snapshot reads and the at-rest scrub."""
-    from .param_compare import MAX_FILE_BYTES
+    from .param_snapshot import MAX_FILE_BYTES
     decoder = zlib.decompressobj()
     raw = decoder.decompress(payload, MAX_FILE_BYTES + 1)
     if len(raw) > MAX_FILE_BYTES or not decoder.eof or decoder.unused_data:
@@ -4041,7 +4041,7 @@ def _parameter_snapshot_json(payload):
 
 
 def _scrub_parameter_snapshot(payload):
-    from .param_compare import validate_snapshot
+    from .param_snapshot import validate_snapshot
     value = _parameter_snapshot_json(payload)
     clean = validate_snapshot(value)
     if clean == value:
@@ -4070,7 +4070,7 @@ def _audit_text_has_secret(text):
 
 
 def _is_secret_target(target, sensitive, operation=None, raw_fields=()):
-    from .variables import OPERATIONS
+    from .variable_ops import OPERATIONS
     if operation is not None and operation not in OPERATIONS.values():
         return False
     if isinstance(target, dict):
@@ -4087,7 +4087,7 @@ def _is_secret_target(target, sensitive, operation=None, raw_fields=()):
 
 def _safe_sensitive_audit_message(message):
     """Keep only the fixed stale-cancel warning or fixed refusal texts."""
-    from .variables import _SENSITIVE_PROBLEM_TEXT
+    from .variable_ops import _SENSITIVE_PROBLEM_TEXT
     if message == ("Cancelled. This review had already been used or had expired, "
                    "so check the change's result before retrying."):
         return message
@@ -4151,7 +4151,7 @@ def _redact_audit_fields(statements, target, verified, policy, message, after,
     keep their bytes (a value that merely looks like a credential clause).
     """
     from .dbops import redact, sensitive
-    from .variables import OPERATIONS, _SensitiveAudit
+    from .variable_ops import OPERATIONS, _SensitiveAudit
 
     fields = (statements, target, verified, policy, message, after)
     raw_fields = fields if raw_fields is None else raw_fields
@@ -4262,13 +4262,13 @@ _SKIP_UNKNOWN_ERRNO = 1064
 
 def _stored_error_text(text, number):
     """*text*, an applier error as a 3.7.0 audit row stored it, projected as
-    replication.display_error projects a raw text: the error number and
-    replication.TEXT_HIDDEN when the rule hides the text (TEXT_HIDDEN alone
+    applier_errors.display_error projects a raw text: the error number and
+    applier_errors.TEXT_HIDDEN when the rule hides the text (TEXT_HIDDEN alone
     for a number the row does not hold), else None (the text stays). The
     stored copy went through dbops.redact, so [redacted] stands where a
     credential was; a same-length stand-in puts one back for the rule."""
     from .dbops import CREDENTIAL_MESSAGE_OMITTED, REDACTED
-    from .replication import TEXT_HIDDEN, display_error
+    from .applier_errors import TEXT_HIDDEN, display_error
     if (not isinstance(text, str) or not text or TEXT_HIDDEN in text
             or CREDENTIAL_MESSAGE_OMITTED in text):
         return None

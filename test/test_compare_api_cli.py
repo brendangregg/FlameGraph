@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from myflames import compare_api as API, param_compare as P, ui
+from myflames import compare_api as API, param_compare as P, param_snapshot as PS, ui
 from myflames.connector import ConnectorError
 from myflames.workspace_store import WorkspaceStore
 from test_param_compare import snapshot, item
@@ -111,7 +111,7 @@ class PortedSafetyTest(Isolated):
 
     def test_oversized_file_text_is_refused_and_the_other_side_is_kept(self):
         saved = self.store.parameter_snapshot_save(snapshot([item('x', '1')]))
-        with mock.patch.object(P, 'MAX_FILE_BYTES', 4096):
+        with mock.patch.object(P, 'MAX_FILE_BYTES', 4096), mock.patch.object(PS, 'MAX_FILE_BYTES', 4096):
             report = API.response('/api/config/compare', {
                 'source': {'file': 'é' * 3000}, 'target': {'snapshot': saved['id']}}, self.store)
         self.assertEqual(report['items'][0]['status'], 'not_compared')
@@ -120,7 +120,7 @@ class PortedSafetyTest(Isolated):
 
     def test_file_size_limit_is_measured_in_bytes_with_an_inclusive_boundary(self):
         saved = self.store.parameter_snapshot_save(snapshot([item('x', '1')]))
-        with mock.patch.object(P, 'MAX_FILE_BYTES', 4096):
+        with mock.patch.object(P, 'MAX_FILE_BYTES', 4096), mock.patch.object(PS, 'MAX_FILE_BYTES', 4096):
             # Exactly 4096 bytes of UTF-8: past the size gate, refused as JSON.
             report = API.response('/api/config/compare', {
                 'source': {'file': 'é' * 2048}, 'target': {'snapshot': saved['id']}}, self.store)

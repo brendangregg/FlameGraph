@@ -104,12 +104,6 @@
     "myflames/topology_links.py -> myflames/readyset.py [undeclared]",
     "myflames/topology_links.py -> myflames/replication.py [undeclared]",
     "myflames/watch.py -> myflames/innodb_status.py [undeclared]",
-    "myflames/workspace_store.py -> myflames/galera_recovery.py [layer]",
-    "myflames/workspace_store.py -> myflames/param_compare.py [layer]",
-    "myflames/workspace_store.py -> myflames/plan_input.py [layer]",
-    "myflames/workspace_store.py -> myflames/replication.py [layer]",
-    "myflames/workspace_store.py -> myflames/schema_versions.py [layer]",
-    "myflames/workspace_store.py -> myflames/variables.py [layer]",
-    "myflames/workspace_store.py -> myflames/watch.py [layer]"
+    "myflames/workspace_store.py -> myflames/plan_input.py [layer]"
   ]
 }

@@ -282,7 +282,8 @@ class TestSensitiveRefusalReasons(unittest.TestCase):
             self.assertNotIn(forbidden, text)
 
     def test_every_problem_code_in_variables_has_a_fixed_sensitive_message(self):
-        source = (Path(__file__).resolve().parents[1] / 'myflames' / 'variables.py').read_text(encoding='utf-8')
+        package = Path(__file__).resolve().parents[1] / 'myflames'
+        source = ''.join((package / name).read_text(encoding='utf-8') for name in ('variables.py', 'variable_ops.py'))
         codes = set(re.findall(r'_problem\(\s*"([a-z_]+)"', source))
         codes.update(re.findall(r'fail\(\s*"([a-z_]+)"', source))
         self.assertTrue(codes)

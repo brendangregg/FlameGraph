@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from myflames import param_compare as P, parameters
+from myflames import param_compare as P, param_snapshot as PS, parameters
 from _perf_replay import ReplayConn, batch
 from myflames.connector import ConnectorError
 from myflames.workspace_store import WorkspaceStore
@@ -354,8 +354,11 @@ class NormalizeTest(unittest.TestCase):
         report = {'engine': 'mariadb', 'server_version': '11.4.13-MariaDB', 'parameters': catalog, 'notes': []}
         conn = ReplayConn([[TAG + 'SELECT @@GLOBAL.wsrep_provider_options', batch([[full]])]])
         began = time.monotonic()
+        # capture calls param_compare's binding, validate_snapshot param_snapshot's: one spy on both.
+        redact = mock.Mock(wraps=PS._redact_parameter_value)
         with mock.patch('myflames.config_review.config_report', return_value=report), \
-                mock.patch.object(P, '_redact_parameter_value', wraps=P._redact_parameter_value) as redact:
+                mock.patch.object(P, '_redact_parameter_value', redact), \
+                mock.patch.object(PS, '_redact_parameter_value', redact):
             result = P.capture(conn, {'host': 'db1', 'port': 3306}, full_provider_options=True)
         self.assertLess(time.monotonic() - began, 5)
         self.assertTrue(result['items'][0]['truncated'])
@@ -482,7 +485,7 @@ class ValidationEdgeTest(unittest.TestCase):
         raw = snapshot([dict(item('custom_setting', full, default=full, values=[full]),
                              **{key: full for key in metadata})])
         with mock.patch.object(P.dbops, 'redact', wraps=P.dbops.redact) as redact, \
-                mock.patch.object(P, '_redact_parameter_value', wraps=P._redact_parameter_value) as parameter_redact:
+                mock.patch.object(PS, '_redact_parameter_value', wraps=PS._redact_parameter_value) as parameter_redact:
             clean = P.validate_snapshot(raw)
         row = clean['items'][0]
         self.assertTrue(row['truncated'])
@@ -636,7 +639,7 @@ print(time.monotonic() - began)
         raw = snapshot([item('custom_setting', full, 'string', full, values=[full]),
                         item('wsrep_sst_auth', full, 'string', full)])
         began = time.monotonic()
-        with mock.patch.object(P, '_redact_parameter_value', wraps=P._redact_parameter_value) as redact:
+        with mock.patch.object(PS, '_redact_parameter_value', wraps=PS._redact_parameter_value) as redact:
             direct = P.validate_snapshot(raw)
             imported = compare_api.parse_file(json.dumps(raw))
         self.assertLess(time.monotonic() - began, 5)
