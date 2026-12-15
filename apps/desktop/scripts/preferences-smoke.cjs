@@ -8,6 +8,8 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
+// A first start may take the shell's whole backend readiness wait.
+const { BACKEND_READY_TIMEOUT_MS } = require('../backend.cjs');
 const execFileAsync = promisify(execFile);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SIDEBAR = '.sidebar-resizer';
@@ -119,7 +121,7 @@ async function launch(executable, backendExecutable, data, puppeteer) {
     } catch { return false; }
   });
   run.browser = await puppeteer.connect({ browserURL, defaultViewport: null, protocolTimeout: 10000 });
-  run.page = await until('Workspace page', 45000, async () => {
+  run.page = await until('Workspace page', BACKEND_READY_TIMEOUT_MS + 45000, async () => {
     await alive();
     for (const target of run.browser.targets()) {
       if (target.type() === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//.test(target.url())) {
@@ -366,7 +368,8 @@ async function cleanup(run) {
   process.on('SIGTERM', onTerm);
   process.on('SIGINT', onInt);
   const heartbeat = setInterval(() => console.log(`preferences-smoke: ${stage}; app ${active?.exited ? 'exited' : 'alive'}; backend ${active?.backendPid || 'pending'}`), 30000);
-  const watchdog = setTimeout(() => onSignal('overall 6-minute timeout'), 360000);
+  const overall = 360000 + BACKEND_READY_TIMEOUT_MS;
+  const watchdog = setTimeout(() => onSignal(`overall ${overall / 1000} s timeout`), overall);
   const changed = { ...DEFAULTS, theme: 'dracula', sidebar_width: 280, server_nav_collapsed: false };
   const changedHeight = 160;
   try {
