@@ -873,7 +873,8 @@ class ShutdownUnknownRecoveryBlocksRemoteActionsTests(unittest.TestCase):
                     remote_actions._check_no_pending('n1', 'ssh-1', 'mariadb.service', self.workspace,
                                                      connection=conn)
                 self.assertEqual(ctx.exception.code, 'pending_audit')
-                self.assertIn('Recovery advisor', str(ctx.exception))
+                self.assertIn('Topology > Cluster actions (Recovery advisor)', str(ctx.exception))
+                self.assertIn('Topology > Cluster actions', ctx.exception.fix or '')
         # Another node is not blocked, and a confirmed run no longer blocks.
         remote_actions._check_no_pending('n2', 'ssh-2', 'mariadb.service', self.workspace)
         import sqlite3

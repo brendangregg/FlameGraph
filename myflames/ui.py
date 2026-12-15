@@ -2282,7 +2282,10 @@ def _connect_response(payload, workspace):
     stopped), an active member the client cannot reach or log in to (a
     ConnectorError or OSError) does not fail the request; a missing saved
     password, a consent refusal or a member outside the topology (ValueError)
-    still raises. With ``probe_members`` the first member (in saved order) that
+    still raises, and so does a missing or unusable client (ClientMissingError,
+    including ClientAuthPluginError, also as a wrapper's cause), which would
+    fail every member alike.
+    With ``probe_members`` the first member (in saved order) that
     answered becomes the active member; when none answered the topology opens
     with no discovery fields and the probed members ``reachable: false``,
     after the original active member's consent is checked once more (a member
@@ -2338,8 +2341,10 @@ def _connect_response(payload, workspace):
 
     try:
         discovery, active_facts = open_member(active, True)
-    except (ConnectorError, OSError):
-        if not allow_unreachable:
+    except (ConnectorError, OSError) as exc:
+        # A missing client fails every member alike, also when a wrapper
+        # carries it as the cause: say so, never "no member answered".
+        if not allow_unreachable or client_missing_error(exc) is not None:
             raise
         # Cluster actions on a stopped cluster: the members' saved connections
         # are what its commands use, so the topology opens without this member.

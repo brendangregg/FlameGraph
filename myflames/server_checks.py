@@ -245,7 +245,7 @@ RULES = {
     "engine_cache": ("watch at %.0f%% cache misses with at least %d read requests; unknown without readable "
                      "inventory and counters; skip efficiency when no engine tables are visible" %
                      (CACHE_MISS_WATCH_PCT, CACHE_MIN_REQUESTS)),
-    "wsrep": ("the Cluster place's Galera rules (cluster.py): problem when disconnected, not ready, non-Primary or "
+    "wsrep": ("Topology's Galera rules (cluster.py): problem when disconnected, not ready, non-Primary or "
               "not replicating (wsrep_on OFF); watch while not Synced, with fewer nodes than wsrep_cluster_address "
               "names (when this node is identified there), when one more failure would lose the majority (a "
               "singleton or two nodes), for any certification failures, maintenance mode, or flow-control paused "
@@ -1048,7 +1048,7 @@ def _wsrep(server, raw):
                          and (raw.get("status_error") or _wsrep_active(variables, status)))):
         return []
     caveat = ("Expected membership comes from wsrep_cluster_address only when this node is identified there (as in "
-              "the Cluster place); a component larger than the list is not compared with it. Failures tolerated "
+              "Topology); a component larger than the list is not compared with it. Failures tolerated "
               "assume equal pc.weight. Flow-control paused is a fraction reported over the provider's reset period, "
               "not this report's sampling window. " + cluster.CERT_FAILURES_CAVEAT + " These counter meanings and "
               "reset periods are provider-dependent. A single node's view does not establish the health of the "
@@ -1094,7 +1094,7 @@ def _wsrep(server, raw):
                    numbers=numbers, sources=list(WSREP_STATUS) + list(WSREP_IDENTITY_STATUS) + [
                        "wsrep_provider", "wsrep_on", "wsrep_cluster_address", "mysql.wsrep_cluster_members"],
                    value=check_status,
-                   action={"text": "Open the Cluster place for the members and the reasons; no recovery is applied."}
+                   action={"text": "Open Topology for the members and the reasons; no recovery is applied."}
                    if check_status in ("watch", "problem") else None)]
 
 

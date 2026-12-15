@@ -154,7 +154,7 @@ export default function ConnectionsGrid(props: ConnViewProps) {
               onClick={() => onSelect(topoRef)} onDoubleClick={() => onOpen(topoRef)}>
               <Icon name="topology" size={16} />
               <strong><bdi>{t.name}</bdi></strong>
-              <span className="cgrid-group-kind">{clusterText(g.cluster)}</span>
+              <span className="cgrid-group-kind"><bdi>{clusterText(g.cluster)}</bdi></span>
               <span className="ctile-check" aria-hidden="true"><Icon name="check" size={12} /></span>
             </button>
           ) : (

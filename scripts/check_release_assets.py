@@ -51,6 +51,14 @@ ROOT = HERE.parent
 CLIENT_LOCK = "apps/desktop/mysql-client.lock.json"
 SOURCE_PROMISE = "NOTICE promises the unmodified MySQL source archive with each release that bundles the client."
 EVIDENCE_ASSET = "windows-install-evidence.json"
+# Expected step keys written by .github/workflows/windows-desktop.yml ("Write install evidence").
+EVIDENCE_STEPS = (
+    "unpacked_smoke",
+    "install",
+    "verify_install",
+    "installed_smoke",
+    "uninstall",
+)
 # Releases before 3.7.0 carry no install evidence; a re-sync of their tags
 # checks the installers without it.
 EVIDENCE_SINCE = (3, 7, 0)
@@ -187,13 +195,35 @@ def asset_digest(asset):
     return None
 
 
+def _check_windows_evidence_steps(evidence):
+    """Verify every expected Windows workflow step is recorded with outcome 'pass'."""
+    if "steps" not in evidence or evidence["steps"] is None:
+        return ["%s has no steps." % EVIDENCE_ASSET]
+    steps = evidence["steps"]
+    if not isinstance(steps, dict):
+        return ["%s steps is not a JSON object." % EVIDENCE_ASSET]
+    problems = []
+    for step in EVIDENCE_STEPS:
+        if step not in steps:
+            problems.append("%s is missing step %s." % (EVIDENCE_ASSET, step))
+        else:
+            outcome = steps[step]
+            if not isinstance(outcome, str) or outcome != "pass":
+                problems.append("%s step %s did not pass (outcome %r)." % (EVIDENCE_ASSET, step, outcome))
+    for step in sorted(steps, key=str):
+        if step not in EVIDENCE_STEPS:
+            problems.append("%s records unknown step %r." % (EVIDENCE_ASSET, step))
+    return problems
+
+
 def check_windows_evidence(by_name, installer, evidence, commit):
     """Bind the attached Windows installer to the CI run of the tag commit.
 
     windows-install-evidence.json is written by the Windows desktop workflow
-    after the install checks pass. Its commit must be the tag commit and its
-    sha256 the attached installer's digest; anything else means the installer
-    on the release did not pass those checks on this commit.
+    after the install checks pass. Its commit must be the tag commit, its
+    sha256 the attached installer's digest, and every expected step must be
+    recorded with outcome 'pass'; anything else means the installer on the
+    release did not pass those checks on this commit.
     """
     problems = []
     if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
@@ -213,15 +243,16 @@ def check_windows_evidence(by_name, installer, evidence, commit):
     recorded = evidence.get("sha256")
     if not isinstance(recorded, str) or not SHA256_RE.fullmatch(recorded):
         problems.append("%s has no sha256 digest." % EVIDENCE_ASSET)
-        return problems
-    attached = asset_digest(by_name.get(installer) or {})
-    if attached is None:
-        problems.append("The release JSON carries no sha256 digest for %s; read it with "
-                        "`gh api repos/vgrippa/myflames/releases/tags/vX.Y.Z`, which includes asset digests."
-                        % installer)
-    elif recorded != attached:
-        problems.append("The attached %s digest %s is not the CI evidence sha256 %s: the installer on the "
-                        "release is not the one the Windows desktop run checked." % (installer, attached, recorded))
+    else:
+        attached = asset_digest(by_name.get(installer) or {})
+        if attached is None:
+            problems.append("The release JSON carries no sha256 digest for %s; read it with "
+                            "`gh api repos/vgrippa/myflames/releases/tags/vX.Y.Z`, which includes asset digests."
+                            % installer)
+        elif recorded != attached:
+            problems.append("The attached %s digest %s is not the CI evidence sha256 %s: the installer on the "
+                            "release is not the one the Windows desktop run checked." % (installer, attached, recorded))
+    problems.extend(_check_windows_evidence_steps(evidence))
     return problems
 
 

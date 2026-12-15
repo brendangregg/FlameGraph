@@ -3,11 +3,14 @@ run-name: "Microsoft Store ${{ inputs.action }} ${{ inputs.version }} (${{ input
 
 # Submits a released Windows x64 Store package (.appx) to the Microsoft Store,
 # submits only the Store listing (text, screenshots and icon from
-# apps/desktop/store at a commit on master, packages unchanged), or checks the
-# current Store submission status via scripts/store_submit.py.
+# apps/desktop/store, read as data at the validated commit; packages
+# unchanged), or checks the current Store submission status via
+# scripts/store_submit.py.
 # Dry runs rehearse release checks, package verification and plan generation
 # without Store secrets; live Store actions run only on master, in the
-# microsoft-store environment. docs-sync.yml's store job dispatches a submit
+# microsoft-store environment, from the dispatched master commit (github.sha).
+# The listing JSON and images are fetched as data through the contents API
+# only after commit validation. docs-sync.yml's store job dispatches a submit
 # with publish mode immediate when a final release is published.
 
 on:

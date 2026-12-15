@@ -254,11 +254,13 @@ if (html) {
   const size = (await fs.stat(path.join(assets, "assets", entry))).size;
   // The 474,000-byte limit is a ceiling, not a target. Home, the connections
   // manager, startup theme handling and the shell's Stop stay eager; the
-  // Import form and loop pollers stay lazy to preserve release headroom.
+  // Import form, loop pollers and Home's News pane stay lazy to preserve
+  // release headroom.
   // A place or view belongs in a lazy chunk.
   assert.ok(size < 474_000, `entry chunk ${entry} is ${size} bytes; keep places and views out of it (lazy.tsx)`);
 
   const entryText = await fs.readFile(path.join(assets, "assets", entry), "utf8");
+  assert.ok(!entryText.includes("Refreshing news…"), "Home's News pane (HomeNews.tsx) stays out of the entry chunk");
   for (const marker of [".cm-content", ".cm-editor"])
     assert.ok(!entryText.includes(marker), `entry chunk ${entry} includes CodeMirror marker ${marker}`);
 

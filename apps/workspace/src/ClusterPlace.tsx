@@ -202,7 +202,7 @@ export function summaryText(report: ClusterReport, stale = false): string {
   return parts.join(" · ");
 }
 
-export function ClusterPlace({ connection, disabled = false, report, onReport, failure = null, onFailure, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision = 0, reportRevision, onZoomCluster, frame }: {
+export function ClusterPlace({ connection, disabled = false, report, onReport, failure = null, onFailure, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision = 0, reportRevision, onZoomCluster, frame, restoring = false, onStopRestore }: {
   connection: Connection;
   disabled?: boolean;
   /** Owned by the shell so Server's Refresh all feeds this place and the sidebar. */
@@ -226,6 +226,11 @@ export function ClusterPlace({ connection, disabled = false, report, onReport, f
   onZoomCluster?: (profileId: string) => void;
   /** Shown as a section of another place (the Topology place's Cluster tab). */
   frame?: ClusterFrame;
+  /** The shell is reading this connection's report because Back or Forward
+   * restored its member (main.tsx): shown as this view's loading line, and
+   * its Stop stops that read too. */
+  restoring?: boolean;
+  onStopRestore?: () => void;
 }) {
   const [selectedKey, setSelectedKey] = useState("");
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -254,7 +259,8 @@ export function ClusterPlace({ connection, disabled = false, report, onReport, f
         <ClusterView connection={connection} disabled={disabled} report={report} onReport={onReport}
           failure={failure} onFailure={onFailure} selection={selection} tab={tab} onTab={setTab}
           onOpenProxySql={onOpenProxySql} onOpenReadyset={onOpenReadyset} profiles={profiles} onSwitchConnection={onSwitchConnection}
-          onEditGroup={onEditGroup} groupRevision={groupRevision} reportRevision={reportRevision} onZoomCluster={onZoomCluster} frame={frame} />
+          onEditGroup={onEditGroup} groupRevision={groupRevision} reportRevision={reportRevision} onZoomCluster={onZoomCluster} frame={frame}
+          restoring={restoring} onStopRestore={onStopRestore} />
       </div>
     </InspectorContext.Provider>
   );
@@ -470,7 +476,7 @@ function ActionGroup({ list, label, blocked, readBlocked = blocked, planning, bu
   );
 }
 
-function ClusterView({ connection, disabled, report: incomingBound, onReport, failure, onFailure, selection, tab, onTab, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision, reportRevision, onZoomCluster, frame }: {
+function ClusterView({ connection, disabled, report: incomingBound, onReport, failure, onFailure, selection, tab, onTab, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision, reportRevision, onZoomCluster, frame, restoring, onStopRestore }: {
   connection: Connection; disabled: boolean; report: Bound<ClusterReport> | null;
   onReport: (report: Bound<ClusterReport>) => void; failure: ClusterFailure | null; onFailure?: (key: string, message: string) => void;
   selection: Selection; tab: ClusterTab; onTab: (tab: ClusterTab) => void;
@@ -478,6 +484,7 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
   onEditGroup?: (name: string) => void; groupRevision: number; reportRevision?: number;
   onZoomCluster?: (profileId: string) => void;
   frame?: ClusterFrame;
+  restoring: boolean; onStopRestore?: () => void;
 }) {
   const reads = useConnectionReads(connection);
   const onScreen = useViewOnScreen();
@@ -1135,7 +1142,7 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
   return (
     <>
     <ViewLayout id={frame?.id ?? "cluster"} title={frame?.title ?? "Cluster"} className={`cluster-view${frame ? " is-framed" : ""}${failedOver ? " is-stale" : ""}`} onRefresh={() => { void load(false, "after-report"); }} refreshDisabled={disabled}
-      loading={!!reads.loading} otherConnection={other} inspector={content}
+      loading={!!reads.loading || restoring} otherConnection={other} inspector={content}
       inspectorEmpty={<p>Select a {noun.toLowerCase()} to see its state, role, queues and where each value comes from.</p>}
       controls={frame?.tabs ?? sections}
       info={<>
@@ -1146,8 +1153,10 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
         <p>Motion on the topology shows healthy group membership as last read; it does not measure traffic or throughput. Members that are not healthy stay still, and your system’s reduced motion setting turns motion off.</p>
       </>}
       status={<>
-        <ViewStatus loading={reads.loading || (actions.planning ? "Reading the member for review…" : undefined)} error={failed || actions.error}
-          onStop={reads.loading ? reads.stop : undefined} onRetry={failed && !actions.error ? () => { void load(true, "after-report"); } : undefined} doneAt={reads.doneAt} />
+        {/* One loading line for this view's read and the shell's restore read
+            (main.tsx), which can join the same request; Stop stops both. */}
+        <ViewStatus loading={reads.loading || (restoring ? "Reading the cluster…" : undefined) || (actions.planning ? "Reading the member for review…" : undefined)} error={failed || actions.error}
+          onStop={reads.loading || restoring ? () => { reads.stop(); onStopRestore?.(); } : undefined} onRetry={failed && !actions.error ? () => { void load(true, "after-report"); } : undefined} doneAt={reads.doneAt} />
         {peersHere?.phase === "reading" && (
           <p className="cluster-peers-status" role="status">
             Reading {groupSize ? plural(groupSize, "topology member") : "topology members"}…

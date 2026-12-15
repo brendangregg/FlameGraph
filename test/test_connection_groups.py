@@ -1916,6 +1916,38 @@ class TestGroupConnect(GroupCase):
                 with self.assertRaises(ConnectorError):
                     self.connect({'group_name': 'G', 'allow_unreachable': flag}, self.workspace)
 
+    def test_allow_unreachable_reports_a_missing_client(self):
+        # A missing mysql or mariadb client is a local problem that fails every
+        # member alike: the open fails with it, never as "no member answered".
+        from myflames.connector import ClientMissingError
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        _FakeMemberConn.reset(uuids=self.UUIDS)
+        with mock.patch.object(_FakeMemberConn, '__enter__', side_effect=ClientMissingError()):
+            with self.assertRaises(ClientMissingError):
+                self.connect({'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True,
+                              'allow_unreachable': True}, self.workspace)
+
+    def test_allow_unreachable_reports_a_missing_client_behind_a_wrapper(self):
+        # A ConnectorError that carries the missing client as its cause (a
+        # redaction or prefix wrapper) is the same local problem.
+        from myflames.connector import ClientMissingError, ConnectorError, client_missing_error
+
+        def wrapped(*_args):
+            try:
+                raise ClientMissingError('No mysql or mariadb client was found.')
+            except ClientMissingError as cause:
+                raise ConnectorError('Could not open the member.') from cause
+
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        _FakeMemberConn.reset(uuids=self.UUIDS)
+        with mock.patch.object(_FakeMemberConn, '__enter__', side_effect=wrapped):
+            with self.assertRaises(ConnectorError) as raised:
+                self.connect({'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True,
+                              'allow_unreachable': True}, self.workspace)
+        self.assertIsInstance(client_missing_error(raised.exception), ClientMissingError)
+
     def test_allow_unreachable_still_refuses_app_errors(self):
         self.save('dev-a', group='G', type='development')
         self.save('prod-b', group='G')

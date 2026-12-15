@@ -188,13 +188,13 @@ LAG_WATCH_S = 60
 GROUP_REPLICATION_CHANNELS = ("group_replication_applier", "group_replication_recovery")
 GR_NOTE = "Group Replication member, not judged here."
 #: Why a Group Replication member with no other channel is not a replica.
-GR_NOT_REPLICA = "Its %s %s to Group Replication: the Cluster place shows the group."
+GR_NOT_REPLICA = "Its %s %s to Group Replication: Topology shows the group."
 #: Why a Galera node, or a configured Group Replication member, is not a replica.
-GALERA_NOT_REPLICA = "It is a Galera node: the Cluster place shows replication between the nodes."
-GR_CONFIGURED_NOT_REPLICA = "Group Replication is configured on it: the Cluster place shows the group."
+GALERA_NOT_REPLICA = "It is a Galera node: Topology shows replication between the nodes."
+GR_CONFIGURED_NOT_REPLICA = "Group Replication is configured on it: Topology shows the group."
 #: The note on a report that set Group Replication channels apart.
 GR_CHANNELS_NOTE = ("Group Replication's own channels (%s) are not asynchronous replication and are not "
-                    "listed here: the Cluster place shows the group.")
+                    "listed here: Topology shows the group.")
 
 #: Error codes the skip loop offers, with their meaning. None is preselected.
 COMMON_ERRORS = {1062: "duplicate key", 1032: "row not found", 1452: "foreign key: no parent row"}

@@ -26,7 +26,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes, 
 const flush = () => new Promise(setImmediate);
 
 function history() {
-  let actualQuery = { tabId: "q1", reveal: null }, requestedQuery;
+  let actualQuery = { tabId: "q1", reveal: null }, requestedQuery, pendingMember = null;
   const ctx = {
     ready: true, mode: "server", serverViewNow: "health", navKey: "A", navStop: 0,
     // Topology's tab (a history stop, "Topology · Cluster"): none outside Topology.
@@ -35,7 +35,17 @@ function history() {
     pendingObjectLink: { current: null }, pendingServerView: { current: null }, observedNav: { current: "" }, traversing: { current: null },
     nextNavStop: { current: 0 }, navHistory: { current: { entries: [], index: -1 } },
     navStateRef: { current: { key: "A", name: "A" } }, connectedRequest: { current: { host: "A" } },
-    navEntryLabel: (mode, view) => ({ label: `${mode}:${view || ""}`, icon: "query" }),
+    navEntryLabel: (mode, view, tab) => ({ label: `${mode}:${view || ""}${tab ? `:${tab}` : ""}`, icon: "query" }),
+    // Topology's Cluster tab member: memberOf("cluster") (clusterMemberId: the
+    // chosen member while it is in the topology in use, else its active member)
+    // and the stop's copy of it (topologyMemberNav, "" off the Cluster tab).
+    // chooseMember is a state update: it applies on a later render (applyMember).
+    // requestTopologyTab asks the place for a tab; the tab on screen is the
+    // place's acknowledgement (topologyShown), one render later (ackTab).
+    topologyMemberNav: "", clusterMemberId: "", chosenMember: "", groupActive: null, memberChoices: [],
+    clusterRestore: { current: "" }, topologyCardFocus: { current: "" }, setTopologyFocusCard() {},
+    chooseMember: (place, id) => { ctx.memberChoices.push([place, id]); if (place === "cluster") pendingMember = id; },
+    requestTopologyTab: (tab) => { ctx.topologyNavigation = { tab, n: (ctx.topologyNavigation?.n || 0) + 1 }; },
     connectionLabel: (c) => c.host, placeOf: (mode) => mode,
     labState: { tab_id: "q1" }, labRef: { current: { navigationSelection: () => actualQuery } },
     setNavStop: (value) => { ctx.navStop = value; }, setNavRevision() {},
@@ -48,19 +58,47 @@ function history() {
   };
   for (const name of ["navSelection", "linkOrigin", "finishLink", "applyNavEntry", "navMove"])
     ctx[name] = run(`(${named(main, name).getText()})`, ctx);
-  const record = run(`(${effect(main, "h.entries.push")})`, ctx);
+  // What the shell derives on each render from its state (main.tsx memberOf,
+  // topologyTabNav, topologyMemberNav).
+  const derive = () => {
+    const group = ctx.groupActive;
+    ctx.clusterMemberId = !group ? ""
+      : group.members.some((m) => m.profile_id === ctx.chosenMember) ? ctx.chosenMember : group.active_member_profile_id;
+    ctx.topologyTabNav = ctx.mode === "topology" ? ctx.topologyShown.tab : null;
+    ctx.topologyMemberNav = ctx.topologyTabNav === "cluster" ? ctx.clusterMemberId : "";
+  };
+  const recordEffect = run(`(${effect(main, "h.entries.push")})`, ctx);
+  const record = () => { derive(); recordEffect(); };
+  const applyMember = () => { if (pendingMember !== null) { ctx.chosenMember = pendingMember; pendingMember = null; } };
+  // The place answers the last tab request with that tab, or with *instead*
+  // when this topology does not have it.
+  const ackTab = (instead) => {
+    const asked = ctx.topologyNavigation;
+    if (asked) ctx.topologyShown = { tab: instead === undefined ? asked.tab : instead, n: asked.n, connection: ctx.navKey };
+  };
   const go = (mode, connection = ctx.navKey, tabId = actualQuery.tabId) => {
     ctx.mode = mode; ctx.serverViewNow = mode === "server" ? "health" : null;
     ctx.navKey = connection; ctx.navStateRef.current = { key: connection, name: connection };
     ctx.connectedRequest.current = { host: connection };
     actualQuery = { tabId, reveal: null }; record();
   };
+  // A person's own navigation to a Topology tab (and, on Cluster, a member:
+  // the Server: control, a map card or a routed zoom), settled.
+  const topology = (tab, member = "", connection = ctx.navKey) => {
+    ctx.mode = "topology"; ctx.serverViewNow = null; ctx.navKey = connection;
+    ctx.navStateRef.current = { key: connection, name: connection };
+    ctx.connectedRequest.current = { host: connection };
+    if (member) ctx.chosenMember = member;
+    ctx.topologyShown = { tab, n: ctx.topologyNavigation?.n || 0, connection }; record();
+  };
   const settle = () => {
     if (requestedQuery) { actualQuery = requestedQuery; requestedQuery = null; }
     if (ctx.requestedView) { ctx.serverViewNow = ctx.requestedView; ctx.requestedView = null; }
+    applyMember();
+    if (ctx.mode === "topology") ackTab();
     record(); record();
   };
-  return { ctx, record, go, settle, query: () => actualQuery };
+  return { ctx, record, go, topology, settle, applyMember, ackTab, query: () => actualQuery };
 }
 
 test("cross-connection traversal retains Forward after restoration and repeated effects", () => {
@@ -256,4 +294,163 @@ test("a lazy object destination records only its settled tab and connection swit
   h.go("query", "B", "q2");
   assert.equal(h.ctx.pendingObjectLink.current, null);
   assert.equal(h.ctx.navHistory.current.entries.at(-1).connection, "B");
+});
+
+const members = (...ids) => ({ members: ids.map((id) => ({ profile_id: id, profile_name: `Member ${id}` })), active_member_profile_id: ids[0] });
+const stops = (h) => h.ctx.navHistory.current.entries.map((e) => [e.mode, e.tab, e.member, e.connection]);
+// The member applyNavEntry asked the restore effect to read, consumed as the
+// effect consumes it ("" when nothing is to be read).
+const restored = (h) => { const id = h.ctx.clusterRestore.current; h.ctx.clusterRestore.current = ""; return id; };
+
+test("Back and Forward restore each Cluster stop's member through queued updates and repeated effects", () => {
+  const h = history(); h.ctx.groupActive = members("mA", "mB");
+  h.topology("map"); h.topology("cluster", "mA"); h.topology("map"); h.topology("cluster", "mB");
+  const recorded = stops(h);
+  assert.deepEqual(recorded.map(([, tab, member]) => [tab, member]), [["map", ""], ["cluster", "mA"], ["map", ""], ["cluster", "mB"]]);
+  // Back to Map: nothing is recorded while Topology has not answered.
+  h.ctx.navMove(-1); h.record(); h.record();
+  assert.equal(h.ctx.topologyTabNav, "cluster", "the tab on screen changes with the place's answer only");
+  assert.deepEqual(stops(h), recorded);
+  h.settle();
+  assert.equal(h.ctx.topologyTabNav, "map");
+  assert.equal(restored(h), "", "a Map stop reads no member");
+  // Back to the first Cluster stop. The tab's answer lands before the member
+  // update, and the recording effect runs at every step in between.
+  h.ctx.navMove(-1); h.record();
+  assert.equal(restored(h), "mA", "the restored member is read once its request is current");
+  h.ackTab(); h.record(); h.record();
+  assert.equal(h.ctx.topologyMemberNav, "mB", "the answer came first");
+  assert.deepEqual(stops(h), recorded, "the other member's Cluster tab is not a stop");
+  h.applyMember(); h.record(); h.record();
+  assert.equal(h.ctx.topologyMemberNav, "mA", "the earlier Cluster stop shows its own member");
+  assert.equal(h.ctx.navHistory.current.index, 1);
+  assert.deepEqual(stops(h), recorded, "the traversal neither appends a stop nor drops Forward");
+  // Forward twice; on the Cluster stop the member applies before the answer.
+  h.ctx.navMove(1); h.settle();
+  assert.equal(restored(h), "");
+  h.ctx.navMove(1); h.applyMember(); h.record(); h.ackTab(); h.record(); h.record();
+  assert.equal(restored(h), "mB");
+  assert.equal(h.ctx.topologyMemberNav, "mB", "Forward returns to the later member");
+  assert.equal(h.ctx.navHistory.current.index, 3);
+  assert.deepEqual(stops(h), recorded);
+  h.ctx.navMove(1); h.settle();
+  assert.equal(h.ctx.navHistory.current.index, 3, "nothing after the last stop");
+  assert.equal(h.ctx.notice, undefined);
+  // The traversal ended: the next navigation of one's own is a stop again.
+  h.ctx.navMove(-1); h.settle(); h.ctx.navMove(-1); h.settle(); h.topology("map");
+  assert.deepEqual(stops(h).map(([, tab, member]) => [tab, member]), [["map", ""], ["cluster", "mA"], ["map", ""]]);
+});
+
+test("adjacent Cluster stops of two members (a routed zoom) survive repeated Back and Forward", () => {
+  const h = history(); h.ctx.groupActive = members("mA", "mB");
+  h.topology("cluster", "mA"); h.topology("cluster", "mB");
+  const recorded = stops(h);
+  assert.deepEqual(recorded.map(([, tab, member]) => [tab, member]), [["cluster", "mA"], ["cluster", "mB"]], "the member is part of the stop");
+  for (let round = 0; round < 2; round++) {
+    h.ctx.navMove(-1); h.record(); h.record();
+    assert.equal(restored(h), "mA", `round ${round}: Back reads the earlier member`);
+    assert.deepEqual(stops(h), recorded, `round ${round}: nothing recorded before the answer`);
+    h.ackTab(); h.record(); h.applyMember(); h.record(); h.record();
+    assert.equal(h.ctx.topologyMemberNav, "mA");
+    assert.equal(h.ctx.navHistory.current.index, 0);
+    h.ctx.navMove(1); h.applyMember(); h.record(); h.ackTab(); h.record(); h.record();
+    assert.equal(restored(h), "mB", `round ${round}: Forward reads the later member`);
+    assert.equal(h.ctx.topologyMemberNav, "mB");
+    assert.equal(h.ctx.navHistory.current.index, 1);
+    assert.deepEqual(stops(h), recorded, `round ${round}: both stops remain`);
+  }
+  assert.deepEqual(h.ctx.memberChoices, [["cluster", "mA"], ["cluster", "mB"], ["cluster", "mA"], ["cluster", "mB"]]);
+});
+
+test("a Cluster stop whose member left the topology keeps the current member, says so and reads nothing", () => {
+  const h = history(); h.ctx.groupActive = members("mA", "mB");
+  h.topology("cluster", "mA"); h.topology("map"); h.topology("cluster", "mB");
+  const recorded = stops(h);
+  h.ctx.groupActive = members("mB", "mC"); h.record(); h.record();
+  assert.deepEqual(stops(h), recorded, "the same member after a topology change is not a stop");
+  h.ctx.navMove(-2); h.record(); h.ackTab(); h.record(); h.settle();
+  assert.deepEqual(h.ctx.memberChoices, [], "nothing is switched");
+  assert.equal(restored(h), "", "nothing is read");
+  assert.equal(h.ctx.topologyMemberNav, "mB", "the member in use is kept");
+  assert.match(h.ctx.notice, /no longer in this topology/);
+  assert.match(h.ctx.notice, /Nothing was switched/);
+  assert.equal(h.ctx.navHistory.current.index, 0);
+  assert.deepEqual(stops(h), recorded, "keeping the member records no stop and keeps Forward");
+  // Forward to the stop of the member in use: nothing to restore or read.
+  h.ctx.notice = undefined;
+  h.ctx.navMove(1); h.settle(); h.ctx.navMove(1); h.settle();
+  assert.equal(restored(h), "");
+  assert.equal(h.ctx.navHistory.current.index, 2);
+  assert.equal(h.ctx.notice, undefined);
+  // A member that leaves while its restore is queued never holds the traversal.
+  h.ctx.groupActive = members("mA", "mB"); h.topology("cluster", "mA");
+  const again = stops(h);
+  h.ctx.navMove(-1); h.record();
+  assert.equal(restored(h), "mB");
+  h.ctx.groupActive = members("mA"); h.ackTab(); h.record(); h.applyMember(); h.record(); h.record();
+  assert.equal(h.ctx.topologyMemberNav, "mA", "the removed member falls back to the active one");
+  assert.deepEqual(stops(h), again, "the traversal ended without a stop");
+  h.topology("map");
+  assert.equal(stops(h).length, again.length, "a later navigation of one's own records (truncating Forward)");
+  assert.deepEqual(stops(h).at(-1).slice(0, 2), ["topology", "map"]);
+});
+
+test("a Cluster stop of another topology switches nothing, reads nothing and keeps Forward", () => {
+  const h = history(); h.ctx.groupActive = members("mA", "mB");
+  h.topology("cluster", "mA", "T1"); h.topology("cluster", "mB", "T1");
+  // Opening another topology replaces the group and its member choices.
+  h.ctx.groupActive = members("mX", "mY"); h.ctx.chosenMember = "";
+  h.topology("map", "", "T2");
+  const recorded = stops(h);
+  assert.deepEqual(recorded.map(([, tab, member, connection]) => [tab, member, connection]),
+    [["cluster", "mA", "T1"], ["cluster", "mB", "T1"], ["map", "", "T2"]]);
+  h.ctx.navMove(-1); h.record(); h.record(); h.ackTab(); h.record(); h.settle();
+  assert.match(h.ctx.notice, /was open on T1; this window is on T2/);
+  assert.deepEqual(h.ctx.memberChoices, [], "no member of either topology is chosen");
+  assert.equal(restored(h), "", "nothing is read");
+  assert.equal(h.ctx.navKey, "T2");
+  assert.equal(h.ctx.topologyMemberNav, "mX", "the Cluster tab reads the topology in use");
+  assert.equal(h.ctx.navHistory.current.index, 1);
+  assert.deepEqual(stops(h), recorded);
+  h.ctx.navMove(1); h.settle();
+  assert.equal(h.ctx.navHistory.current.index, 2);
+  assert.deepEqual(stops(h), recorded);
+});
+
+test("a single server's Topology stop restores no member and asks for no read", () => {
+  const h = history();
+  h.go("server"); h.topology(null); h.go("server");
+  const recorded = stops(h);
+  assert.deepEqual(recorded.map(([mode, tab, member]) => [mode, tab, member]), [["server", null, ""], ["topology", null, ""], ["server", null, ""]]);
+  h.ctx.navMove(-1); h.record(); h.settle();
+  assert.equal(h.ctx.mode, "topology");
+  assert.equal(h.ctx.topologyNavigation, undefined, "no tab is asked for");
+  assert.deepEqual(h.ctx.memberChoices, []);
+  assert.equal(restored(h), "");
+  assert.equal(h.ctx.navHistory.current.index, 1);
+  assert.deepEqual(stops(h), recorded);
+  h.ctx.navMove(1); h.settle();
+  assert.equal(h.ctx.navHistory.current.index, 2);
+  assert.deepEqual(stops(h), recorded);
+  assert.equal(h.ctx.notice, undefined);
+});
+
+test("Recent lists Topology Cluster and Topology Map as two destinations and names each Cluster stop's member", () => {
+  const h = history(); h.ctx.groupActive = members("mA");
+  h.go("server"); h.topology("map"); h.topology("cluster", "mA"); h.go("server");
+  const memo = variable(main, "recentCommands").initializer.arguments[0].getText();
+  h.ctx.applyNavEntryRef = { current() {} };
+  const labels = run(`(${memo})`, h.ctx)().map((c) => c.label);
+  assert.ok(labels.includes("topology::map") && labels.includes("topology::cluster · Member mA"), labels.join(","));
+  h.topology("cluster", "mA"); h.ctx.groupActive = members("mA", "mB"); h.topology("map"); h.topology("cluster", "mB");
+  const second = run(`(${memo})`, h.ctx)().map((c) => c.label);
+  assert.ok(second.includes("topology::cluster · Member mA"), `the other member is its own stop, named: ${second}`);
+  assert.ok(!second.includes("topology::cluster · Member mB"), "the current stop is not repeated");
+  assert.equal(h.ctx.navHistory.current.entries.at(-1).label, "topology::cluster · Member mB", "the Back chip and notices read the same label");
+});
+
+test("a Cluster stop whose member has no saved name keeps the tab's label", () => {
+  const h = history(); h.ctx.groupActive = { members: [{ profile_id: "mA" }], active_member_profile_id: "mA" };
+  h.topology("map"); h.topology("cluster", "mA");
+  assert.deepEqual(h.ctx.navHistory.current.entries.map((e) => e.label), ["topology::map", "topology::cluster"]);
 });

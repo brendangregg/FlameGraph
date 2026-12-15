@@ -168,11 +168,11 @@ jobs:
     # A published final release goes to the Microsoft Store by itself
     # (DEVELOPER_REFERENCE "Microsoft Store submission"), after the release job
     # has checked its files and the Windows install evidence. It dispatches
-    # store-submit.yml on master, the only ref the microsoft-store environment
-    # lets read the Store credential, with publish mode immediate; this job
+    # store-submit.yml on master, the only ref allowed to read the Store
+    # credential, with publish mode immediate; this job
     # holds no Store secret. Prereleases and manual syncs of a tag do not submit.
     needs: release
-    if: github.event_name == 'release' && !github.event.release.prerelease
+    if: github.repository == 'vgrippa/myflames' && github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

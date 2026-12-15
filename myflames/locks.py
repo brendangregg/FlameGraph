@@ -2509,7 +2509,7 @@ _SERVER_THREAD_USERS = ("system user", "event_scheduler")
 GROUP_REPLICATION_COMMAND = "Group Replication Data Stream subscription"
 GROUP_REPLICATION_KILL_REASON = (
     "Group Replication uses this connection to talk to the other members; ending it can "
-    "remove a member from the group. Use Cluster to stop Group Replication instead.")
+    "remove a member from the group. Use Topology to stop Group Replication instead.")
 
 
 def is_group_replication_command(command):

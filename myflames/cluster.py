@@ -4519,7 +4519,7 @@ def _tool_issue(report, action, checks):
     if report.get("kind") == "galera" and report.get("engine") == "mysql":
         if not _codership_actions_supported(report):
             return ("Galera Cluster for MySQL actions require MySQL 8.0 or 8.4.",
-                    "Use the read-only Cluster view for this server.")
+                    "Use the read-only Topology view for this server.")
     return None
 
 
@@ -4644,7 +4644,7 @@ def _member_route_issue(report, member, checks):
         if len(names) > 3:
             choices += " and %d more" % (len(names) - 3)
         return ("No saved connection in this topology is confirmed as %s yet." % name,
-                "Open the one that reaches %s (%s) on its own and view Cluster once to confirm it." % (name, choices))
+                "Open the one that reaches %s (%s) on its own and open Topology once to confirm it." % (name, choices))
     fix = "Add a saved connection for %s to this topology." % name
     return fix, fix
 
@@ -6000,26 +6000,26 @@ def _checks(action, member, local):
     name = (member or {}).get("name") or "the member"
     here = (local or {}).get("name") or "this node"
     first = {
-        "switchover": "Refresh the Cluster place and see which member is PRIMARY now.",
-        "stop_member": "Refresh the Cluster place and look at %s's member state." % here,
-        "start_member": "Refresh the Cluster place and look at %s's member state." % here,
-        "switch_to_single_primary": "Refresh the Cluster place: the group mode says single-primary or "
+        "switchover": "Refresh Topology and see which member is PRIMARY now.",
+        "stop_member": "Refresh Topology and look at %s's member state." % here,
+        "start_member": "Refresh Topology and look at %s's member state." % here,
+        "switch_to_single_primary": "Refresh Topology: the group mode says single-primary or "
                                     "multi-primary.",
-        "switch_to_multi_primary": "Refresh the Cluster place: the group mode says single-primary or "
+        "switch_to_multi_primary": "Refresh Topology: the group mode says single-primary or "
                                    "multi-primary.",
-        "desync_node": "Refresh the Cluster place: %s's wsrep_desync and state." % here,
-        "resync_node": "Refresh the Cluster place: %s's wsrep_desync and state." % here,
-        "maint_on": "Refresh the Cluster place: %s's pxc_maint_mode." % here,
-        "maint_off": "Refresh the Cluster place: %s's pxc_maint_mode." % here,
-        "bootstrap_pc": "Refresh the Cluster place: whether %s's component is Primary." % here,
-        "rejoin_instance": "Refresh the Cluster place and look at %s's member state." % name,
-        "set_primary_cluster": "Refresh the Cluster place on a member of the primary cluster, or run "
+        "desync_node": "Refresh Topology: %s's wsrep_desync and state." % here,
+        "resync_node": "Refresh Topology: %s's wsrep_desync and state." % here,
+        "maint_on": "Refresh Topology: %s's pxc_maint_mode." % here,
+        "maint_off": "Refresh Topology: %s's pxc_maint_mode." % here,
+        "bootstrap_pc": "Refresh Topology: whether %s's component is Primary." % here,
+        "rejoin_instance": "Refresh Topology and look at %s's member state." % name,
+        "set_primary_cluster": "Refresh Topology on a member of the primary cluster, or run "
                                "dba.get_cluster_set().status() in MySQL Shell's Python mode (\\py).",
         "force_primary_cluster": "Run dba.get_cluster_set().status() in MySQL Shell's Python mode (\\py) to see "
                                  "which cluster is primary and which are invalidated.",
         "rejoin_cluster": "Run dba.get_cluster_set().status() in MySQL Shell's Python mode (\\py) to see whether "
                           "the cluster is still invalidated.",
-    }.get(_action_name(action)[0], "Refresh the Cluster place and look at %s." % name)
+    }.get(_action_name(action)[0], "Refresh Topology and look at %s." % name)
     return [first, "The Audit log keeps this attempt as Outcome unknown; nothing is sent again."]
 
 

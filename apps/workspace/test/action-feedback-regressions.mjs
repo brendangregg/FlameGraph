@@ -132,6 +132,7 @@ for (const file of ['ClusterPlace.tsx', 'ProxySqlPlace.tsx']) {
   const rendered = executable(`() => (${status.initializer.expression.getText(tree)})`, {
     React, reads: {}, digestReads: {}, actions: { sheet: marker }, failed: '', shownResult: null,
     peersHere: null, windowHere: null, planningHost: '', activeHostOutcome: null,
+    restoring: false, onStopRestore: undefined,
     ViewStatus: 'ViewStatus', ActionResult: 'ActionResult',
   })();
   const ViewLayout = executable(named(kit, 'ViewLayout'), {

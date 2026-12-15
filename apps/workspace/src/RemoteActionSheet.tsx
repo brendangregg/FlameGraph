@@ -1653,7 +1653,7 @@ export function RemoteActionSheet({
                 {impact.primary_failover && (
                   <p className="ops-warning" role="note">
                     {failoverWarning ||
-                      "Primary failover: this member is currently PRIMARY. Stopping or restarting it will elect a new primary; consider running Make primary in Cluster first."}
+                      "Primary failover: this member is currently PRIMARY. Stopping or restarting it will elect a new primary; consider running Make primary in Topology first."}
                   </p>
                 )}
               </section>

@@ -1704,10 +1704,10 @@ so the client secret stays in reviewed stdlib code.
 
 - **CLI (`scripts/store_submit.py`).**
   `python3 scripts/store_submit.py submit --commit <40 hex> --version X.Y.Z --out <new folder> [--publish-mode manual|immediate] [--replace-pending] [--dry-run] [--listing PATH]`
-  (`--publish-mode` defaults to `manual`; `--listing` defaults to
-  `apps/desktop/store/listing.json` in the checkout that runs the script and
-  exists for tests),
-  `python3 scripts/store_submit.py listing --commit <40 hex on master> --out <new folder> [--publish-mode manual|immediate] [--dry-run] [--listing PATH]`
+  (`--publish-mode` defaults to `manual`; `--listing PATH` is a local override
+  for tests, defaulting to `apps/desktop/store/listing.json` at the validated
+  commit),
+  `python3 scripts/store_submit.py listing --commit <40 hex on master> --out <new folder> [--publish-mode manual|immediate] [--release-notes-version X.Y.Z] [--dry-run] [--listing PATH]`
   (**Listing-only submission** below) and
   `python3 scripts/store_submit.py status --out <new folder>`.
   Exit codes: `0` success, `1` refused or failed (one line saying why, then any
@@ -1716,9 +1716,6 @@ so the client secret stays in reviewed stdlib code.
   1. *Inputs*: `--commit` must be 40 lowercase hex characters, `--version` must
      match `^\d+\.\d+\.\d+$`, and `--out` must not already exist (created new);
      validated by the script because workflow inputs arrive through `env`.
-     Next the Store listing file and its images are read and validated
-     (**Store listing** below), so a missing or bad listing refuses before any
-     `gh` call, any Store request and before `--out` is created.
   2. *Release* (`gh api` with `GH_TOKEN` from env, repository
      `vgrippa/myflames` hard-coded): release `v<version>` exists, is not a draft
      and not a prerelease; tag `v<version>` resolves to `<commit>`
@@ -1729,11 +1726,12 @@ so the client secret stays in reviewed stdlib code.
      alone proves nothing; `fetch_store_package.py` makes the same check);
      `apps/desktop/package.json` at `<commit>` has `"version": "<version>"`.
      An access token outside `[A-Za-z0-9._~+/=-]` is refused, and any
-     unexpected error prints one line with its type only. Then the listing
-     is bound to `<commit>` (**Store listing**, *Bound to the commit*): a
-     listing file that is not committed there, or differs from the committed
-     one, refuses before the package download, before Store credentials are
-     read and before any Store request.
+     unexpected error prints one line with its type only. Then the Store listing
+     and its images are read from `<commit>` (or from `--listing`), validated
+     and bound to `<commit>` (**Store listing** below): a missing, invalid,
+     uncommitted or differing listing refuses before the package download,
+     before `--out` is created, before Store credentials are read and before
+     any Store request.
   3. *Package and WACK gate*: imports and runs `scripts/fetch_store_package.py`
      (never copying its logic) to download the `myflames-windows-x64-store`
      artifact from `<commit>`'s successful push run of `Windows desktop` on
@@ -1825,18 +1823,22 @@ so the client secret stays in reviewed stdlib code.
 - **Store listing (`apps/desktop/store/listing.json`).** Every submission
   takes the `en-us` listing text and images from this UTF-8 JSON file; there
   is no fallback to the copied submission's text, so a missing file refuses
-  (`Store listing apps/desktop/store/listing.json not found; submit takes the Store listing from this file`).
-  The listing must be committed at the commit being submitted: it is read
-  from the checkout that runs the script and checked against that commit
-  (*Bound to the commit* below).
+  (`gh api ... failed` at `<commit>`, or
+  `Store listing <path> not found; submit takes the Store listing from this file`
+  with `--listing`). After validating `<commit>`, `submit` and `listing` read
+  `apps/desktop/store/listing.json` and its images as data from `<commit>`
+  through the GitHub contents API (never from the checkout that runs the script,
+  and executing nothing from `<commit>`). An explicit `--listing PATH` reads a
+  local file for tests; both are checked against `<commit>` (*Bound to the
+  commit* below).
   - *Schema*:
     `{"schema_version": "store-listing-1.0", "language": "en-us", "shortDescription": "...", "description": "...", "features": ["..."], "copyrightAndTrademarkInfo": "...", "licenseTerms": "...", "icon": "icon-300.png", "screenshots": [{"file": "screenshots/01-visual-explain.png", "caption": "..."}]}`.
     Required: `schema_version`, `language`, `description`, `features`, `icon`,
     `screenshots`; optional: `shortDescription`, `copyrightAndTrademarkInfo`,
     `licenseTerms`, and `caption` in a screenshot entry (default `""`). Unknown
     keys (top level or in a screenshot entry) and a key given twice are
-    refused; the file is at most 1 MiB and must be a regular file, not a
-    symlink.
+    refused; the file is at most 1 MiB (bounded before and after base64 decoding
+    for committed data, and a regular file, not a symlink, for `--listing`).
   - *Text rules* (Microsoft's listing pages: "Add and edit Store listing info",
     "Add additional information", "App screenshots, images, and trailers"):
     `description` 1 to 10,000 characters and not blank; `shortDescription` at
@@ -1860,22 +1862,27 @@ so the client secret stays in reviewed stdlib code.
   - *Images*: `icon` and each screenshot `file` are relative paths inside the
     listing file's folder: parts of letters, digits, `.`, `_` and `-` joined by
     `/`, no part starting with `.` or `-` (so no `..`, no absolute path, no
-    backslash or drive letter), at most 255 characters. Each path part is
-    opened relative to its parent folder's descriptor (`os.open` with
-    `dir_fd`; on a platform without `dir_fd`, such as Windows, every part is
-    checked with `lstat` and the whole path opened): the part is checked with
-    `lstat` (a symlink anywhere is refused), folders are opened with
+    backslash or drive letter), at most 255 characters. By default, each image
+    and `listing.json` are read as data from `<commit>` through the GitHub
+    contents API (*Bound to the commit* below), bounded to 50 MB (52,428,800
+    bytes) per image before and after base64 decoding, and each path is used
+    once. With `--listing PATH` (local test override), each path part is opened
+    relative to its parent folder's descriptor (`os.open` with `dir_fd`; on a
+    platform without `dir_fd`, such as Windows, every part is checked with
+    `lstat` and the whole path opened): the part is checked with `lstat` (a
+    symlink anywhere is refused), folders are opened with
     `O_DIRECTORY | O_NOFOLLOW` and must be the folder checked, and the file is
     opened with `O_NOFOLLOW | O_NONBLOCK` and must be the regular file checked
     (same device and inode), so a file, folder, symlink or FIFO put in its
     place in between is refused. Where `dir_fd` is unavailable (Windows), each
     part is checked with `lstat` (a symlink or a reparse point such as a
     directory junction is refused) and the file opened must be the file checked
-    (same device and inode). The file is at most 50 MB (52,428,800 bytes),
-    and each file (by path and by device and inode) is used once.
-    `listing.json` is opened the same way from its folder. With the default
-    path, the listing folder, once every link is resolved, must be
-    `apps/desktop/store` of this repository itself
+    (same device and inode). Each local image is at most 50 MB (52,428,800
+    bytes), each file (by path and by device and inode) is used once, and
+    `listing.json` is opened the same way from its folder; if `--listing`
+    points to the checkout's `apps/desktop/store/listing.json`, its folder once
+    every link is resolved must be `apps/desktop/store` of this repository
+    itself
     (`Store listing folder apps/desktop/store resolves to another folder; it must be apps/desktop/store inside this repository`). Each image must be a whole PNG: the PNG
     signature, an `IHDR` first chunk with length 13 and a matching CRC, width
     and height from 1 to 2^31-1, and the `IEND` chunk as the last 12 bytes.
@@ -1902,13 +1909,32 @@ so the client secret stays in reviewed stdlib code.
     image's path relative to the zip root (Microsoft's C# submission sample
     uses `img/screenshot.png`); StoreBroker's `-UpdateListings` documents the
     same replacement ("deleting any existing screenshots along the way").
-  - *Bound to the commit*: after the release checks, the script lists
-    `apps/desktop/store` and each image subfolder at `<commit>` through the
-    GitHub contents API (`gh api repos/vgrippa/myflames/contents/apps/desktop/store?ref=<commit>`,
-    one call per folder) and compares the git blob SHA-1
-    (`sha1("blob <length>\0" + bytes)`) of `listing.json` and of every image
-    it read with the entry's `sha`; the entry must be of type `file`. A file
-    missing at the commit refuses
+  - *Bound to the commit*: after validating `<commit>` (the release checks for
+    `submit`, or `master` ancestry for `listing`), by default the script fetches
+    `apps/desktop/store/listing.json` and each validated image path at
+    `<commit>` as data through the GitHub contents API
+    (`gh api repos/vgrippa/myflames/contents/apps/desktop/store/<path>?ref=<commit>`),
+    requiring `type` `file` and a 40-hex lowercase `sha`
+    (`unexpected GitHub contents response for <path> at <commit>`). When a
+    contents response has `encoding` `"none"` (omitting inline data), it first
+    requires a nonnegative integer `size` (not a boolean) within the file's byte
+    limit, then reads the blob by its validated SHA
+    (`gh api repos/vgrippa/myflames/git/blobs/<sha>`, never a response-controlled
+    URL or executable ref), requiring `encoding` `"base64"`, string `content`
+    and a matching `sha`
+    (`unexpected GitHub blob response for <path> at <commit>`). It bounds the
+    base64 length to `((limit + 2) // 3) * 4` before decoding (with a small
+    newline allowance before stripping) and the decoded bytes after
+    (`Store listing file apps/desktop/store/<path> is larger than <limit> bytes`;
+    `cannot decode Store listing file apps/desktop/store/<path>`), and verifies
+    the git blob SHA-1 (`sha1("blob <length>\0" + bytes)`) matches the entry's
+    `sha` (`Store listing file apps/desktop/store/<path> does not match its committed blob`). Both the
+    default path and `--listing` then list `apps/desktop/store` and each image
+    subfolder at `<commit>` through the GitHub contents API
+    (`gh api repos/vgrippa/myflames/contents/apps/desktop/store?ref=<commit>`,
+    one call per folder) and compare the git blob SHA-1 of `listing.json` and
+    of every image read with the entry's `sha`; the entry must be of type
+    `file`. A file missing at the commit refuses
     (`Store listing file apps/desktop/store/<path> is not committed at <commit>; commit the listing before the release`),
     and a different blob refuses
     (`Store listing file apps/desktop/store/<path> differs from the one committed at <commit> (blob <12 hex> here, <12 hex> committed)`),
@@ -1942,9 +1968,10 @@ so the client secret stays in reviewed stdlib code.
   and images without a new package (for example new screenshots between
   releases). `--commit` (40 lowercase hex characters, else exit 2) must be on
   `master` (the same `refs/heads/master` compare check as `submit`); no
-  release, tag, version, package download or WACK report is involved. The
-  listing is loaded and validated first, then bound to `<commit>` exactly as
-  in `submit`, all before `--out` is created and before any Store request.
+  release, tag, version, package download or WACK report is involved. After
+  checking `--commit` is on `master`, the listing is read from `<commit>` (or
+  `--listing`), validated and bound to `<commit>` exactly as in `submit`, all
+  before `--out` is created and before any Store request.
   With `--release-notes-version X.Y.Z` (else exit 2 when not `X.Y.Z`),
   `docs/release-notes/X.Y.Z.md` is read at `<commit>` with the same length
   cap and formatting as `submit` and becomes `releaseNotes` (What's new); a
@@ -1961,8 +1988,9 @@ so the client secret stays in reviewed stdlib code.
   `en-us` `baseListing` (no package version check), creates a submission (a
   copy of the last published one), applies the listing (the same edit as
   `submit`: text fields, `Screenshot` and `Icon` images `PendingDelete`, new
-  images appended), leaves `applicationPackages`, `releaseNotes`,
-  `notesForCertification` and every other field as copied, sets
+  images appended), leaves `applicationPackages`, `notesForCertification` and
+  every other field as copied (`releaseNotes` too, unless
+  `--release-notes-version` is given), sets
   `targetPublishMode` only when `--publish-mode` is given (otherwise the
   copied mode stays), `PUT`s, uploads a zip holding only the listing images
   (`listing/screenshot-NN.png`, `listing/icon.png`), commits and polls like
@@ -1995,8 +2023,9 @@ so the client secret stays in reviewed stdlib code.
 - **Workflow (`.github/workflows/store-submit.yml`) and `microsoft-store`
   environment.** `name: Microsoft Store`, `on: workflow_dispatch` only, with
   inputs `action` (`submit` | `listing` | `status`, default `submit`),
-  `version` (string, required; for `listing`, the label of the run and its
-  artifacts), `commit` (string, required for `submit` and `listing`),
+  `version` (string, required; for `listing`, the version whose
+  `docs/release-notes/<version>.md` at `commit` becomes What's new, and the
+  label of the run and its artifacts), `commit` (string, required for `submit` and `listing`),
   `publish_mode` (`manual` | `immediate`, default `manual`, passed to both
   `submit` and `listing`), `replace_pending` (boolean, default `false`;
   `submit` only, and `listing` with it set exits 2) and `dry_run` (boolean,
@@ -2014,7 +2043,7 @@ so the client secret stays in reviewed stdlib code.
   arguments of every action. Job `rehearse` (when `dry_run`; `action` must be
   `submit` or `listing`) uses no environment and no Store secrets, runs
   `submit ... --dry-run` or
-  `listing --commit "$STORE_COMMIT" --out "$out_dir" --publish-mode "$STORE_PUBLISH_MODE" --dry-run`
+  `listing --commit "$STORE_COMMIT" --out "$out_dir" --publish-mode "$STORE_PUBLISH_MODE" --release-notes-version "$STORE_VERSION" --dry-run`
   and uploads only the `--out` folder's top-level `*.json`
   files (`store-out/*.json`, never the downloaded package) as
   `store-plan-<version>`. Job `store` (when not `dry_run`) checks
@@ -2025,7 +2054,7 @@ so the client secret stays in reviewed stdlib code.
   `MYFLAMES_STORE_TENANT_ID`, `MYFLAMES_STORE_CLIENT_ID` and
   `MYFLAMES_STORE_CLIENT_SECRET`), sets `timeout-minutes: 45`, passes the three
   secrets and `GH_TOKEN: ${{ github.token }}` in `env`, runs `submit`,
-  `listing --commit "$STORE_COMMIT" --out "$out_dir" --publish-mode "$STORE_PUBLISH_MODE"`
+  `listing --commit "$STORE_COMMIT" --out "$out_dir" --publish-mode "$STORE_PUBLISH_MODE" --release-notes-version "$STORE_VERSION"`
   or `status`, and uploads only the
   `--out` folder's top-level `*.json` files as `store-<action>-<version>` with
   `if: always()` (never the `.appx` or upload `.zip`).
@@ -2045,11 +2074,50 @@ so the client secret stays in reviewed stdlib code.
   commit whose `Windows desktop` run has not finished. A prerelease that later
   becomes final starts no `published` event. In those cases, run
   `store-submit.yml` by hand (status, dry run, or a retry with
-  `replace_pending` work as before). `DocsSyncWorkflowTest` pins the job's whole
-  text (one shell step, no action, only the `GH_TOKEN` and `TAG` expressions),
-  and a tripwire test keeps every other workflow free of `environment:`,
-  `secrets.` and `pull_request_target`, so only `store-submit.yml`'s `store` job
-  can read the Store credential.
+  `replace_pending` work as before). The job runs only in `vgrippa/myflames`
+  (`github.repository` guard). `DocsSyncWorkflowTest` pins the job's whole
+  text (one shell step, no action, only the `GH_TOKEN` and `TAG` expressions)
+  and the SHA-256 of its bytes (`STORE_JOB_SHA256`) and of the workflow header
+  before `jobs:` (`WORKFLOW_HEADER_SHA256`), refusing later top-level settings
+  and aliases or merge keys in the Store job. `docs-sync.yml` permits only
+  plain LF line breaks, and `store` must be its last job, with the job's byte
+  pin covering everything through EOF.
+  `StoreSubmitWorkflowInvariantsTest` pins the SHA-256 of `store-submit.yml`
+  (`WORKFLOW_SHA256`): changing any pin needs a security review before the pin
+  is updated. A tripwire test lists the exact set of files under
+  `.github/workflows` (any extension or folder) and keeps every workflow but
+  `store-submit.yml` free of `secrets`, the word `environment` (except
+  `runner.environment` and two step-name phrases), `MYFLAMES_STORE_`,
+  `microsoft-store` and `pull_request_target` (the last is refused in every
+  workflow, including `store-submit.yml`). It parses no YAML: it checks three
+  case-folded views (uppercased, then lowercased, so the long s and dotless i
+  fold to ASCII as in a case-insensitive comparison), with line breaks
+  normalized to LF: raw text, text with backslash-newline continuations
+  joined, and joined text with `\x`, `\u` and `\U` escapes decoded
+  anywhere. Exact approved prose lines are blanked before normalization for
+  their respective word checks. Every view includes comments (GitHub expands
+  expressions in them), because joining or decoding can consume a real key's
+  first letter. Outside `store-submit.yml`, every occurrence of the word
+  `uses` must be an approved action line or the one approved prose line. A
+  line is approved by its position, case-sensitively, when it is exactly
+  `uses: <value>` with a value from `ALLOWED_USES` (optionally ending in a
+  `# vN` comment), it sits in a block step (`- uses:` itself, or under a
+  `- key:` step line whose siblings are plain block keys), and the next line
+  holding anything but spaces is a comment, a plain key or a step line no
+  deeper than the key, so no plain-scalar continuation (block or flow) can
+  extend the value. A new action, a new
+  action version or a reusable workflow needs a security review and an
+  `ALLOWED_USES` update. In all workflow files, including `store-submit.yml`,
+  every line that names `actions/checkout` is a step of one exact shape:
+  `- uses: actions/checkout@<ref>` followed only by a `with:` mapping of
+  single-line keys (no other step key, nested value, block scalar, multi-line
+  quote or duplicate key), one of which is `persist-credentials: false`;
+  comment lines are skipped. So only `store-submit.yml`'s `store` job can
+  read the Store credential. `docs-sync.yml` has exactly one `store` job in
+  any quoting, in each of the three views, no explicit (`? `) keys, and its
+  job-depth lines are exactly `changelog:`, `release:` and `store:` in that
+  order (no anchor, tag, alias or quoted key). A new
+  workflow file is added to that set in the same change.
 - **WACK job (`store-wack` in `.github/workflows/windows-desktop.yml`).** Runs
   after `installer` (which uploads `myflames-windows-x64-store`), on `push` to
   `master` and `workflow_dispatch` only (never on `pull_request`), with
@@ -2098,7 +2166,8 @@ so the client secret stays in reviewed stdlib code.
   kept when absent, `Screenshot` and `Icon` images marked `PendingDelete` with
   their `id`, other image types untouched, new entries in order), zip names and
   validated bytes, the plan's `listing` object (digests, no listing text), and
-  refusal of a missing or bad listing before any `gh` or Store request; one
+  refusal of a missing or bad listing before package download or any Store
+  request (after commit validation); one
   case per refused Unicode class (U+202E, U+200B, U+FEFF, U+00AD, U+E0041,
   U+FE0F, U+E0100, U+E000, U+FFFF, U+2028, U+2029, U+0085, U+0080 to U+009F in
   single-line fields, a lone surrogate) and per NFKC or markup form
@@ -2110,8 +2179,8 @@ so the client secret stays in reviewed stdlib code.
   the commit binding (matching, different blob, missing file or folder,
   non-file entry, malformed answers, all before credentials and any Store
   request, also in dry runs); and the `listing` subcommand (dry-run plan,
-  packages, release notes and certification notes untouched, the copied or
-  given publish mode, a zip of only the listing images, refusal when pending,
+  packages and certification notes untouched, release notes as published or set
+  from `--release-notes-version`, the copied or given publish mode, a zip of only the listing images, refusal when pending,
   off `master` or on a binding mismatch, draft cleanup, usage errors) and the
   workflow's arguments for every action.
 
@@ -2448,15 +2517,17 @@ connections, the investigation notebook, `ClientMissingNotice` (`CLIENT_HINT`),
 the shared kit, the shared database catalog cache in `schemaCatalog.ts`
 (re-exported through `PerfShared.tsx` for command-palette object search, while
 `sqlHighlight.ts` stays out of the entry chunk), and two parts that
-intentionally stay eager (about 467 KB, `466,695` bytes measured by
+intentionally stay eager (about 471 KB, `471,484` bytes measured by
 `npm run build && node test/bundle-split.mjs` in `apps/workspace`, down from
 `499,503` bytes in 3.5.1 and 1.1 MB before the original split, after moving
 `CommandPalette`, `ClientToolsDialog`, the `accountsApi` runtime code,
 `example.json`, `UpdateCheck` controls (`UpdateOpenError` and `useMinuteClock`
 moved into `UpdateBadge.tsx`), the `readiness` module, `WhyDisabled` (behind
 `whyDisabledBus.ts`), the Import dialog (`ImportPlanDialog.tsx`), the palette's
-workspace command list (`workspaceCommands.ts`) and the skip-loop polling of
-restored workspaces and other members (`loopPolling.ts`) behind lazy chunks).
+workspace command list (`workspaceCommands.ts`), the skip-loop polling of
+restored workspaces and other members (`loopPolling.ts`) and Home's News pane
+(`HomeNews.tsx` with `newsApi.ts`, loaded when Home mounts; Settings imports
+`NewsSetting` from the same chunk) behind lazy chunks).
 What stays eager in `main.tsx` and why:
 - Other-member skip-loop **Stop** (`stopOtherLoop` in `main.tsx`) calls
   `stopSkipLoop` and `readSkipLoops` (`opsApi.ts`) directly rather than
@@ -3671,7 +3742,11 @@ Saved connections and their saved passwords are managed in the Connections UI
   `allow_unreachable` is honored only as a literal `true`: with it, a
   `ConnectorError` or `OSError` opening the active member does not fail the
   request, while a `ValueError` (missing saved password, consent refusal or
-  membership refusal) still fails it. When the active member fails with
+  membership refusal) and a `ClientMissingError` (no usable `mysql` or
+  `mariadb` client, `ClientAuthPluginError` included, which fails every member
+  alike; also when a wrapping error carries it as its cause, as
+  `client_missing_error` finds it) still fail it. When the
+  active member fails with
   `allow_unreachable: true` and `probe_members: true` is set, the first member
   in saved order that answered becomes the active member
   (`active_member_profile_id`, with `effective_safety.read_only` reflecting
@@ -9620,7 +9695,7 @@ including matches with no saved password. With no identity or address match,
 saved connections in this topology whose identity is unknown or matches no
 current member produce the reason
 `No saved connection in this topology is confirmed as mf-ic-2 yet.` and the fix
-`Open the one that reaches mf-ic-2 (cluster-ic-2 or cluster-ic-3) on its own and view Cluster once to confirm it.`
+`Open the one that reaches mf-ic-2 (cluster-ic-2 or cluster-ic-3) on its own and open Topology once to confirm it.`
 The choices use the saved names (ids when unnamed), sorted by name, with at
 most three shown followed by `and N more`. Connections already confirmed as
 another member, including the active connection confirmed by its live
@@ -16088,9 +16163,9 @@ Workspace UI: `apps/workspace/src/ServiceView.tsx`,
     - Guards/concurrency/drift: `typed_guard`, `missing_ack`, `review`, `progress_reused`, `secret_in_argv`, `pending_audit`, `busy`, `too_soon`, `no_pending`, `cancelled`, `timeout`, `endpoint_changed`, `link_changed`, `topology_changed`, `policy_changed`, `identity_changed`, `galera_node_changed`, `cluster_changed`, `node_drifted`, `preflight_error`, `refused`.
   - **Verification and timeouts**:
     - Timeouts and caps: `SQL_TIMEOUT = 20` s, `SSH_READ_TIMEOUT = 20` s, `VERIFY_POLL_S = 2.0` s, `VERIFY_TIMEOUT_S = 120` s (`VERIFY_GALERA_TIMEOUT_S = 300` s for Galera/PXC), `MIN_RUN_TIMEOUT = 120` s, `MAX_RUN_TIMEOUT = cluster_recovery.RUN_TIMEOUT = 900` s, `PENDING_MARGIN = 60` s, `cluster_recovery.PRE_SPAWN_TIMEOUT`, `OUTPUT_CAP = 1 MiB` (1,048,576 bytes), `PREVIEW_CAP = 4096` bytes, `_ssh_timeout_seconds(service) = max(120, min(900, ceil((timeout_stop_s or 90) + (timeout_start_s or 90) + 60)))`.
-    - Post-exit-0 poll (`_verify_after`, `_verify_cluster_node`): for `service_stop`, verifies `active_state in ('inactive', 'failed')`, `main_pid == 0` and SQL `SELECT 1` fails -> `verified`. For `service_start`, `service_restart` and Phase 3 actions, verifies `active_state == 'active'`, `sub_state == 'running'`, `main_pid > 0`, changed PID/`started_at` when `require_pid_change=True` (`service_restart`, `ic_restart_member`, `galera_rolling_restart`), SQL `SELECT 1`, and live `proof.status == 'proved'` (updating `last_proved` once except `mysql@bootstrap.service`); Galera also checks `Primary`, `wsrep_ready=ON`, `wsrep_local_state == 4`, cluster UUID and minimum size (returning `joining` on timeout while actively Joining/Joined, or `failed` immediately on SST failure). A `service_start` planned without a Galera kind (`cluster_kind` not `galera`: membership `unknown`, or a saved Group Replication member) that answers `wsrep_on=ON` (or, with its `SHOW GLOBAL VARIABLES` read failed, a `Primary` or `non-Primary` `wsrep_cluster_status`) ends verification `failed` at once, naming the component status and size (`_start_became_galera_detail`, allowlisted states and integers only, with `cluster_status` and `cluster_size` in the verification): it checked no Primary Synced peer, and a one-node Primary can be a new cluster that bootstrapped alone (`../galera/galera/src/replicator_smm.cpp:337-346`), so it is never `verified`. On every kind, a unit in `failed` state after the command exited 0 ends verification `failed` at once: a blocking `systemctl restart` or `start` finished its start job, so the state is new (`galera_rejoin` starts with `--no-block`, so there it counts only once the unit changed: another `ExecMainStartTimestamp`, or a state other than `failed` seen earlier in the poll). Group Replication checks local `ONLINE` and majority quorum against `max(len(members), before_total)` and `min_members = max(2, before_total // 2 + 1)`; after `service_restart` and `ic_restart_member` it also checks an exact rejoin: a member of the reviewed snapshot is `ONLINE` beside it, and the fixed part of `VIEW_ID` (`SQL_GR_VIEW_ID`: `performance_schema.replication_group_member_stats.VIEW_ID` for `MEMBER_ID = @@server_uuid`; `<fixed_part>:<monotonic_part>`, `mysql-server` `plugin/group_replication/libmysqlgcs/src/bindings/xcom/gcs_xcom_view_identifier.cc:33-41`) equals the reviewed one. A member that rejoins adopts the running group's view and keeps its fixed part; a member that boots a group picks a new time-based fixed part (`gcs_xcom_state_exchange.cc:481-512`, `1068-1096`), so another fixed part ends `failed` ("booted a new group") and an unreadable one never verifies. The preflight reads `VIEW_ID` once over its own guarded connection and binds the fixed part (`view_id_fixed`) in the cluster snapshot hash, so a new group incarnation between review and run refuses `review`; when it cannot be read at review, the plan warns and verification compares member IDs only. A `poll_guard()` cancel or endpoint drift during verification returns `verification.state` `cancelled` or `failed` (never `RunOutcomeUnknown`). Group Replication verification uses the reviewed `cluster_kind`, never a live member list alone. A `failed` verification sets the result `outcome` to `failed` (and `status` to `failed` for the Phase 2 actions, `galera_rejoin` and `galera_bootstrap`; `ic_restart_member` keeps `status` `done`; the step `outcome` stays `ok` because the command exited 0), finishes progress as `failed` and records audit outcome `failed`; the status marks kept after the sheet closes (`serviceOutcomeMark` in `ServiceView.tsx`, `hostOutcomeMark` in `ClusterPlace.tsx`) follow the order of the sheet's `remoteOutcomeSummary`: `unknown`, `partial` and `refused` first, then a failed verification shows **Failed** before any **Done** label; `timeout`, `cancelled` and `joining` are recorded as their own audit outcomes. `acknowledge` lets an abandoned node action go only after `RUN_TIMEOUT + PENDING_MARGIN` plus the verification window (300 s Galera, 120 s otherwise), the bound of the last poll, which can start just before the verification deadline (`_verify_poll_bound_s()`: the sum of every bounded call one poll can make, listed in `_verify_poll_calls()`: two `systemctl show` reads at `SSH_READ_TIMEOUT` plus SSH cleanup, `SELECT 1`, the nine `_read_sql_state` statements and the `VIEW_ID` read at `SQL_TIMEOUT` plus client cleanup each, an SFTP sign-in (three packet waits), two small reads (LSTAT, OPEN, FSTAT and CLOSE requests at two packet waits each, plus the `READ_SMALL_DEADLINE` loop and its last request) and the SFTP close; 823 s with the current timeouts), and the after-report wait (`SQL_TIMEOUT + 11 * remote_service.TIMEOUT`): 2143 s after the command started (2323 s for Galera), plus `PRE_SPAWN_TIMEOUT` when SSH never spawned. A run in another process therefore cannot still be verifying when its claim is acknowledged. `acknowledge` also matches claims of the member's own cluster, read live with the plan's reads (`wsrep_cluster_state_uuid` of a Galera member, `group_replication_group_name`) or taken from the saved identity's `gr_group_name`, so the member a cluster-scoped claim blocks can clear it under the same wait; when the member's SQL cannot be read, only its node claims match and `no_pending` says the cluster was not checked. When a Recovery advisor run that a quit interrupted (`interrupted_by_shutdown`, not yet confirmed) is among the matched claims, `acknowledge` refuses `pending_audit` with the Recovery advisor text and acknowledges nothing: only **Cluster > Recovery advisor** confirms that row. A `pending_audit` refusal names the blocking audit id, its action and the member (or topology) it ran on. The review sheet trusts per-node progress states only once the run phase is `finished`, keeps polling and marks unfinished steps unknown when the `/run` reply is lost, and retries `/api/remote/action/cancel` every 150 ms until it is cancelled, refused (4xx) or the result arrives. Best-effort `_read_after_report` returns updated `remote-service-1.1` when verification was not cancelled.
+    - Post-exit-0 poll (`_verify_after`, `_verify_cluster_node`): for `service_stop`, verifies `active_state in ('inactive', 'failed')`, `main_pid == 0` and SQL `SELECT 1` fails -> `verified`. For `service_start`, `service_restart` and Phase 3 actions, verifies `active_state == 'active'`, `sub_state == 'running'`, `main_pid > 0`, changed PID/`started_at` when `require_pid_change=True` (`service_restart`, `ic_restart_member`, `galera_rolling_restart`), SQL `SELECT 1`, and live `proof.status == 'proved'` (updating `last_proved` once except `mysql@bootstrap.service`); Galera also checks `Primary`, `wsrep_ready=ON`, `wsrep_local_state == 4`, cluster UUID and minimum size (returning `joining` on timeout while actively Joining/Joined, or `failed` immediately on SST failure). A `service_start` planned without a Galera kind (`cluster_kind` not `galera`: membership `unknown`, or a saved Group Replication member) that answers `wsrep_on=ON` (or, with its `SHOW GLOBAL VARIABLES` read failed, a `Primary` or `non-Primary` `wsrep_cluster_status`) ends verification `failed` at once, naming the component status and size (`_start_became_galera_detail`, allowlisted states and integers only, with `cluster_status` and `cluster_size` in the verification): it checked no Primary Synced peer, and a one-node Primary can be a new cluster that bootstrapped alone (`../galera/galera/src/replicator_smm.cpp:337-346`), so it is never `verified`. On every kind, a unit in `failed` state after the command exited 0 ends verification `failed` at once: a blocking `systemctl restart` or `start` finished its start job, so the state is new (`galera_rejoin` starts with `--no-block`, so there it counts only once the unit changed: another `ExecMainStartTimestamp`, or a state other than `failed` seen earlier in the poll). Group Replication checks local `ONLINE` and majority quorum against `max(len(members), before_total)` and `min_members = max(2, before_total // 2 + 1)`; after `service_restart` and `ic_restart_member` it also checks an exact rejoin: a member of the reviewed snapshot is `ONLINE` beside it, and the fixed part of `VIEW_ID` (`SQL_GR_VIEW_ID`: `performance_schema.replication_group_member_stats.VIEW_ID` for `MEMBER_ID = @@server_uuid`; `<fixed_part>:<monotonic_part>`, `mysql-server` `plugin/group_replication/libmysqlgcs/src/bindings/xcom/gcs_xcom_view_identifier.cc:33-41`) equals the reviewed one. A member that rejoins adopts the running group's view and keeps its fixed part; a member that boots a group picks a new time-based fixed part (`gcs_xcom_state_exchange.cc:481-512`, `1068-1096`), so another fixed part ends `failed` ("booted a new group") and an unreadable one never verifies. The preflight reads `VIEW_ID` once over its own guarded connection and binds the fixed part (`view_id_fixed`) in the cluster snapshot hash, so a new group incarnation between review and run refuses `review`; when it cannot be read at review, the plan warns and verification compares member IDs only. A `poll_guard()` cancel or endpoint drift during verification returns `verification.state` `cancelled` or `failed` (never `RunOutcomeUnknown`). Group Replication verification uses the reviewed `cluster_kind`, never a live member list alone. A `failed` verification sets the result `outcome` to `failed` (and `status` to `failed` for the Phase 2 actions, `galera_rejoin` and `galera_bootstrap`; `ic_restart_member` keeps `status` `done`; the step `outcome` stays `ok` because the command exited 0), finishes progress as `failed` and records audit outcome `failed`; the status marks kept after the sheet closes (`serviceOutcomeMark` in `ServiceView.tsx`, `hostOutcomeMark` in `ClusterPlace.tsx`) follow the order of the sheet's `remoteOutcomeSummary`: `unknown`, `partial` and `refused` first, then a failed verification shows **Failed** before any **Done** label; `timeout`, `cancelled` and `joining` are recorded as their own audit outcomes. `acknowledge` lets an abandoned node action go only after `RUN_TIMEOUT + PENDING_MARGIN` plus the verification window (300 s Galera, 120 s otherwise), the bound of the last poll, which can start just before the verification deadline (`_verify_poll_bound_s()`: the sum of every bounded call one poll can make, listed in `_verify_poll_calls()`: two `systemctl show` reads at `SSH_READ_TIMEOUT` plus SSH cleanup, `SELECT 1`, the nine `_read_sql_state` statements and the `VIEW_ID` read at `SQL_TIMEOUT` plus client cleanup each, an SFTP sign-in (three packet waits), two small reads (LSTAT, OPEN, FSTAT and CLOSE requests at two packet waits each, plus the `READ_SMALL_DEADLINE` loop and its last request) and the SFTP close; 823 s with the current timeouts), and the after-report wait (`SQL_TIMEOUT + 11 * remote_service.TIMEOUT`): 2143 s after the command started (2323 s for Galera), plus `PRE_SPAWN_TIMEOUT` when SSH never spawned. A run in another process therefore cannot still be verifying when its claim is acknowledged. `acknowledge` also matches claims of the member's own cluster, read live with the plan's reads (`wsrep_cluster_state_uuid` of a Galera member, `group_replication_group_name`) or taken from the saved identity's `gr_group_name`, so the member a cluster-scoped claim blocks can clear it under the same wait; when the member's SQL cannot be read, only its node claims match and `no_pending` says the cluster was not checked. When a Recovery advisor run that a quit interrupted (`interrupted_by_shutdown`, not yet confirmed) is among the matched claims, `acknowledge` refuses `pending_audit` with the Recovery advisor text and acknowledges nothing: only **Topology > Cluster actions** (Recovery advisor) confirms that row. A `pending_audit` refusal names the blocking audit id, its action and the member (or topology) it ran on. The review sheet trusts per-node progress states only once the run phase is `finished`, keeps polling and marks unfinished steps unknown when the `/run` reply is lost, and retries `/api/remote/action/cancel` every 150 ms until it is cancelled, refused (4xx) or the result arrives. Best-effort `_read_after_report` returns updated `remote-service-1.1` when verification was not cancelled.
   - **Audit and concurrency claims**:
-    - `AuditTrail` records under `remote_service_action` (Phase 2) or `remote_cluster_action` (Phase 3). `_claim_attempt` / `_claim_cluster_attempt` acquire a `BEGIN IMMEDIATE` transaction checking `_check_no_pending` (and `_check_no_topology_pending` for `galera_bootstrap`/`galera_rejoin`, stamping `host_claim` and for `galera_bootstrap` `topology_claim`, `group_name`, `member_profile_ids`, `member_ssh_units`, `member_gcomm_uuids`) across `HOST_CLAIM_OPERATIONS`; every node action also stamps its cluster scope, `galera_cluster_uuid` (live `wsrep_cluster_state_uuid` for Phase 2 and rolling restart, the peers' UUID for `galera_rejoin`, the target `grastate.dat` UUID for `galera_bootstrap`) or `gr_group_name` (live `group_replication_group_name`, or the saved one for `service_start`), with `cluster_claim`, so a pending claim on any member of the same cluster refuses `pending_audit` on another member, from any process, at plan and under `BEGIN IMMEDIATE`; a Recovery advisor run that a clean quit marked `unknown` (`interrupted_by_shutdown`, not yet confirmed: `cluster_recovery._is_unacknowledged_shutdown_unknown`) also refuses `pending_audit` for its node, pointing to Cluster > Recovery advisor; in the other direction, a Recovery advisor run on a node refuses while a Remote management claim on it (directly, as a member of a rolling restart or bootstrap, or by its communication UUID) is pending (`cluster_recovery._remote_pending`), and Recovery advisor acknowledgement never clears those rows; the run also holds the in-process `_cluster_run_key` (busy otherwise) from preflight to the end; `_record_spawn` stamps `spawned_at` inside `on_spawn`. The audit trail redacts the stored target with the SSH secret (a literal replace), so every claim writer (both above and `cluster_recovery._claim_attempt`) writes the fields the claim rules read back as given after redaction (`remote_actions._restore_claim_ids`: `profile_id`, `node`, `ssh_id` as workspace ids, `unit` when it is a valid unit, `member_uuid` and `gcomm_uuid` only when UUID-shaped), like `host_claim`: a short SSH secret made of hex digits or one character can no longer hide a pending claim from `_pending_rows`, `_topology_pending_rows` or `_remote_pending`; every other target, evidence, message and output field keeps the replacement. Typed host facts (`systemctl show` properties, `systemctl is-enabled` for the PXC bootstrap unit, the wsrep recovered position) are parsed from `galera_host.parse_text(result)`, the output before the SSH secret is replaced, kept as an attribute of the `galera_host.HostResult` and never as an item; `output` stays the display text, and free-text facts parsed from it (`FragmentPath`) are redacted where they are shown. `sudo -l` listings are still read from the display text (a secret inside them leaves the sudo status unknown). Post-spawn stdout/stderr is redacted (`ssh_secret`, `db_password`, `peer_passwords`) across truncation boundaries before `output_sha256` and `output_preview` are recorded, each secret in both its raw form and its `terminal_text` form (`galera_host.run` escapes control characters after hiding only the SSH secret, so a password with ESC, BEL or a C1 character arrives escaped); `galera_rolling_restart` records one audit row per node step (`step_index`, `step_total`).
+    - `AuditTrail` records under `remote_service_action` (Phase 2) or `remote_cluster_action` (Phase 3). `_claim_attempt` / `_claim_cluster_attempt` acquire a `BEGIN IMMEDIATE` transaction checking `_check_no_pending` (and `_check_no_topology_pending` for `galera_bootstrap`/`galera_rejoin`, stamping `host_claim` and for `galera_bootstrap` `topology_claim`, `group_name`, `member_profile_ids`, `member_ssh_units`, `member_gcomm_uuids`) across `HOST_CLAIM_OPERATIONS`; every node action also stamps its cluster scope, `galera_cluster_uuid` (live `wsrep_cluster_state_uuid` for Phase 2 and rolling restart, the peers' UUID for `galera_rejoin`, the target `grastate.dat` UUID for `galera_bootstrap`) or `gr_group_name` (live `group_replication_group_name`, or the saved one for `service_start`), with `cluster_claim`, so a pending claim on any member of the same cluster refuses `pending_audit` on another member, from any process, at plan and under `BEGIN IMMEDIATE`; a Recovery advisor run that a clean quit marked `unknown` (`interrupted_by_shutdown`, not yet confirmed: `cluster_recovery._is_unacknowledged_shutdown_unknown`) also refuses `pending_audit` for its node, pointing to Topology > Cluster actions (Recovery advisor); in the other direction, a Recovery advisor run on a node refuses while a Remote management claim on it (directly, as a member of a rolling restart or bootstrap, or by its communication UUID) is pending (`cluster_recovery._remote_pending`), and Recovery advisor acknowledgement never clears those rows; the run also holds the in-process `_cluster_run_key` (busy otherwise) from preflight to the end; `_record_spawn` stamps `spawned_at` inside `on_spawn`. The audit trail redacts the stored target with the SSH secret (a literal replace), so every claim writer (both above and `cluster_recovery._claim_attempt`) writes the fields the claim rules read back as given after redaction (`remote_actions._restore_claim_ids`: `profile_id`, `node`, `ssh_id` as workspace ids, `unit` when it is a valid unit, `member_uuid` and `gcomm_uuid` only when UUID-shaped), like `host_claim`: a short SSH secret made of hex digits or one character can no longer hide a pending claim from `_pending_rows`, `_topology_pending_rows` or `_remote_pending`; every other target, evidence, message and output field keeps the replacement. Typed host facts (`systemctl show` properties, `systemctl is-enabled` for the PXC bootstrap unit, the wsrep recovered position) are parsed from `galera_host.parse_text(result)`, the output before the SSH secret is replaced, kept as an attribute of the `galera_host.HostResult` and never as an item; `output` stays the display text, and free-text facts parsed from it (`FragmentPath`) are redacted where they are shown. `sudo -l` listings are still read from the display text (a secret inside them leaves the sudo status unknown). Post-spawn stdout/stderr is redacted (`ssh_secret`, `db_password`, `peer_passwords`) across truncation boundaries before `output_sha256` and `output_preview` are recorded, each secret in both its raw form and its `terminal_text` form (`galera_host.run` escapes control characters after hiding only the SSH secret, so a password with ESC, BEL or a C1 character arrives escaped); `galera_rolling_restart` records one audit row per node step (`step_index`, `step_total`).
 - **Command boundaries**: read-only host checks never modify the host, never execute shell-expanded or client-supplied argv, never poll in the background, never fall back to `sudo` for SFTP reads, never auto-trust host keys, and never open SQL, SSH or secrets on `access/list`, `access/get`, `access/save`, `access/delete`, `no_link` or `invalid_link`. Write host actions require `remote_action=True` (`sudo -n --` allowlist), `Read-only` off, same-server proof (`proved` or validated `last_proved`), single-use review tokens, and `_SpawnGuard` pre-spawn verification.
 - **Tests**:
   - Python unit, store and route suites: `test/test_galera_host.py`, `test/test_remote_service.py`, `test/test_remote_service_actions.py`, `test/test_remote_cluster_actions.py`, `test/test_remote_cluster_bootstrap.py`, `test/test_remote_cluster_verify.py`, `test/test_remote_gr_guards.py`, `test/test_remote_proof_binding.py`, `test/test_remote_verify_ack.py` (failed outcomes, failed units, `VIEW_ID` exact rejoin, acknowledge wait and cluster scope, escaped-secret redaction), `test/test_remote_cluster_rmff.py` (partial Galera reads in rolling restart, a quit keeping a started command's claim, Service Start that comes up as a Galera node, acknowledge of a Recovery advisor row, saved Group Replication identity on a standalone open), `test/test_remote_api.py`, `test/test_ui_remote_actions.py`, `test/test_remote_access_store.py`, `test/test_workspace_store_remote.py`.
@@ -16225,7 +16300,7 @@ and imported diagrams are preserved. Parameters and Instruments read on open (on
 Session editor ownership remain mandatory.
 
 Back and Forward (`main.tsx` `navHistory`, `QueryLab.tsx`), cross-link chips and `⌘K` object search (`CommandPalette.tsx`, `myflames/schema_browser.py`, `POST /api/live/object-search`):
-- **Back and Forward**: in-memory `navHistory` (capped at 100 entries) records settled places, `Server` and `Workload` views, `Topology` tabs (`tab: TopologyTab | null`, waiting while `topologyNavigation && topologyShown.n !== topologyNavigation.n` before recording and labelled `"Topology · <tab>"` or `"Topology"` when `tab` is `null`), `Plans` active plan (`selection.plan`) or `Compare` pair (`selection.compare`), and `Query editor` tab and schema-browser reveal (`selection.query = {tabId, reveal}`). `⌘[` and `⌘]` (`Ctrl+[` / `Ctrl+]`, plus `Alt+Left` / `Alt+Right` on Windows and Linux when no `<dialog open>` is active) and the top bar's Back / Forward controls step through the history. Traversal never switches the connection in use; when an entry was recorded on another connection, a notice says `"<label> was open on <entry.connectionName>; this window is on <now.name>. Nothing was switched: views read the connection in use."` Back to Topology restores the tab via `requestTopologyTab` and focuses the map card via `focusCard`. Cross-links (`openServerTable`, `openDigest`, `openInstrumentsRow`, `openAudit`, `onNavigatePlace`, `SchemaVersionsPlace` `onOpenSql`, `Server` `onOpenSql` / `onOpenInvestigation`, `openObject` from `⌘K`) capture the origin via `linkOrigin()` and render a `.nav-back-chip` (**Back to `<label>`**) in the top bar that jumps back to the captured origin entry (re-inserting it if aged past 100 entries).
+- **Back and Forward**: in-memory `navHistory` (capped at 100 entries) records settled places, `Server` and `Workload` views, `Topology` tabs (`tab: TopologyTab | null`, waiting while `topologyNavigation && topologyShown.n !== topologyNavigation.n` before recording and labelled `"Topology · <tab>"` or `"Topology"` when `tab` is `null`), `Plans` active plan (`selection.plan`) or `Compare` pair (`selection.compare`), and `Query editor` tab and schema-browser reveal (`selection.query = {tabId, reveal}`). `⌘[` and `⌘]` (`Ctrl+[` / `Ctrl+]`, plus `Alt+Left` / `Alt+Right` on Windows and Linux when no `<dialog open>` is active) and the top bar's Back / Forward controls step through the history. Traversal never switches the connection in use; when an entry was recorded on another connection, a notice says `"<label> was open on <entry.connectionName>; this window is on <now.name>. Nothing was switched: views read the connection in use."` Back to Topology restores the tab via `requestTopologyTab` and focuses the map card via `focusCard`. A Topology **Cluster** stop also records `member` (the profile id `memberOf("cluster")` resolves; `""` on other tabs), so Cluster stops for different members are separate stops; restoring one calls `chooseMember("cluster", member)` only when that member is in `groupActive.members` and the stop's connection is the one in use, and otherwise keeps the current member and says so through `setNotice` (`"<label>: that member is no longer in this topology. Nothing was switched: the Cluster tab keeps its current member."`). A Cluster stop's label adds the member's saved connection name (`"Topology · Cluster · <profile_name>"`, from `groupActive.members` when the stop is recorded; the tab's label alone when the member has none), so the palette's Recent destinations, the Back chip and these notices tell two members' stops apart. When the restore changes the member, the shell reads that member's cluster report once after the commit that makes its request current (an opening; the cluster view stays mounted, so a sent reviewed change keeps its busy state), skipping the read only when the shared report is already that member's. A read of that member already on its way (the view's open read, Refresh all) is joined through `sharedRead(key, "cluster")`, so no second request is sent, but with a new `cluster` generation: the other read's own answer can be dropped as older than another member's read since (Refresh all's generation check), and joining keeps the restore. While it waits, ClusterPlace's `restoring` prop shows it as the view's own loading line and busy Refresh (one `ViewStatus` line even when the view's read joins the same request), and `onStopRestore` makes that line's Stop stop both waiters. Its answer is shared only while it is the latest `cluster` generation, the reset is the same and `clusterRequest` still has its key. The traversal also ends only once the Cluster tab reads the member it restored or kept (while that member is still in the topology), so a member update that lands after the tab records no stop and keeps Forward. Restoring never opens, switches or probes a connection. The palette's Recent destinations dedupe on `[mode, view, tab, member, connection, selection]`, so Topology · Cluster and Topology · Map are two destinations, and so are the Cluster stops of two members. Cross-links (`openServerTable`, `openDigest`, `openInstrumentsRow`, `openAudit`, `onNavigatePlace`, `SchemaVersionsPlace` `onOpenSql`, `Server` `onOpenSql` / `onOpenInvestigation`, `openObject` from `⌘K`) capture the origin via `linkOrigin()` and render a `.nav-back-chip` (**Back to `<label>`**) in the top bar that jumps back to the captured origin entry (re-inserting it if aged past 100 entries).
 - **`⌘K` / `Ctrl+K` recent destinations and object search**: when the search input is empty, up to five deduplicated **Recent** destinations from `navHistory` lead the list (`group: "Recent"`). Typing 2 to 128 characters filters commands (ranking commands whose `label` contains every word before keyword or group matches) and searches schema objects on the connection in use: first matching cached schema names from `useSchemaCatalog` (`group: "Database"`), then after a 250 ms debounce calling `POST /api/live/object-search` (`ui._OBJECT_SEARCH_PATHS`, read-only, saved-password helper, 2 s `query_timeout`, tagged `/*myflames:editor*/ `). `schema_browser.object_search` answers `object-search-1.0` (`{schema_version: "object-search-1.0", text, objects, limit: 50, truncated}`) from one `UNION ALL` over `information_schema.{TABLES, ROUTINES, TRIGGERS, EVENTS}` with `LIKE <hex-literal> ESCAPE '!'` (filtering `ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION')`), ordered by `BINARY obj_name, BINARY obj_schema, obj_kind`, bounded to `OBJECT_SEARCH_LIMIT = 50`. `perf_common.named_rows` reversibly escapes XML-forbidden control characters, CR (`\x0d`) and its own escape marker before parsing client XML (and preserves literal LF and tab in `<field name>` attributes), then restores them in field names and values, so object groups, search and replication errors retain exact strings rather than folding CR, stripping controls or failing the whole read (lone surrogates become U+FFFD). Choosing a database, table or view opens **Query editor** and calls `revealInSchemaBrowser` (setting the table filter to the table name so targets past the first unfiltered page are reachable in one bounded catalog read); choosing a procedure, function, trigger or event opens `SHOW CREATE {PROCEDURE|FUNCTION|TRIGGER|EVENT} <schema>.<name>` in a new query tab, selected and not run.
 
 The Settings page (`SettingsPage.tsx`, `settings.css`) is a page in the main area, not a place: while it is shown the gear carries `aria-current=page` and no place is current. The gear at the bottom of the sidebar, ⌘, (Ctrl+, on Windows and Linux) and the command palette's Settings action open it (a palette query about the editor opens it at the Query editor section); Escape and Back return to where the user was, skipping the consecutive Settings entries a reload that restored the page can leave, and focus returns to the gear. Its section list (the kit `SourceList`) holds Appearance, Query editor, Workspace, Updates and news and Client tools, with Audit log and About myflames as actions at the bottom; at 720 px and below the list sits above the controls. `main.tsx` loads the page lazily, so the settings UI and `editorSettings.ts` stay out of the entry chunk. Every control keeps its own storage and behavior; the page only lays them out. A section change focuses its heading. Each shell entry also increments `focusRequest`, so choosing the brand version while Updates and news is already open focuses that heading again. `test/settings-page.mjs` covers it.

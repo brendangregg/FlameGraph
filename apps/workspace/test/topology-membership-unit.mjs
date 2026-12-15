@@ -123,7 +123,20 @@ const reasons = (m) => Object.fromEntries([...m].sort());
     node("y1", { role: "node", cluster_id: "wsrep:B" }), node("x3", { role: "node", cluster_id: "wsrep:B" }),
   ], [box("wsrep:A", "galera", ["x1", "x2"], ["x1", "x2"], "east"), box("wsrep:B", "galera", ["y1", "x3"], ["y1", "x3"], "west")]));
   assert.deepEqual(ids(m.nodes), ["x1", "x2"]);
-  assert.deepEqual(reasons(m.others), { x3: "In another cluster (west)", y1: "In another cluster (west)" });
+  assert.deepEqual(reasons(m.others), { x3: "In another cluster (\u2068west\u2069)", y1: "In another cluster (\u2068west\u2069)" });
+}
+
+// 5b. A server-reported cluster name carrying its own direction controls
+//     (an early PDI, then RLO) loses them before it is isolated, so it cannot
+//     close the isolate and reorder the text after it.
+{
+  const d = data([db("x1", galera("A")), db("x2", galera("A")), db("y1")]);
+  const hostile = "we\u2069\u202Est\u200F\u2066";
+  const m = clusterMembership(d, "t", null, map([
+    node("x1", { role: "node", cluster_id: "wsrep:A" }), node("x2", { role: "node", cluster_id: "wsrep:A" }),
+    node("y1", { role: "node", cluster_id: "wsrep:B" }),
+  ], [box("wsrep:A", "galera", ["x1", "x2"], ["x1", "x2"], "east"), box("wsrep:B", "galera", ["y1"], ["y1"], hostile)]));
+  assert.deepEqual(reasons(m.others), { y1: "In another cluster (\u2068west\u2069)" });
 }
 
 // 6. Another family's cluster is named by its kind.

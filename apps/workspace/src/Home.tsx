@@ -3,10 +3,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getInvestigation, listInvestigations, time, type Bundle, type InvestigationSummary, type Plan } from "./api";
 import { Icon } from "./components";
-import { HomeNews } from "./HomeNews";
+import { lazyComponent } from "./lazy";
 
 import { defaultLab, relativeTime, type QueryTab } from "./session";
 import "./home.css";
+
+// The News pane (with newsApi.ts) loads its own chunk when Home mounts: its
+// headlines arrive from the backend after Home paints anyway, and the entry
+// chunk keeps its headroom (docs/DEVELOPER_REFERENCE.md, "Bundle and lazy loading").
+const HomeNews = lazyComponent(() => import("./HomeNews").then((m) => m.HomeNews));
 
 export function Home({
   busy, plans, connections, onDropFile, onSample,

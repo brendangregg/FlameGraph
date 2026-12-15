@@ -587,9 +587,9 @@ def _recovery_unknown_refusal(tail):
     """The refusal for a Recovery advisor run a quit interrupted: only the Recovery advisor confirms it."""
     return RemoteActionRefusal(
         'A Recovery advisor command on this node was interrupted when myflames quit, and its outcome is '
-        'unknown. Check the node and confirm the outcome in Cluster > Recovery advisor ' + tail,
+        'unknown. Check the node and confirm the outcome in Topology > Cluster actions (Recovery advisor) ' + tail,
         code='pending_audit',
-        fix='Open Cluster > Recovery advisor for this topology, check the node, and confirm the outcome.',
+        fix='Open Recovery advisor in Topology > Cluster actions for this topology, check the node, and confirm the outcome.',
     )
 
 
@@ -1138,7 +1138,8 @@ def _check_galera_quorum(action, verb, workspace, ctx, target_profile_id, galera
                 'another server. Nothing was run.' % (evidence, verb),
                 code='cluster_state_unreadable',
                 fix='Check that this connection still reaches that Galera node. If the server left its Galera '
-                    'cluster, read Cluster on this connection again and remove its Galera Node access first.',
+                    'cluster, take this connection out of its Galera topology in Connections (its saved node '
+                    'access then no longer applies) and open Topology on it again so its saved details are updated.',
             )
         return None, warnings, extra_passwords
 
@@ -1406,7 +1407,7 @@ def _check_gr_quorum(action, verb, label, gr_vars, gr_members, gr_members_error,
                 'connection may reach another server. Nothing was run.' % verb,
                 code='cluster_state_unreadable',
                 fix='Check that this connection still reaches that group member. If the server left its group, '
-                    'read Cluster on this connection again so its saved details are updated.',
+                    'open Topology on this connection again so its saved details are updated.',
             )
         return None, warnings
 
@@ -1546,7 +1547,7 @@ def _check_gr_quorum(action, verb, label, gr_vars, gr_members, gr_members_error,
             'with Group Replication OFFLINE.',
             code='gr_start_on_boot_off',
             fix='Persist group_replication_start_on_boot = ON (SET PERSIST group_replication_start_on_boot = ON) '
-                'or use Cluster Stop/Start Group Replication.',
+                'or use Stop/Start Group Replication in Topology.',
         )
     if action == 'service_stop' and start_on_boot is False:
         warnings.append(
@@ -1568,7 +1569,7 @@ def _check_gr_quorum(action, verb, label, gr_vars, gr_members, gr_members_error,
         primary_failover = True
         warnings.append(
             'This member is the current Group Replication PRIMARY. %s will trigger a primary failover; '
-            'consider running Make primary in Cluster first.' % label
+            'consider running Make primary in Topology first.' % label
         )
 
     # Engine ground truth: ../mysql-server/storage/perfschema/table_variables_info.cc:49-68 and
@@ -1765,7 +1766,7 @@ def _service_start_membership(store, ctx, profile_id, link, galera_node):
                 % member_name,
                 code='galera_use_rejoin',
                 fix='Open this server through its saved topology, so Service Start reads every member live; if '
-                    'it is a Galera node, use Start / Rejoin in Cluster instead.',
+                    'it is a Galera node, use Start / Rejoin in Topology > Cluster actions instead.',
             )
     gr_group = galera_recovery._uuid(identity.get('gr_group_name'))
     return {
@@ -2165,7 +2166,7 @@ def _preflight(workspace, connection, profile_id, action, cancel_event=None, che
                                 % sibling_name,
                                 code='cluster_state_unreadable',
                                 fix='Make every member of this topology reachable over SQL first, or use Start / '
-                                    'Rejoin in Cluster if this server is a Galera node.',
+                                    'Rejoin in Topology > Cluster actions if this server is a Galera node.',
                             ) from None
                         topology_peers_checked.append([sibling['id'], 'unreachable'])
                         unchecked_names.append(sibling_name)
@@ -2186,7 +2187,7 @@ def _preflight(workspace, connection, profile_id, action, cancel_event=None, che
             if unchecked_names:
                 membership_text += ' Not checked: %s.' % ', '.join(sorted(unchecked_names))
             warnings.append(
-                membership_text + ' If it belongs to a Galera cluster, cancel and use Start / Rejoin in Cluster '
+                membership_text + ' If it belongs to a Galera cluster, cancel and use Start / Rejoin in Topology > Cluster actions '
                 'instead: a Galera node started this way can bootstrap a second Primary component.'
             )
             if start_membership.get('gr_member'):
@@ -2454,7 +2455,7 @@ def _start_became_galera_detail(galera_status, wsrep_on=True):
     if size == 1:
         detail += ' A one-node component can be a new cluster that bootstrapped alone.'
     return detail + (' Check this node and its cluster before running another action; for a Galera node, use '
-                     'Start / Rejoin in Cluster.')
+                     'Start / Rejoin in Topology > Cluster actions.')
 
 
 def _verify_poll_calls():

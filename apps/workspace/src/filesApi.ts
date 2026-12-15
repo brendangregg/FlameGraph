@@ -176,7 +176,11 @@ export function joinPath(dir: string, name: string): string {
 }
 export function parentPath(path: string): string {
   const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
-  const trimmed = path.length > 1 ? path.replace(/[/\\]+$/, "") : path;
+  // Trim trailing separators in one pass from the end: a regex here is
+  // quadratic on a long run of separators that does not end the path.
+  let end = path.length;
+  if (end > 1) while (end > 0 && (path[end - 1] === "/" || path[end - 1] === "\\")) end -= 1;
+  const trimmed = path.length > 1 ? path.slice(0, end) : path;
   const at = trimmed.lastIndexOf(sep);
   if (at < 0) return path;
   if (at === 0) return sep;

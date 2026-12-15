@@ -51,7 +51,7 @@ export default function ConnectionsStack(props: ConnViewProps) {
             <Icon name="topology" size={18} />
             <span className="cstack-banner-text">
               <strong><bdi>{topology.name}</bdi></strong>
-              <small>{clusterText(cluster)} · {plural(dbCount, "database")} · {sshCount} SSH</small>
+              <small><bdi>{clusterText(cluster)}</bdi> · {plural(dbCount, "database")} · {sshCount} SSH</small>
             </span>
             <span className="ctile-check" aria-hidden="true"><Icon name="check" size={12} /></span>
           </button>

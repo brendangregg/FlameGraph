@@ -981,5 +981,96 @@ class SelectionWorkflowInvariantsTest(unittest.TestCase):
         self.assertNotEqual(_workflow_permissions(bad_perms), ["contents: read"])
 
 
+class ImpactFailurePropagationTest(unittest.TestCase):
+    def setUp(self):
+        self.text = (REPO / ".github/workflows/impact.yml").read_text(encoding="utf-8")
+
+    def test_shadow_run_never_triggers_on_pull_requests(self):
+        triggers = _top_section(self.text, "on")
+        self.assertIn("schedule:", triggers)
+        self.assertIn("workflow_dispatch:", triggers)
+        self.assertNotIn("pull_request", triggers)
+        self.assertNotIn("workflow_call", triggers)
+
+    def test_every_tolerated_test_failure_is_propagated_after_upload(self):
+        tested = []
+        for job_name, job in _split_jobs(self.text).items():
+            steps = _split_steps(job)
+            for index, step in enumerate(steps):
+                if not re.search(r"continue-on-error:\s*true", step):
+                    continue
+                step_id = re.search(r"(?m)^\s+id:\s*(\w+)", step).group(1)
+                tested.append(step_id)
+                # Require the explicit outcome check, since conclusion becomes success with COE.
+                condition = "if: always() && steps.%s.outcome == 'failure'" % step_id
+                final = steps[-1]
+                self.assertIn(condition, final, job_name)
+                self.assertNotIn("continue-on-error:", final)
+                script = textwrap.dedent(workflow_scan.run_blocks(final)[0])
+                result = subprocess.run(["bash", "-c", script], capture_output=True)
+                self.assertNotEqual(result.returncode, 0, job_name)
+                uploads = [s for s in steps[index + 1:-1] if "actions/upload-artifact@" in s]
+                self.assertTrue(uploads, job_name)
+                self.assertTrue(all("if: always()" in s for s in uploads), job_name)
+        self.assertEqual(sorted(tested), ["py_tests", "suite_run"])
+
+    def test_reports_survive_missing_traces_without_running_on_cancellation(self):
+        merge = _split_jobs(self.text)["merge"]
+        self.assertIn("    if: ${{ !cancelled() }}", merge)
+        self.assertNotIn("always()", merge)
+        steps = _split_steps(merge)
+        builds = {}
+        for step in steps:
+            if "Build impact map" in step or "Build module report" in step:
+                name = "module" if "Build module report" in step else "impact"
+                builds[name] = step
+                self.assertIn("id: build_%s" % name, step)
+                self.assertIn("if: ${{ !cancelled() }}", step)
+            for label, producer in (("Summarize impact map", "impact"),
+                                    ("Upload impact map", "impact"),
+                                    ("Upload module report", "module")):
+                if "name: " + label in step:
+                    self.assertIn(
+                        "if: ${{ !cancelled() && steps.build_%s.outcome == 'success' }}" % producer,
+                        step, label)
+        for label in ("Summarize impact map", "Upload impact map", "Upload module report"):
+            self.assertEqual(sum("name: " + label in step for step in steps), 1, label)
+        self.assertEqual(set(builds), {"impact", "module"})
+        self.assertIn("--python-results local/impact/python-results.json", builds["impact"])
+        self.assertIn("--suite-receipts local/impact/receipts", builds["impact"])
+        self.assertNotIn("module_graph.py", builds["impact"])
+        self.assertNotIn("impact_map.py", builds["module"])
+        self.assertIn("mkdir -p local", builds["module"])
+        self.assertIn("python3 scripts/module_graph.py report --json > local/module-report.json.tmp"
+                      " && mv local/module-report.json.tmp local/module-report.json", builds["module"])
+        self.assertNotIn("continue-on-error:", merge)
+
+    def test_module_report_is_published_only_after_success(self):
+        steps = _split_steps(_split_jobs(self.text)["merge"])
+        build = next(step for step in steps if "name: Build module report" in step)
+        script = textwrap.dedent(workflow_scan.run_blocks(build)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "local").mkdir()
+            shim_dir = root / "bin"
+            shim_dir.mkdir()
+            shim = shim_dir / "python3"
+            # Emit partial output on failure, as the real generator could do.
+            shim.write_text('#!/bin/sh\nprintf \'{"complete": true}\\n\'\nexit "$REPORT_EXIT"\n',
+                            encoding="utf-8")
+            shim.chmod(0o755)
+            report = root / "local/module-report.json"
+            for status in (1, 0):
+                with self.subTest(generator_exit=status):
+                    report.write_text("previous report\n", encoding="utf-8")
+                    env = dict(os.environ, PATH=str(shim_dir) + os.pathsep + os.environ["PATH"],
+                               REPORT_EXIT=str(status))
+                    result = subprocess.run(["bash", "-e", "-c", script], cwd=str(root),
+                                            env=env, capture_output=True)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    expected = "previous report\n" if status else '{"complete": true}\n'
+                    self.assertEqual(report.read_text(encoding="utf-8"), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

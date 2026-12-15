@@ -114,7 +114,18 @@ try {
     isPosixShellCommandPlan, commandLabel, posixShellCommandNote,
   } = await import(moduleUrl(ts.transpileModule(
     formatter + '\n' + helpers, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ES2020 } }).outputText));
-  const { joinPath } = await import(filesUrl);
+  const { joinPath, parentPath } = await import(filesUrl);
+  // parentPath trims trailing separators, then takes the parent (filesApi.ts).
+  for (const [input, parent] of [
+    ['/var/lib/mysql/', '/var/lib'], ['/var/lib/mysql///', '/var/lib'], ['/var', '/'], ['/', '/'], ['//', '//'],
+    ['C:\\data\\dumps\\', 'C:\\data'], ['C:\\data', 'C:\\'], ['name', 'name'], ['', ''],
+  ]) assert.equal(parentPath(input), parent, `parentPath(${JSON.stringify(input)})`);
+  // A path a host reports can hold a long run of separators that does not end
+  // it: the trim stays linear (a trailing-separator regex was quadratic here).
+  const long = '/' + '/'.repeat(200000) + 'x/';
+  const started = performance.now();
+  assert.equal(parentPath(long), '/'.repeat(200000), 'long separator run');
+  assert.ok(performance.now() - started < 200, `parentPath on 200,000 separators took ${Math.round(performance.now() - started)} ms`);
   assert.equal(joinPath('/backup/', 'myflames-manifest.json'), '/backup/myflames-manifest.json');
   assert.equal(joinPath('C:\\backup', 'myflames-manifest.json'), 'C:\\backup\\myflames-manifest.json');
   const mib = 2 ** 20;

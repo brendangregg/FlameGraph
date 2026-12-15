@@ -53,6 +53,10 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Fail on Python test failure
+        if: always() && steps.py_tests.outcome == 'failure'
+        run: exit 1
+
   suites:
     name: suites (${{ matrix.shard }}/6)
     runs-on: ubuntu-24.04
@@ -123,9 +127,13 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Fail on workspace suites test failure
+        if: always() && steps.suite_run.outcome == 'failure'
+        run: exit 1
+
   merge:
     needs: [python, suites]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -141,7 +149,9 @@ jobs:
           pattern: impact-*
           path: local/impact
           merge-multiple: true
-      - name: Build impact map and module report
+      - name: Build impact map
+        id: build_impact
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p local/impact local/impact/receipts
           for f in local/impact/shard-*.json; do
@@ -150,8 +160,14 @@ jobs:
           python3 scripts/impact_map.py build local/impact -o local/test_impact.json --commit "$GITHUB_SHA" \
             --python-results local/impact/python-results.json \
             --suite-receipts local/impact/receipts
-          python3 scripts/module_graph.py report --json > local/module-report.json
+      - name: Build module report
+        id: build_module
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p local
+          python3 scripts/module_graph.py report --json > local/module-report.json.tmp && mv local/module-report.json.tmp local/module-report.json
       - name: Summarize impact map
+        if: ${{ !cancelled() && steps.build_impact.outcome == 'success' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
@@ -172,12 +188,14 @@ jobs:
           PY
       - uses: actions/upload-artifact@v7
         name: Upload impact map
+        if: ${{ !cancelled() && steps.build_impact.outcome == 'success' }}
         with:
           name: test-impact
           path: local/test_impact.json
           retention-days: 30
       - uses: actions/upload-artifact@v7
         name: Upload module report
+        if: ${{ !cancelled() && steps.build_module.outcome == 'success' }}
         with:
           name: module-report
           path: local/module-report.json

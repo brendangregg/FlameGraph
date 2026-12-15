@@ -18,7 +18,7 @@ from _reviewed_replay import evidence_options, recorded_body
 GR_COMMAND = 'Group Replicatio'  # COMMAND is VARCHAR(16) in MySQL's process-list tables.
 GR_FULL_COMMAND = 'Group Replication Data Stream subscription'
 GR_REASON = ('Group Replication uses this connection to talk to the other members; ending it can '
-             'remove a member from the group. Use Cluster to stop Group Replication instead.')
+             'remove a member from the group. Use Topology to stop Group Replication instead.')
 
 
 class BatchConnection(object):

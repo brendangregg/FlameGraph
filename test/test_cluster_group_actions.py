@@ -505,7 +505,7 @@ class GroupActionTests(unittest.TestCase):
                 self.assertEqual((action['enabled'], action['target']['profile_id']), (False, None))
                 self.assertEqual(action['why_not'], 'No saved connection in this topology is confirmed as mf-ic-2 yet.')
                 self.assertEqual(action['fix'], 'Open the one that reaches mf-ic-2 (cluster-ic-2 or cluster-ic-3) '
-                                 'on its own and view Cluster once to confirm it.')
+                                 'on its own and open Topology once to confirm it.')
                 with self.assertRaises(cluster.ActionUnavailable) as caught:
                     cluster.plan_action(report, 'stop_member', member['key'], checks)
                 self.assertEqual(str(caught.exception), action['why_not'] + ' ' + action['fix'])
@@ -528,7 +528,7 @@ class GroupActionTests(unittest.TestCase):
                 self.assertEqual((action['enabled'], action['target']['profile_id']), (False, None))
                 self.assertEqual(action['why_not'], 'No saved connection in this topology is confirmed as db-2 yet.')
                 self.assertEqual(action['fix'], 'Open the one that reaches db-2 (prof-db-2) on its own '
-                                 'and view Cluster once to confirm it.')
+                                 'and open Topology once to confirm it.')
 
     def test_unconfirmed_choices_show_at_most_three_saved_names_in_sorted_order(self):
         report = cluster.read_status(self.clients['db-1'])
@@ -545,7 +545,7 @@ class GroupActionTests(unittest.TestCase):
                               if a['id'] == 'stop_member')
                 self.assertEqual((action['enabled'], action['target']['profile_id']), (False, None))
                 self.assertEqual(action['fix'], 'Open the one that reaches db-2 (%s) on its own '
-                                 'and view Cluster once to confirm it.' % choices)
+                                 'and open Topology once to confirm it.' % choices)
 
     def test_no_unconfirmed_or_matching_connections_still_requests_a_saved_connection(self):
         report = cluster.read_status(self.clients['db-1'])

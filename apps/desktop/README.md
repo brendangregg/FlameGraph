@@ -487,15 +487,18 @@ downloads `windows-store-wack-report` from that same run and refuses to submit
 unless `wack-report.xml` reports `PASS` or `WARNING` (so WACK is advisory in CI
 and gates submission through `store_submit.py`), builds
 release notes from `docs/release-notes/<version>.md` and certification notes
-from `apps/desktop/store/notes-for-certification.txt`, takes the Store listing
-text, screenshots and icon from `apps/desktop/store/listing.json` (validated
-before any request, and the same files as those committed at the release
-commit), uploads the `.appx` and the listing images
+from `apps/desktop/store/notes-for-certification.txt`, fetches the Store listing
+text, screenshots and icon from `apps/desktop/store/listing.json` at the
+validated release commit as data through the GitHub contents API (so a listing
+change merged to `master` later does not block submitting that release when the
+live `store` job checks out `master`, and validated before package download or
+Store requests), uploads the `.appx` and the listing images
 inside a zip via Azure Blob REST, commits the submission with `Manual` or
 `Immediate` publish mode, and polls status. The workflow's `listing` action
 submits only the listing (text, screenshots and icon committed at a given
-commit on `master`) and keeps the published package, release notes and
-certification notes. API-created submissions must be
+commit on `master`), sets What's new from `docs/release-notes/<version>.md` at
+that commit (its `version` input names the page), and keeps the published
+package and certification notes. API-created submissions must be
 updated and committed through the API rather than Partner Center, and each
 package submission needs a higher `<version>.0` than the last; see
 [Microsoft Store submission](../../docs/DEVELOPER_REFERENCE.md#microsoft-store-submission)

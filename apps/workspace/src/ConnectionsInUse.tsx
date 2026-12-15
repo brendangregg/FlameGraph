@@ -49,7 +49,7 @@ export function ConnectionsInUse({ data, activeProfileId, activeTopology, unsave
           <Icon name="topology" size={16} />
           <strong className="cinuse-name" title={topo.name}><bdi>{topo.name}</bdi></strong>
         </span>
-        <span className="cinuse-role">{clusterText(cluster)} · every member ({n}) as one connection</span>
+        <span className="cinuse-role"><bdi>{clusterText(cluster)}</bdi> · every member ({n}) as one connection</span>
         {db && (
           <span className="cinuse-member" title="Single-server views (Query editor, Health, Sessions) run on the active member; switch it in their server picker">
             Active member <strong><bdi>{db.name}</bdi></strong>{role?.role ? ` (${role.role})` : ""}

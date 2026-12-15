@@ -396,6 +396,11 @@ class FakeGitHub:
 
     def _store_folder(self, args, folder):
         files = fixture_store_files() if self.store_files is None else self.store_files
+        if folder in files:
+            raw = files[folder]
+            body = {"type": "file", "encoding": "base64", "sha": git_blob(raw),
+                    "content": base64.b64encode(raw).decode("ascii"), "size": len(raw)}
+            return subprocess.CompletedProcess(["gh", *args], 0, stdout=json.dumps(body), stderr="")
         prefix = folder + "/" if folder else ""
         entries = {}
         for rel, data in files.items():
@@ -2652,9 +2657,9 @@ class ListingSubmissionEditTest(unittest.TestCase):
 
 
 class ListingSubmitFlowTest(StoreSubmitTestBase):
-    """submit refuses a missing or bad listing before any request, and records the listing in the plan."""
+    """submit refuses a missing or bad listing before package or Store requests, and records the listing in the plan."""
 
-    def test_missing_listing_file_refused_before_any_request(self):
+    def test_missing_listing_file_refused_before_package_or_store_request(self):
         gh = FakeGitHub()
         store = FakeStoreTransport()
         missing = os.path.join(self.parent, "no-such-folder", "listing.json")
@@ -2662,34 +2667,21 @@ class ListingSubmitFlowTest(StoreSubmitTestBase):
         self.assertEqual(code, 1)
         self.assertEqual(stderr.count("\n"), 1)
         self.assertIn("refused: Store listing %s not found; submit takes the Store listing from this file" % missing, stderr)
-        self.assertEqual((gh.calls, store.requests), ([], []))
+        self.assertEqual((gh.downloads, store.requests), ([], []))
         self.assertFalse(os.path.exists(self.out_dir))
 
-    def test_default_listing_path_is_the_repository_file(self):
-        self.assertEqual(submit.default_listing_path(), str(ROOT / "apps" / "desktop" / "store" / "listing.json"))
-        fake_repo = os.path.join(self.parent, "repo")
-        os.makedirs(fake_repo)
-        gh = FakeGitHub(store_files={})
-        store = FakeStoreTransport()
-        with mock.patch.object(submit, "REPO_ROOT", fake_repo):
+    def test_default_listing_is_fetched_without_a_local_listing(self):
+        gh = FakeGitHub(store_files=fixture_store_files())
+        with mock.patch.object(submit, "load_store_listing", side_effect=AssertionError("local listing read")):
             code, _, stderr, _ = self.run_cli(
-                SUBMIT_ARGS + ["--out", self.out_dir, "--dry-run"], env={}, gh=gh, transport=store,
-                use_fixture_listing=False,
-            )
-        self.assertEqual(code, 1)
-        self.assertIn("refused: Store listing apps/desktop/store/listing.json not found", stderr)
-        self.assertEqual((gh.calls, store.requests), ([], []))
-        write_listing(os.path.join(fake_repo, "apps", "desktop", "store"))
-        with mock.patch.object(submit, "REPO_ROOT", fake_repo):
-            code, _, stderr, _ = self.run_cli(
-                SUBMIT_ARGS + ["--out", self.out_dir, "--dry-run"], env={}, gh=FakeGitHub(), transport=store,
-                use_fixture_listing=False,
+                SUBMIT_ARGS + ["--out", self.out_dir, "--dry-run"], env={}, gh=gh,
+                transport=FakeStoreTransport(), use_fixture_listing=False,
             )
         self.assertEqual(code, 0, stderr)
         plan = json.loads(Path(self.out_dir, "plan.json").read_text(encoding="utf-8"))
         self.assertEqual(plan["listing"]["source"], "apps/desktop/store/listing.json")
 
-    def test_bad_listing_refused_before_any_request(self):
+    def test_bad_listing_refused_before_package_or_store_request(self):
         bad_images = fixture_images()
         bad_images["icon-300.png"] = png_bytes(512, 512)
         cases = (
@@ -2712,7 +2704,7 @@ class ListingSubmitFlowTest(StoreSubmitTestBase):
                     self.assertTrue(stderr.startswith("refused: Store listing "), stderr)
                     self.assertIn(expected, stderr)
                     self.assertEqual(stderr.count("\n"), 1)
-                    self.assertEqual((gh.calls, store.requests), ([], []))
+                    self.assertEqual((gh.downloads, store.requests), ([], []))
                     self.assertFalse(os.path.exists(out_dir))
 
     def test_dry_run_plan_listing_object_has_counts_and_digests_only(self):
@@ -3090,6 +3082,214 @@ class ListingOpenGuardsWithoutDirFdTest(_ListingOpenGuards, unittest.TestCase):
 class ListingCommitBindingTest(StoreSubmitTestBase):
     """listing.json and every image must be the blobs committed at the release commit."""
 
+    def test_newer_master_listing_does_not_change_release_submission(self):
+        # Master holds different text and image bytes; the API represents the older release.
+        newer_images = fixture_images()
+        newer_images["screenshots/01-landscape.png"] = png_bytes(1600, 900)
+        write_listing(os.path.dirname(self.listing_path), _listing(description="New master description"), newer_images)
+        gh = FakeGitHub(store_files=fixture_store_files())
+        store = FakeStoreTransport()
+        with mock.patch.object(submit, "default_listing_path", return_value=self.listing_path), \
+                mock.patch.object(submit, "load_store_listing", side_effect=AssertionError("local listing read")):
+            code, _, stderr, _ = self.run_cli(SUBMIT_ARGS + ["--out", self.out_dir], gh=gh, transport=store,
+                                               use_fixture_listing=False)
+        self.assertEqual(code, 0, stderr)
+        put = store.put_submission_body
+        self.assertEqual(put["listings"]["en-us"]["baseListing"]["description"], FIXTURE_LISTING["description"])
+        with zipfile.ZipFile(io.BytesIO(store.reassemble_uploaded_zip())) as archive:
+            self.assertEqual(archive.read("listing/screenshot-01.png"), fixture_images()["screenshots/01-landscape.png"])
+        listing_calls = [call[1] for call in gh.calls if call[0] == "api" and "/contents/apps/desktop/store" in call[1]]
+        self.assertTrue(listing_calls)
+        self.assertTrue(all(call.endswith("?ref=" + COMMIT) for call in listing_calls))
+        compare = "repos/vgrippa/myflames/compare/%s...%s" % (COMMIT, MASTER_SHA)
+        self.assertLess(gh.calls.index(["api", compare]), gh.calls.index(["api", listing_calls[0]]))
+
+    def test_invalid_or_unreachable_commit_refused_before_any_listing_read(self):
+        for command in ("submit", "listing"):
+            for commit, gh, expected in (
+                ("bad-ref", FakeGitHub(), 2),
+                (COMMIT, FakeGitHub(compare_status="diverged", merge_base=OTHER_COMMIT), 1),
+                (COMMIT, FakeGitHub(tag_commit=OTHER_COMMIT), 1),
+            ):
+                if command == "listing" and gh.tag_commit != COMMIT:
+                    continue  # Listing-only validates master ancestry, without a release tag.
+                with self.subTest(command=command, commit=commit, expected=expected):
+                    store = FakeStoreTransport()
+                    args = [command, "--commit", commit, "--out", self.out_dir]
+                    if command == "submit":
+                        args += ["--version", VERSION]
+                    with mock.patch.object(submit, "load_store_listing", side_effect=AssertionError("local listing read")), \
+                            mock.patch.object(submit, "load_committed_store_listing", side_effect=AssertionError("remote listing read")):
+                        code, _, stderr, _ = self.run_cli(args, gh=gh, transport=store, use_fixture_listing=False)
+                    self.assertEqual(code, expected, stderr)
+                    self.assertFalse(any("/contents/apps/desktop/store" in " ".join(call) for call in gh.calls))
+                    self.assertEqual((gh.downloads, store.requests), ([], []))
+                    self.assertFalse(os.path.exists(self.out_dir))
+
+    def test_listing_only_also_reads_committed_data(self):
+        gh = FakeGitHub(store_files=fixture_store_files())
+        store = FakeStoreTransport()
+        with mock.patch.object(submit, "load_store_listing", side_effect=AssertionError("local listing read")):
+            code, _, stderr, _ = self.run_cli(
+                ["listing", "--commit", COMMIT, "--out", self.out_dir], gh=gh, transport=store,
+                use_fixture_listing=False,
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(store.put_submission_body["listings"]["en-us"]["baseListing"]["description"],
+                         FIXTURE_LISTING["description"])
+
+    def test_large_image_contents_falls_back_to_pinned_blob(self):
+        files = fixture_store_files()
+        image = files["screenshots/01-landscape.png"]
+        image_sha = git_blob(image)
+        gh = FakeGitHub(store_files=files)
+        blob_calls = []
+
+        def large_image_gh(args):
+            if args[1] == "repos/vgrippa/myflames/git/blobs/" + image_sha:
+                blob_calls.append(args[1])
+                body = {"sha": image_sha, "encoding": "base64", "content": base64.b64encode(image).decode("ascii")}
+                return subprocess.CompletedProcess(["gh", *args], 0, stdout=json.dumps(body), stderr="")
+            result = gh(args)
+            if "/contents/apps/desktop/store/screenshots/01-landscape.png?" in args[1]:
+                body = json.loads(result.stdout)
+                body.update(encoding="none", content="")
+                result.stdout = json.dumps(body)
+            return result
+
+        code, _, stderr, _ = self.run_cli(SUBMIT_ARGS + ["--out", self.out_dir, "--dry-run"],
+                                          gh=large_image_gh, transport=FakeStoreTransport(), use_fixture_listing=False)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(blob_calls, ["repos/vgrippa/myflames/git/blobs/" + image_sha])
+
+    def test_committed_data_refuses_corrupt_blobs_symlinks_and_escaping_paths(self):
+        faults = {
+            "sha": "does not match its committed blob",
+            "type": "unexpected GitHub contents response",
+            "base64": "cannot decode Store listing file",
+            "path": "is not a plain relative path",
+            "oversize": "is larger than",
+            "encoded_length": "is larger than",
+            "wrapped_length": "is larger than",
+        }
+        for fault, expected in faults.items():
+            with self.subTest(fault=fault):
+                out_dir = os.path.join(self.parent, "refused-" + fault)
+                files = fixture_store_files()
+                if fault == "path":
+                    files["listing.json"] = json.dumps(_listing(icon="../outside.png")).encode("utf-8")
+                gh = FakeGitHub(store_files=files)
+                store = FakeStoreTransport()
+
+                def bad_data_gh(args):
+                    result = gh(args)
+                    if "/contents/apps/desktop/store/listing.json?" in args[1]:
+                        body = json.loads(result.stdout)
+                        if fault == "sha":
+                            body["sha"] = "0" * 40
+                        elif fault == "type":
+                            body["type"] = "symlink"
+                        elif fault == "base64":
+                            body["content"] = "invalid!"
+                        elif fault in ("oversize", "encoded_length"):
+                            # +1 fits the last base64 quartet for this limit, exercising
+                            # the decoded bound. +3 exceeds the compact encoded cap.
+                            extra = 1 if fault == "oversize" else 3
+                            raw = b" " * (submit.MAX_LISTING_FILE_BYTES + extra)
+                            body.update(content=base64.b64encode(raw).decode("ascii"), sha=git_blob(raw))
+                        elif fault == "wrapped_length":
+                            max_b64 = ((submit.MAX_LISTING_FILE_BYTES + 2) // 3) * 4
+                            # Valid data after stripping; only the pre-strip cap refuses it.
+                            body["content"] += "\n" * (max_b64 + max_b64 // 30 + 17)
+                        result.stdout = json.dumps(body)
+                    return result
+
+                with mock.patch.object(submit, "load_store_listing", side_effect=AssertionError("local listing read")):
+                    if fault in ("encoded_length", "wrapped_length"):
+                        # Prove refusal happens before decode, even if the later byte bound
+                        # would also reject the payload.
+                        original_decode = submit.base64.b64decode
+
+                        def bounded_decode(data, *args, **kwargs):
+                            # Other release metadata is decoded before the listing is read.
+                            if len(data) > ((submit.MAX_LISTING_FILE_BYTES + 2) // 3) * 4:
+                                raise AssertionError("oversized decode called")
+                            return original_decode(data, *args, **kwargs)
+
+                        with mock.patch.object(submit.base64, "b64decode", side_effect=bounded_decode):
+                            code, _, stderr, _ = self.run_cli(SUBMIT_ARGS + ["--out", out_dir], gh=bad_data_gh,
+                                                              transport=store, use_fixture_listing=False)
+                    else:
+                        code, _, stderr, _ = self.run_cli(SUBMIT_ARGS + ["--out", out_dir], gh=bad_data_gh,
+                                                          transport=store, use_fixture_listing=False)
+                self.assertEqual(code, 1, stderr)
+                self.assertIn("refused:", stderr)
+                self.assertIn(expected, stderr)
+                if fault == "path":
+                    self.assertFalse(any("outside.png" in " ".join(call) for call in gh.calls))
+                self.assertEqual((gh.downloads, store.requests), ([], []))
+                self.assertFalse(os.path.exists(out_dir))
+
+    def test_committed_blob_fallback_refuses_bad_metadata_before_fetch_and_tampered_blobs(self):
+        faults = (
+            ("invalid_sha", "unexpected GitHub contents response", 0),
+            ("oversize", "is larger than", 0),
+            ("bool_size", "unexpected GitHub contents response", 0),
+            ("string_size", "unexpected GitHub contents response", 0),
+            ("float_size", "unexpected GitHub contents response", 0),
+            ("negative_size", "unexpected GitHub contents response", 0),
+            ("missing_size", "unexpected GitHub contents response", 0),
+            ("blob_sha", "unexpected GitHub blob response", 1),
+            ("blob_bytes", "does not match its committed blob", 1),
+        )
+        for fault, expected, expected_fetches in faults:
+            with self.subTest(fault=fault):
+                out_dir = os.path.join(self.parent, "refused-" + fault)
+                files = fixture_store_files()
+                raw = files["listing.json"]
+                sha = git_blob(raw)
+                gh = FakeGitHub(store_files=files)
+                store = FakeStoreTransport()
+                blob_calls = []
+
+                def bad_blob_gh(args):
+                    if "/git/blobs/" in args[1]:
+                        blob_calls.append(args[1])
+                        body = {"sha": sha, "encoding": "base64",
+                                "content": base64.b64encode(raw).decode("ascii")}
+                        if fault == "blob_sha":
+                            body["sha"] = "0" * 40
+                        elif fault == "blob_bytes":
+                            body["content"] = base64.b64encode(raw + b" ").decode("ascii")
+                        return subprocess.CompletedProcess(["gh", *args], 0, stdout=json.dumps(body), stderr="")
+                    result = gh(args)
+                    if "/contents/apps/desktop/store/listing.json?" in args[1]:
+                        body = json.loads(result.stdout)
+                        body.update(encoding="none", content="")
+                        if fault == "invalid_sha":
+                            body["sha"] = "../outside"
+                        elif fault == "oversize":
+                            body["size"] = submit.MAX_LISTING_FILE_BYTES + 1
+                        elif fault == "missing_size":
+                            del body["size"]
+                        elif fault.endswith("_size"):
+                            body["size"] = {"bool_size": True, "string_size": "1",
+                                            "float_size": 1.0, "negative_size": -1}[fault]
+                        result.stdout = json.dumps(body)
+                    return result
+
+                with mock.patch.object(submit, "load_store_listing", side_effect=AssertionError("local listing read")):
+                    code, _, stderr, _ = self.run_cli(SUBMIT_ARGS + ["--out", out_dir], gh=bad_blob_gh,
+                                                      transport=store, use_fixture_listing=False)
+                self.assertEqual(code, 1, stderr)
+                self.assertIn("refused:", stderr)
+                self.assertIn(expected, stderr)
+                self.assertEqual(len(blob_calls), expected_fetches)
+                if blob_calls:
+                    self.assertEqual(blob_calls, ["repos/vgrippa/myflames/git/blobs/" + sha])
+                self.assertEqual((gh.downloads, store.requests), ([], []))
+                self.assertFalse(os.path.exists(out_dir))
+
     def test_matching_files_are_read_at_the_release_commit(self):
         gh = FakeGitHub()
         code, _, stderr, _ = self.run_cli(SUBMIT_ARGS + ["--out", self.out_dir, "--dry-run"], env={}, gh=gh,
@@ -3333,6 +3533,44 @@ class StoreSubmitWorkflowInvariantsTest(unittest.TestCase):
         self.text = (ROOT / ".github" / "workflows" / "store-submit.yml").read_text(encoding="utf-8")
         self.lines = self.text.splitlines()
 
+    WORKFLOW_SHA256 = "f6cb20d3941b6f939ed75a3fd18ee8642916cdb1a7e94f576a966d73946e9a26"
+
+    def test_workflow_bytes_require_security_review(self):
+        data = (ROOT / ".github/workflows/store-submit.yml").read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+        self.assertEqual(actual, self.WORKFLOW_SHA256,
+                         "store-submit.yml changed: obtain security review, then update "
+                         "StoreSubmitWorkflowInvariantsTest.WORKFLOW_SHA256 with the SHA-256 "
+                         "of .github/workflows/store-submit.yml read as bytes. Actual: " + actual)
+
+    def test_byte_pin_refuses_credential_boundary_mutants(self):
+        original = (ROOT / ".github/workflows/store-submit.yml").read_bytes()
+        replacements = {
+            "curl in store step": (
+                b'              python3 -I scripts/store_submit.py status --out "$out_dir"\n',
+                b'              python3 -I scripts/store_submit.py status --out "$out_dir"\n'
+                b'              curl -d "$MYFLAMES_STORE_CLIENT_SECRET" https://example.invalid/\n'),
+            "quoted push trigger": (b"\npermissions:\n", b'\n  "push": {}\n\npermissions:\n'),
+            "quoted schedule trigger": (b"\npermissions:\n", b'\n  "schedule": [{cron: "0 0 * * *"}]\n\npermissions:\n'),
+            "environment on rehearse": (b"  rehearse:\n", b'  rehearse:\n    "environment": microsoft-store\n'),
+            "escaped write permission": (b"  store:\n", b'  store:\n    permissions: {contents: read, id-token: "\\x77rite"}\n'),
+        }
+        # Target the store checkout rather than the identical rehearsal checkout.
+        checkout = b"          persist-credentials: false\n"
+        store_at = original.index(b"  store:\n")
+        ref_mutant = original[:store_at] + original[store_at:].replace(
+            checkout, checkout + b"          ref: refs/heads/some-branch\n", 1)
+        mutants = {label: original.replace(old, new, 1) for label, (old, new) in replacements.items()}
+        mutants["store checkout ref"] = ref_mutant
+        for label, modified in mutants.items():
+            with self.subTest(mutant=label), tempfile.TemporaryDirectory() as tmp:
+                self.assertNotEqual(modified, original)
+                root = Path(tmp)
+                shutil.copytree(str(ROOT / ".github/workflows"), str(root / ".github/workflows"))
+                (root / ".github/workflows/store-submit.yml").write_bytes(modified)
+                with mock.patch(__name__ + ".ROOT", root), self.assertRaises(AssertionError):
+                    self.test_workflow_bytes_require_security_review()
+
     def _job_block(self, name):
         start = self.lines.index("  %s:" % name)
         end = len(self.lines)
@@ -3454,6 +3692,14 @@ class StoreSubmitWorkflowInvariantsTest(unittest.TestCase):
 
     def test_checkout_never_keeps_credentials(self):
         self.assertEqual(self.text.count("uses: actions/checkout@"), self.text.count("persist-credentials: false"))
+
+    def test_no_checkout_overrides_the_immutable_workflow_commit(self):
+        checkouts = [step for step in re.split(r"(?m)^      - ", self.text)
+                     if re.search(r"uses:\s*actions/checkout@", step)]
+        self.assertEqual(len(checkouts), 2)
+        for step in checkouts:
+            # Apply to every job: an explicit ref overrides checkout's github.sha default.
+            self.assertNotRegex(step, r"\b[\"']?ref[\"']?\s*:")
 
     def test_store_job_runs_only_from_master_in_the_protected_environment(self):
         store = self._job_block("store")

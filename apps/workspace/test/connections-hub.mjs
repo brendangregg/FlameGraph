@@ -402,6 +402,18 @@ try {
   await h.close();
 }
 
+// Server-reported cluster text must sit in a <bdi> (direction isolation), never as a direct text child of its holder.
+async function assertBdiHolds(page, selector, expected, label) {
+  const got = await page.$eval(selector, (el) => ({
+    bdi: el.querySelector(":scope > bdi")?.textContent ?? null,
+    tag: el.querySelector(":scope > bdi")?.tagName ?? null,
+    direct: [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(""),
+  }));
+  assert.equal(got.tag, "BDI", `${label}: the cluster text is in a <bdi>`);
+  assert.equal(got.bdi, expected, `${label}: the <bdi> holds the cluster text`);
+  assert.ok(!got.direct.includes(expected), `${label}: the cluster text is not a direct text child (${got.direct})`);
+}
+
 // 9. Cluster identities, roles on tiles, Galera node SSH links, InnoDB Cluster
 // Router host labels, Cluster actions button gating, suggestions above Grid/Stack,
 // and out-of-order remoteAccessList abort ordering.
@@ -497,6 +509,7 @@ try {
   await page.waitForSelector(".connections .cgrid [data-ckey='topology:ProdIC']");
   const icCardText = await page.$eval(".connections .cgrid [data-ckey='topology:ProdIC']", (e) => e.textContent);
   assert.ok(icCardText.includes("InnoDB Cluster · prod"), `ProdIC header should show kind and name: ${icCardText}`);
+  await assertBdiHolds(page, ".connections .cgrid [data-ckey='topology:ProdIC'] .cgrid-group-kind", "InnoDB Cluster · prod", "Grid group kind");
   assert.equal(await page.$eval(`.connections .cgrid [data-ckey='database:${cIds.ic1}'] .ctile-role`, (e) => e.textContent.trim()), "Primary");
   assert.equal(await page.$eval(`.connections .cgrid [data-ckey='database:${cIds.ic2}'] .ctile-role`, (e) => e.textContent.trim()), "Secondary");
   assert.equal(await page.$eval(".connections .cgrid [data-ckey='ssh:ssh-rtr'] .ctile-role", (e) => e.textContent.trim()), "Router host");
@@ -525,6 +538,7 @@ try {
   await page.locator('.connections .cgrid button[aria-label="Show ProdIC as a stack"]').click();
   await page.waitForSelector(".connections .cstack .cstack-banner [data-ckey='topology:ProdIC']");
   assert.ok(await page.$('.connections .cstack .cstack-banner [data-action="topology-cluster-actions"]'), "Stack banner shows Cluster actions button for InnoDB Cluster");
+  await assertBdiHolds(page, ".connections .cstack .cstack-banner small", "InnoDB Cluster · prod", "Stack banner kind");
   const icTiers = await page.$$eval(".connections .cstack .cstack-tier-title", (els) => els.map((e) => e.childNodes[0].textContent.trim()));
   assert.deepEqual(icTiers, ["Routers", "Primary", "Secondaries", "Other SSH connections"]);
   await page.locator('.connections-view-switch button[data-value="grid"]').click();
@@ -803,6 +817,15 @@ add('ic1', 'IC Primary', 'ic1.example', 'IcProd', False, {
 add('ic2', 'IC Secondary', 'ic2.example', 'IcProd', True, {
     'server_uuid': 'u-ic2', 'cluster_kind': 'innodb_cluster', 'cluster_id': 'ic-prod', 'gr_group_name': 'gr-prod',
     'cluster_name': 'icprod', 'member_role': 'secondary'})
+add('b1', 'Bidi 1', 'b1.example', 'BdiProd', False, {
+    'server_uuid': 'u-b1', 'cluster_kind': 'galera', 'wsrep_cluster_uuid': 'wsrep-bdi', 'cluster_name': 'west\\u202eevil'})
+add('b2', 'Bidi 2', 'b2.example', 'BdiProd', False, {
+    'server_uuid': 'u-b2', 'cluster_kind': 'galera', 'wsrep_cluster_uuid': 'wsrep-bdi', 'cluster_name': 'west\\u202eevil'})
+add('b3', 'Bidi Proxy', 'b3.example', 'BdiProd', False, None)
+add('b4', 'Bidi 4', 'b4.example', 'BdiKind', False, {
+    'server_uuid': 'u-b4', 'cluster_kind': 'galera', 'wsrep_cluster_uuid': 'wsrep-bdik', 'cluster_name': 'west\\u202eevil'})
+add('b5', 'Bidi 5', 'b5.example', 'BdiKind', False, {
+    'server_uuid': 'u-b5', 'cluster_kind': 'galera', 'wsrep_cluster_uuid': 'wsrep-bdik', 'cluster_name': 'west\\u202eevil'})
 add('stale', 'Stale DB', 'stale.example', '', False, None)
 add('miss', 'Missing SSH DB', 'miss.example', '', False, None)
 print(json.dumps(ids))`;
@@ -928,7 +951,19 @@ const remoteExtra = {
   "/api/connect": (body) => {
     rCalls.connect.push(body);
     const isIc = body.group_name === "IcProd";
-    const members = isIc
+    const isBdi = body.group_name === "BdiProd" || body.group_name === "BdiKind";
+    const members = body.group_name === "BdiKind"
+      ? [
+          { profile_id: rIds.b4, profile_name: "Bidi 4", host: "b4.example", port: 3306, safety: { type: "production", read_only: false }, server_uuid: "u-b4", role: "node", state: "Synced", reachable: true },
+          { profile_id: rIds.b5, profile_name: "Bidi 5", host: "b5.example", port: 3306, safety: { type: "production", read_only: false }, server_uuid: "u-b5", role: "node", state: "Synced", reachable: true },
+        ]
+      : isBdi
+      ? [
+          { profile_id: rIds.b1, profile_name: "Bidi 1", host: "b1.example", port: 3306, safety: { type: "production", read_only: false }, server_uuid: "u-b1", role: "node", state: "Synced", reachable: true },
+          { profile_id: rIds.b2, profile_name: "Bidi 2", host: "b2.example", port: 3306, safety: { type: "production", read_only: false }, server_uuid: "u-b2", role: "node", state: "Synced", reachable: true },
+          { profile_id: rIds.b3, profile_name: "Bidi Proxy", host: "b3.example", port: 3306, safety: { type: "production", read_only: false }, server_uuid: "u-b3", role: "proxy", state: "ONLINE", reachable: true },
+        ]
+      : isIc
       ? [
           { profile_id: rIds.ic1, profile_name: "IC Primary", host: "ic1.example", port: 3306, safety: { type: "production", read_only: false }, server_uuid: "u-ic1", role: "primary", state: "ONLINE", reachable: true },
           { profile_id: rIds.ic2, profile_name: "IC Secondary", host: "ic2.example", port: 3306, safety: { type: "production", read_only: true }, server_uuid: "u-ic2", role: "secondary", state: "ONLINE", reachable: true },
@@ -1297,6 +1332,8 @@ try {
     "true",
   );
   assert.equal(rCalls.connect.length, connectsAlreadyInUse, "already-in-use topology opens Cluster actions with no new group open request");
+  assert.equal(await page.$eval('.topology-place [data-testid="topology-cluster-actions"] .tca-kind bdi', (e) => e.tagName), "BDI", "Cluster actions header: the cluster name is in a <bdi>");
+  assert.equal(await page.$eval('.topology-place [data-testid="topology-cluster-actions"] .tca-kind', (e) => [...e.childNodes].filter((n) => n.nodeType === 3).some((n) => n.textContent.includes(e.querySelector("bdi").textContent))), false, "Cluster actions header: the cluster name is not a direct text child");
   assert.equal(rCalls.check.length, checksBefore10d);
   assert.equal(rCalls.plan.length, plansBefore10d);
   assert.equal(rCalls.run.length, runsBefore10d);
@@ -1374,6 +1411,39 @@ try {
     '.connections .cgrid section.cgrid-group[aria-label^="Topology IcProd"]',
   );
 
+  // 10e2. Server-reported cluster names render direction-isolated in Grid, Stack, the in-use bar and Cluster actions.
+  const BIDI_CLUSTER = "Galera \u00b7 west\u202eevil";
+  await page.click('.main-nav button[data-place="home"]');
+  await page.waitForSelector(".connections .cgrid", { visible: true });
+  await page.locator('.connections-view-switch button[data-value="grid"]').click();
+  await pick3("BdiKind");
+  await page.waitForSelector(".connections .cgrid [data-ckey='topology:BdiKind']", { visible: true });
+  await assertBdiHolds(page, ".connections .cgrid [data-ckey='topology:BdiKind'] .cgrid-group-kind", BIDI_CLUSTER, "Grid group kind (bidi name)");
+  await page.locator('.connections .cgrid button[aria-label="Show BdiKind as a stack"]').click();
+  await page.waitForSelector(".connections .cstack .cstack-banner small", { visible: true });
+  await assertBdiHolds(page, ".connections .cstack .cstack-banner small", BIDI_CLUSTER, "Stack banner kind (bidi name)");
+  await page.locator('.connections-view-switch button[data-value="grid"]').click();
+  await page.waitForSelector('.connections .cgrid section.cgrid-group[aria-label^="Topology BdiKind"] [data-action="topology-cluster-actions"]', { visible: true });
+  await page.click('.connections .cgrid section.cgrid-group[aria-label^="Topology BdiKind"] [data-action="topology-cluster-actions"]');
+  await page.waitForSelector('.topology-place [data-testid="topology-cluster-actions"]', { visible: true });
+  await page.click('.main-nav button[data-place="home"]');
+  await page.waitForSelector('.connections [data-testid="connections-in-use"].is-topology .cinuse-role', { visible: true });
+  await assertBdiHolds(page, '.connections [data-testid="connections-in-use"].is-topology .cinuse-role', BIDI_CLUSTER, "In-use bar cluster text (bidi name)");
+  await pick3("BdiProd");
+  await page.waitForSelector('.connections .cgrid section.cgrid-group[aria-label^="Topology BdiProd"] [data-action="topology-cluster-actions"]', { visible: true });
+  await page.click('.connections .cgrid section.cgrid-group[aria-label^="Topology BdiProd"] [data-action="topology-cluster-actions"]');
+  await page.waitForSelector('.topology-place [data-testid="topology-cluster-actions"]', { visible: true });
+  await assertBdiHolds(page, '.topology-place [data-testid="topology-cluster-actions"] .tca-kind', "west\u202eevil", "Cluster actions header (bidi name)");
+  const tcaStates = await page.$$eval('.topology-place [data-testid="topology-cluster-actions"] .tca-ssh[data-member-state]', (els) => els.map((e) => ({
+    tag: e.querySelector(":scope > bdi")?.tagName,
+    bdi: e.querySelector(":scope > bdi")?.textContent,
+    direct: [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(""),
+  })));
+  assert.ok(tcaStates.length >= 1, "Cluster actions shows a member state line for the proxy member");
+  for (const st of tcaStates) {
+    assert.equal(st.tag, "BDI", "member state text is in a <bdi>");
+    assert.ok(st.bdi && st.direct === "", `member state text is not a direct text child (${JSON.stringify(st)})`);
+  }
   // 10f. RemoteSettings.tsx: Check bumps revision, immediate Save link uses bumped revision without 409.
   await page.click('.main-nav button[data-place="home"]');
   await page.waitForSelector(".connections .cgrid", { visible: true });

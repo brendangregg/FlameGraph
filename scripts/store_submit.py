@@ -16,8 +16,8 @@ only the Python standard library.
     python3 scripts/store_submit.py status --out <new folder>
 
 The Store listing text and images come from apps/desktop/store/listing.json
-(validated before any GitHub or Store request) and must be the files committed
-at --commit (git blob SHA-1 against the GitHub contents API).
+at the validated --commit, fetched as data through the GitHub contents API.
+An explicit --listing overrides the data source for tests, with the same commit binding.
 
 Exit 0 on success, 1 when refused or failed, 2 for a usage error.
 """
@@ -1099,8 +1099,8 @@ def _read_listing_file(base_dir, parts, max_bytes):
     return data, (info.st_dev, info.st_ino)
 
 
-def _read_listing_image(base_dir, label, value):
-    """Read one image named by the listing: a plain relative path below base_dir, no symlinks."""
+def _listing_image_parts(label, value):
+    """Validate a listing-controlled path before a filesystem or GitHub read."""
     if not isinstance(value, str) or not value:
         raise Refused("Store listing %s must be a non-empty relative path" % label)
     shown = _echo(value)
@@ -1111,6 +1111,13 @@ def _read_listing_image(base_dir, label, value):
             "(parts of letters, digits, '.', '_' or '-' joined by '/', none starting with '.' or '-')"
             % (label, shown)
         )
+    return parts
+
+
+def _read_listing_image(base_dir, label, value):
+    """Read one image named by the listing: a plain relative path below base_dir, no symlinks."""
+    parts = _listing_image_parts(label, value)
+    shown = _echo(value)
     try:
         data, file_key = _read_listing_file(base_dir, parts, MAX_LISTING_IMAGE_BYTES)
     except _ListingFileProblem as problem:
@@ -1169,12 +1176,17 @@ def _read_listing_json(path, shown):
         if problem.kind == "changed":
             raise Refused("Store listing %s changed while it was read" % shown) from None
         raise Refused("Store listing %s cannot be read (%s)" % (shown, problem.detail)) from None
+    return _parse_listing_json(raw, shown), raw
+
+
+def _parse_listing_json(raw, shown):
+    """Parse local or committed listing bytes with the same strict JSON rules."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise Refused("Store listing %s is not UTF-8 text" % shown) from None
     try:
-        return json.loads(text, object_pairs_hook=_listing_object_pairs), raw
+        return json.loads(text, object_pairs_hook=_listing_object_pairs)
     except ValueError as err:
         where = (
             " (line %d column %d)" % (err.lineno, err.colno) if isinstance(err, json.JSONDecodeError) else ""
@@ -1187,6 +1199,62 @@ def load_store_listing(path):
     shown = _listing_display_path(path)
     _check_default_listing_folder(path)
     data, raw = _read_listing_json(path, shown)
+    base_dir = os.path.dirname(os.path.abspath(path))
+    return _validate_store_listing(data, raw, shown, lambda label, value: _read_listing_image(base_dir, label, value))
+
+
+def load_committed_store_listing(gh_runner, commit):
+    """Read only data from an already validated commit; execute nothing from it."""
+    def read_file(rel_path, limit):
+        repo_path = LISTING_REPO_DIR + "/" + rel_path
+        endpoint = "repos/%s/contents/%s?ref=%s" % (REPOSITORY, repo_path, commit)
+        entry = _gh_api_json(gh_runner, endpoint)
+        if (not isinstance(entry, dict) or entry.get("type") != "file"
+                or not isinstance(entry.get("sha"), str)
+                or not _GIT_SHA_RE.fullmatch(entry["sha"])):
+            raise Refused("unexpected GitHub contents response for %s at %s" % (repo_path, commit))
+        committed_sha = entry["sha"]
+        # Contents responses can omit inline data for larger screenshots. Read the
+        # blob by its validated SHA, never a response-controlled URL or executable ref.
+        if entry.get("encoding") == "none":
+            size = entry.get("size")
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                raise Refused("unexpected GitHub contents response for %s at %s" % (repo_path, commit))
+            if size > limit:
+                raise Refused("Store listing file %s is larger than %d bytes" % (repo_path, limit))
+            entry = _gh_api_json(gh_runner, "repos/%s/git/blobs/%s" % (REPOSITORY, committed_sha))
+        if (not isinstance(entry, dict) or entry.get("encoding") != "base64"
+                or not isinstance(entry.get("content"), str) or entry.get("sha") != committed_sha):
+            raise Refused("unexpected GitHub blob response for %s at %s" % (repo_path, commit))
+        # GitHub wraps base64 in newlines. Bound it before decoding, then bound the bytes.
+        encoded = entry["content"]
+        max_b64 = ((limit + 2) // 3) * 4
+        # Allow GitHub's line wrapping without permitting a second payload's worth of data.
+        if len(encoded) > max_b64 + max_b64 // 30 + 16:
+            raise Refused("Store listing file %s is larger than %d bytes" % (repo_path, limit))
+        compact = encoded.replace("\n", "")
+        if len(compact) > max_b64:
+            raise Refused("Store listing file %s is larger than %d bytes" % (repo_path, limit))
+        try:
+            raw = base64.b64decode(compact, validate=True)
+        except ValueError:
+            raise Refused("cannot decode Store listing file %s" % repo_path) from None
+        if len(raw) > limit:
+            raise Refused("Store listing file %s is larger than %d bytes" % (repo_path, limit))
+        if git_blob_sha1(raw) != committed_sha:
+            raise Refused("Store listing file %s does not match its committed blob" % repo_path)
+        return raw
+
+    def read_image(label, value):
+        _listing_image_parts(label, value)
+        return value, read_file(value, MAX_LISTING_IMAGE_BYTES), value
+
+    raw = read_file(LISTING_FILE_NAME, MAX_LISTING_FILE_BYTES)
+    return _validate_store_listing(_parse_listing_json(raw, LISTING_REPO_PATH), raw, LISTING_REPO_PATH, read_image)
+
+
+def _validate_store_listing(data, raw, shown, image_reader):
+    """Apply the same listing, image and path policy to both data sources."""
     if not isinstance(data, dict):
         raise Refused("Store listing %s must be a JSON object" % shown)
     unknown = sorted(key for key in data if key not in LISTING_KEYS)
@@ -1238,13 +1306,12 @@ def load_store_listing(path):
         _check_listing_text(label + ".caption", caption, MAX_CAPTION_CHARS, required=False, newlines=False)
         captions.append(caption)
 
-    base_dir = os.path.dirname(os.path.abspath(path))
     seen_names = set()
     seen_files = set()
     blobs = [(LISTING_FILE_NAME, git_blob_sha1(raw))]
 
     def read_image(label, value):
-        name, payload, file_key = _read_listing_image(base_dir, label, value)
+        name, payload, file_key = image_reader(label, value)
         if name in seen_names or file_key in seen_files:
             raise Refused("Store listing %s %s is used more than once" % (label, _echo(name)))
         seen_names.add(name)
@@ -2125,13 +2192,12 @@ def run_submit(
     if os.path.lexists(args.out):
         raise Refused("output folder %s already exists; give a new folder" % args.out)
 
-    # The listing is local and checked first: a bad listing stops before any GitHub or Store request.
-    listing = load_store_listing(args.listing if args.listing is not None else default_listing_path())
-    listing_plan = listing_summary(listing)
-
     created_at = utc_now_iso()
     release_info = verify_github_release(gh_runner, args.commit, args.version)
-    # The listing read from this checkout must be the one committed at the release commit.
+    # Validate the release before reading listing data, including explicit test overrides.
+    listing = (load_store_listing(args.listing) if args.listing is not None
+               else load_committed_store_listing(gh_runner, args.commit))
+    listing_plan = listing_summary(listing)
     verify_listing_at_commit(gh_runner, listing, args.commit)
     listing_plan["verified_at_commit"] = args.commit
     package_path, package_sha256, run_id, wack = fetch_and_check_package(
@@ -2278,14 +2344,14 @@ def run_listing(
     if os.path.lexists(args.out):
         raise Refused("output folder %s already exists; give a new folder" % args.out)
 
-    listing = load_store_listing(args.listing if args.listing is not None else default_listing_path())
-    listing_plan = listing_summary(listing)
     created_at = utc_now_iso()
     try:
         fetch_store_package.check_on_master(lambda endpoint: _gh_api_json(gh_runner, endpoint), args.commit)
     except fetch_store_package.Refused as err:
         raise Refused(str(err)) from None
-    # The listing read from this checkout must be the one committed at <commit>.
+    listing = (load_store_listing(args.listing) if args.listing is not None
+               else load_committed_store_listing(gh_runner, args.commit))
+    listing_plan = listing_summary(listing)
     verify_listing_at_commit(gh_runner, listing, args.commit)
     listing_plan["verified_at_commit"] = args.commit
     release_notes = None
@@ -2455,7 +2521,7 @@ def _build_parser():
         "--listing",
         default=None,
         metavar="PATH",
-        help="Store listing JSON (default: %s in this repository); images are named relative to its folder."
+        help="Local Store listing JSON override (default: %s at the validated commit); images are relative to its folder."
         % LISTING_REPO_PATH,
     )
 
@@ -2486,7 +2552,7 @@ def _build_parser():
         "--listing",
         default=None,
         metavar="PATH",
-        help="Store listing JSON (default: %s in this repository); images are named relative to its folder."
+        help="Local Store listing JSON override (default: %s at the validated commit); images are relative to its folder."
         % LISTING_REPO_PATH,
     )
 

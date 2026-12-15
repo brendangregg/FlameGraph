@@ -52,6 +52,9 @@ export function savedClusterKind(data: ConnectionsData, name: string): ClusterKi
 
 /** Galera kinds share wsrep identities; InnoDB Cluster, ClusterSet and Group
  * Replication share Group Replication's. */
+// Direction controls a server-reported name could carry (LRE..RLO, LRI..PDI,
+// LRM, RLM, ALM): removed before the name is isolated.
+const stripBidi = (text: string) => text.replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g, "");
 const family = (kind: string) => (kind === "galera" || kind === "pxc" ? "wsrep" : kind === "replication" ? "replication" : "gr");
 
 /** What each member of a cluster topology is to Cluster actions. A ProxySQL or
@@ -123,7 +126,9 @@ export function clusterMembership(
     if (read?.duplicate_of) others.set(m.id, `Same server as ${nameOf(read.duplicate_of)}`);
     else if (box && inBox(box, m.id)) nodes.push(m);
     else if (where && family(where.kind) !== fam) others.set(m.id, `In another cluster (${CLUSTER_LABEL[where.kind]})`);
-    else if (where && box) others.set(m.id, where.name ? `In another cluster (${where.name})` : "In another cluster");
+    // The cluster name comes from the server: drop its own direction controls,
+    // then isolate it (FSI ... PDI) so it cannot reorder the text around it.
+    else if (where && box) others.set(m.id, where.name ? `In another cluster (\u2068${stripBidi(where.name)}\u2069)` : "In another cluster");
     // Several clusters of this kind and no saved node to pick one: the read
     // cannot tell which one the topology runs.
     else if (where) unread.set(m.id, "In one of several clusters the Map found");
@@ -343,7 +348,7 @@ export function TopologyClusterActions({ topologyName, data, fallbackKind = null
                     {active && <span className="tca-active" title="The member single-server views use">Active member</span>}
                   </span>
                   <span className="tca-target" title={db.target}><bdi>{db.target}</bdi></span>
-                  {otherWhy || unreadWhy ? <span className="tca-ssh" data-member-state={otherWhy ? "other" : "unread"}>{otherWhy || unreadWhy}</span> : <SshLine server={server} ssh={linked} />}
+                  {otherWhy || unreadWhy ? <span className="tca-ssh" data-member-state={otherWhy ? "other" : "unread"}><bdi>{otherWhy || unreadWhy}</bdi></span> : <SshLine server={server} ssh={linked} />}
                   {list.length > 0 ? (
                     <ActionGroup
                       list={list}

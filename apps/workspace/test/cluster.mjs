@@ -113,6 +113,9 @@ const recoveryIds = {};
 const unreadIds = {};
 const galeraRoIds = {};
 let planDelay = 0;
+// Topology "production" without its DR member (a member that left the
+// topology after a history stop read it), armed per case.
+const productionMock = { withoutRemote: false };
 const remoteCalls = { accessList: 0, plan: [], run: [], cancel: [], acknowledge: [], revoke: [] };
 const remoteMock = {
   links: [],
@@ -371,7 +374,8 @@ const h = await open("/api/live/cluster", "cluster", {
         effective_safety: { type: "production", read_only: false },
         active_member_profile_id: "local",
         primary_profile_id: "local",
-        members: [member("local", "Local member", "mf-ic-1", "PRIMARY"), member("remote", "DR member", "mf-dr-1", "SECONDARY")],
+        members: [member("local", "Local member", "mf-ic-1", "PRIMARY"), member("remote", "DR member", "mf-dr-1", "SECONDARY")]
+          .filter((m) => !productionMock.withoutRemote || m.profile_id !== "remote"),
       },
     } };
   },
@@ -1657,6 +1661,156 @@ try {
   // Back to a plain connection for the rest of the suite.
   await pause(200);
 
+  // Back and Forward restore the member each Topology · Cluster stop read, and
+  // read it once. A routed zoom moves the Cluster tab from the active member
+  // to the route's member (two adjacent stops); Back shows the first member's
+  // own report again, never the zoomed member's greyed until Refresh, and
+  // Forward the zoomed member's. Each read goes through the topology in use.
+  // Helpers of the history cases below (Back and Forward on Topology · Cluster).
+  const backKey = async () => { await page.keyboard.down(MOD); await page.keyboard.press("["); await page.keyboard.up(MOD); };
+  const forwardKey = async () => { await page.keyboard.down(MOD); await page.keyboard.press("]"); await page.keyboard.up(MOD); };
+  const readsSince = (from) => state.seen.slice(from).map((b) => `${b.connection.group_name || ""}/${b.connection.profile_id || b.connection.host}`);
+  const localCluster = () => page.$$eval(`${view} .clusterset-map .clusterset-cluster.is-local`, (els) => els.map((e) => e.dataset.cluster));
+  const greyed = () => page.$eval(view, (e) => e.dataset.otherConnection === "true");
+  const memberNote = () => page.$eval(".nav-member-note", (e) => e.textContent).catch(() => "");
+  // The view's loading line (its own read, or the shell's restore read: one line).
+  const restoreBusy = () => page.$(`${view} .view-status .capture-status`);
+  const loadingLines = () => page.$$eval(`${view} .capture-status`, (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+  // The view on screen shows this cluster as the local one, read on the
+  // connection in use (not greyed), with no read on its way.
+  const showsLocal = (name) => page.waitForFunction((sel, n) => {
+    const v = [...document.querySelectorAll(sel)].find((e) => e.getClientRects().length > 0);
+    return !!v && v.dataset.otherConnection !== "true" && !v.querySelector(".spinner")
+      && v.querySelector(".clusterset-map .clusterset-cluster.is-local")?.dataset.cluster === n;
+  }, {}, view, name);
+  {
+    await answer(R["ic-8.4-clusterset-primary"]);
+    const openStart = state.seen.length;
+    await openConnectionPicker(page);
+    await page.click('button[aria-label="Open topology production"]');
+    await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+    await openClusterTab();
+    await showsLocal("mfcluster");
+    assert.deepEqual(readsSince(openStart), ["production/local"], "opening the Cluster tab reads the active member once");
+    const zoomStart = state.seen.length;
+    state.queue.push({ status: 200, body: routedDr });
+    await openCluster("drcluster", "button");
+    await waitForZoomRead("drcluster");
+    assert.deepEqual(readsSince(zoomStart), ["production/remote"], "the routed zoom reads the route's member once");
+
+    // Back: the Cluster tab is on the active member again and reads it once,
+    // with a busy line until the answer, which is shown as this connection's.
+    const backStart = state.seen.length;
+    const finishBack = holdZoomRead(R["ic-8.4-clusterset-primary"]);
+    await backKey();
+    for (let i = 0; i < 100 && state.seen.length === backStart; i++) await pause(20);
+    assert.deepEqual(readsSince(backStart), ["production/local"], "Back reads the restored member, not leaving the other member's report greyed");
+    await page.waitForFunction((sel) => !!document.querySelector(`${sel} .view-status .capture-status`), {}, view);
+    const backLines = await loadingLines();
+    assert.ok(backLines.length === 1 && backLines[0].startsWith("Reading the cluster…"), `one loading line, in the view's own status: ${backLines}`);
+    assert.equal(await page.$(`${view} .clusterset-breadcrumb`), null, "Back leaves the zoom");
+    finishBack();
+    await showsLocal("mfcluster");
+    assert.deepEqual(readsSince(backStart), ["production/local"], "Back reads the restored member once");
+    assert.equal(await restoreBusy(), null, "the busy line ends with the read");
+    assert.doesNotMatch(await memberNote(), /DR member/, "the top bar no longer names the zoomed member");
+
+    // Forward: the zoomed member again, read once.
+    const forwardStart = state.seen.length;
+    state.queue.push({ status: 200, body: routedDr });
+    await forwardKey();
+    await showsLocal("drcluster");
+    assert.deepEqual(readsSince(forwardStart), ["production/remote"], "Forward reads the restored member once");
+    assert.match(await memberNote(), /Using DR member from topology production\./);
+
+    // Both stops are still there: Back and Forward again, and nothing past the last one.
+    const againStart = state.seen.length;
+    await backKey();
+    await showsLocal("mfcluster");
+    state.queue.push({ status: 200, body: routedDr });
+    await forwardKey();
+    await showsLocal("drcluster");
+    assert.deepEqual(readsSince(againStart), ["production/local", "production/remote"], "history kept both stops");
+    const endStart = state.seen.length;
+    await forwardKey();
+    await pause(400);
+    assert.deepEqual(readsSince(endStart), [], "Forward past the last stop reads nothing");
+    assert.deepEqual(await localCluster(), ["drcluster"]);
+
+    // A late answer: Forward to the zoomed member, then Back before its read
+    // answers. The read stops with its busy line, the active member's report
+    // (already this member's) is shown without a read, and the late reply
+    // never lands.
+    await backKey();
+    await showsLocal("mfcluster");
+    const lateStart = state.seen.length;
+    const finishLate = holdZoomRead(routedDr);
+    await forwardKey();
+    await page.waitForFunction((sel) => !!document.querySelector(`${sel} .view-status .capture-status`), {}, view);
+    assert.equal(await greyed(), true, "until it answers, the other member's report shows greyed under the busy line");
+    await backKey();
+    await showsLocal("mfcluster");
+    assert.equal(await restoreBusy(), null, "Back ends the busy line");
+    finishLate();
+    await pause(400);
+    assert.deepEqual(await localCluster(), ["mfcluster"], "the late reply for the other member never lands");
+    assert.equal(await greyed(), false);
+    assert.deepEqual(readsSince(lateStart), ["production/remote"], "returning to the member whose report is shown reads nothing");
+
+    // A stop whose member left the topology: the Cluster tab keeps the member
+    // in use, a notice says so, and nothing is read or switched.
+    state.queue.push({ status: 200, body: routedDr });
+    await forwardKey();
+    await showsLocal("drcluster");
+    productionMock.withoutRemote = true;
+    await openConnectionPicker(page);
+    // The topology in use is opened again from its row (Refresh topology).
+    await page.click('button[aria-label="Refresh topology production"]');
+    await page.waitForFunction(() => /not in this topology any more/.test(document.querySelector(".nav-member-note")?.textContent || ""));
+    const goneStart = state.seen.length;
+    await backKey();
+    await page.waitForFunction(() => [...document.querySelectorAll(".notice")].some((e) => /no longer in this topology/.test(e.textContent)));
+    assert.ok((await page.$$eval(".notice", (els) => els.map((e) => e.textContent))).some((t) =>
+      t.includes("Topology · Cluster · DR member: that member is no longer in this topology. Nothing was switched: the Cluster tab keeps its current member.")));
+    await pause(400);
+    assert.deepEqual(readsSince(goneStart), [], "a removed member is neither switched to nor read");
+    assert.doesNotMatch(await memberNote(), /Using DR member/);
+    assert.equal(await restoreBusy(), null);
+    productionMock.withoutRemote = false;
+
+    // Another topology: a stop of production switches nothing and reads no
+    // member of production (the Cluster tab reads the topology in use).
+    await openConnectionPicker(page);
+    for (const n of ["galera-1", "galera-2", "galera-3"]) galeraIds[n] = await connectionOption(page, n);
+    await page.click('.window-toolbar button[aria-label="Open topology galera"]');
+    await page.waitForFunction(() => /galera/.test(document.querySelector(".window-toolbar .connection-pill")?.textContent || ""));
+    await pause(400);
+    const switchStart = state.seen.length;
+    await backKey();
+    await page.waitForFunction(() => [...document.querySelectorAll(".notice")].some((e) =>
+      /^Topology · Cluster · DR member was open on .*production.*; this window is on .*galera.*\. Nothing was switched: views read the connection in use\./.test(e.textContent.trim())));
+    await pause(400);
+    assert.ok(readsSince(switchStart).every((r) => r.startsWith("galera/")), `no member of production is read: ${readsSince(switchStart)}`);
+    assert.match(await page.$eval(".window-toolbar .connection-pill", (e) => e.textContent), /galera/, "the connection in use is kept");
+    assert.equal(await restoreBusy(), null);
+
+    // A single server: Back to its Topology restores no member and reads nothing more.
+    await chooseConnection(page, await connectionOption(page, "Solo"));
+    await page.waitForFunction((sel) => { const v = [...document.querySelectorAll(sel)].find((e) => e.getClientRects().length > 0);
+      return !!v && !v.querySelector(".spinner") && v.dataset.otherConnection !== "true"; }, {}, view);
+    assert.equal(state.seen.at(-1).connection.host, "solo.test", "the single server's cluster view read it");
+    const singleStart = state.seen.length;
+    await page.click('.main-nav button[data-place="home"]');
+    await page.waitForFunction(() => document.querySelector('.main-nav button[data-place="home"]')?.getAttribute("aria-current") === "page");
+    await backKey();
+    await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].some((e) => e.getClientRects().length > 0), {}, view);
+    await pause(400);
+    assert.deepEqual(readsSince(singleStart), [], "Back to a single server's Topology reads nothing more");
+    assert.equal(await greyed(), false);
+    assert.equal(await memberNote(), "");
+    assert.equal(await restoreBusy(), null);
+  }
+
   // A cluster without a route: the metadata members, every action disabled,
   // and the fix (the saved connection for one of its members, never a new one).
   const metaOnly = JSON.parse(JSON.stringify(R["ic-8.4-clusterset-primary"]));
@@ -2505,6 +2659,62 @@ try {
   await page.waitForFunction((sel) => !!document.querySelector(`${sel} .view-empty`)?.offsetParent, {}, view);
   await pause(300);
   assert.equal(state.seen.length, beforeAll + 1, "opening Cluster after Refresh all reads nothing more");
+
+  // Back joins a read of the restored member already on its way. Refresh all
+  // starts on the topology's active member and its reply is held; a routed
+  // zoom then reads the other member, a newer cluster read, so Refresh all's
+  // own answer is dropped as older (Server.tsx). Back to the active member
+  // waits on that same request (sharedRead: no second one is sent) with one
+  // loading line, and shows its answer as this connection's report.
+  {
+    await answer(R["ic-8.4-clusterset-primary"]);
+    await openConnectionPicker(page);
+    await page.click('button[aria-label="Open topology production"]');
+    await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+    await openClusterTab();
+    await showsLocal("mfcluster");
+    const allStart = state.seen.length;
+    const finishAll = holdZoomRead(R["ic-8.4-clusterset-primary"]);
+    await h.server();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await openRefreshMenu(page);
+    await page.click(".server-place [data-action=refresh-all]");
+    for (let i = 0; i < 250 && state.seen.length === allStart; i++) await pause(20);
+    assert.deepEqual(readsSince(allStart), ["production/local"], "Refresh all reads the Cluster tab's member, and its reply is held");
+    await openClusterTab();
+    await showsLocal("mfcluster");
+    const zoomStart = state.seen.length;
+    state.queue.push({ status: 200, body: routedDr });
+    await openCluster("drcluster", "button");
+    await waitForZoomRead("drcluster");
+    assert.deepEqual(readsSince(zoomStart), ["production/remote"], "the zoom's read of the other member completes");
+    const backStart = state.seen.length;
+    await backKey();
+    await page.waitForFunction(() => !document.querySelector(".nav-member-note")?.textContent.includes("DR member"));
+    await pause(400);
+    const lines = await loadingLines();
+    assert.deepEqual(readsSince(backStart), [], "Back sends no second request while Refresh all's is on its way");
+    finishAll();
+    let shown = null;
+    for (let i = 0; i < 100; i++) {
+      shown = { local: await localCluster(), greyed: await greyed() };
+      if (shown.local[0] === "mfcluster" && !shown.greyed) break;
+      await pause(30);
+    }
+    assert.deepEqual(shown, { local: ["mfcluster"], greyed: false }, "Back shows the restored member's report from the joined read");
+    assert.ok(lines.length === 1 && lines[0].startsWith("Reading the cluster…"), `one loading line while it waited: ${lines}`);
+    await showsLocal("mfcluster");
+    assert.deepEqual(readsSince(backStart), [], "the restored member was read by the one request in flight");
+    await page.waitForFunction(() => !document.querySelector(".server-place .refresh-all-stop"), { timeout: 20000 });
+    // Back to the single server for the rest of the suite.
+    await answer(R["mysql-8.4-standalone"]);
+    const soloStart = state.seen.length;
+    await chooseConnection(page, await connectionOption(page, "Solo"));
+    for (let i = 0; i < 100 && state.seen.length === soloStart; i++) await pause(20);
+    await page.waitForFunction((sel) => { const v = [...document.querySelectorAll(sel)].find((e) => e.getClientRects().length > 0);
+      return !!v && !v.querySelector(".spinner") && !!v.querySelector(".view-empty"); }, {}, view);
+    assert.equal(state.seen.at(-1).connection.host, "solo.test");
+  }
 
   // ProxySQL Admin connection: calm Not part of a cluster state with Open ProxySQL action and muted sidebar item.
   const proxyAdminReport = {

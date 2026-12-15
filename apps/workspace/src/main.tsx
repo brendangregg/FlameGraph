@@ -35,11 +35,11 @@ import type { EditorState, QueryLabHandle, QueryNavigation } from "./QueryLab";
 import { Home } from "./Home";
 import { WORKLOAD_KINDS, ALL_SERVER_VIEWS } from "./serverViews";
 import { lazyComponent, preloadWhenIdle } from "./lazy";
-import { connectionKey, connectionLabel, endpointKey, keyGroupName, keyProfileId, nextGeneration, type Bound } from "./binding";
+import { connectionKey, connectionLabel, endpointKey, keyGroupName, keyProfileId, latestGeneration, nextGeneration, sharedRead, type Bound } from "./binding";
 import { refreshSavedConnections, useSavedConnections } from "./savedConnections";
 import { useSchemaCatalog } from "./PerfShared";
 import { loopActive, NOT_A_REPLICA, readSkipLoops, replicationNav, stopSkipLoop, type ReplicationReport, type SkipLoop } from "./opsApi";
-import { clusterNav, type ClusterFailure, type ClusterReport } from "./clusterApi";
+import { clusterNav, readCluster, type ClusterFailure, type ClusterReport } from "./clusterApi";
 import type { ClusterKind } from "./connectionsIdentity";
 import { NOT_A_PROXYSQL, proxySqlNav, type ProxySqlFailure, type ProxySqlReport } from "./proxysqlApi";
 import { NOT_A_READYSET, readysetNav, type ReadysetFailure, type ReadysetReport } from "./readysetApi";
@@ -224,6 +224,9 @@ type NavEntry = {
   view: ServerKind | null;
   /** The Topology tab on the stop (null elsewhere, and on a single server). */
   tab: TopologyTab | null;
+  /** The profile id the Topology Cluster tab read on the stop ("" on any other
+   * tab or place): Cluster stops for different members are separate stops. */
+  member: string;
   /** connectionKey of the connection the stop belonged to ("" without one). */
   connection: string;
   connectionName: string;
@@ -1936,6 +1939,8 @@ function App() {
     () => (groupActive && replicationMemberId ? memberRequest(replicationMemberId) || request : request),
     [groupActive, replicationMemberId, request, profiles],
   );
+  const clusterRequestRef = useRef(clusterRequest);
+  clusterRequestRef.current = clusterRequest;
   const serverRequestRef = useRef(serverRequest);
   serverRequestRef.current = serverRequest;
   const serverWritePolicy = useMemo(() => ({
@@ -2030,6 +2035,12 @@ function App() {
   const [navStop, setNavStop] = useState(0);
   const nextNavStop = useRef(0);
   const traversing = useRef<{ entry: NavEntry; waiting: boolean; connection: string } | null>(null);
+  // A Cluster member Back or Forward restored while another member's report
+  // was shown (set by applyNavEntry, consumed by the restore effect), the
+  // read that effect started, and the connection key it reads (busy line).
+  const clusterRestore = useRef("");
+  const clusterRestoreRead = useRef<{ key: string; controller: AbortController } | null>(null);
+  const [clusterRestoring, setClusterRestoring] = useState("");
   // Actual UI state last observed, independent of an entry's historical
   // connection. Traversal never changes the connection in use.
   const observedNav = useRef("");
@@ -2046,6 +2057,7 @@ function App() {
       : null;
   const navKey = connectionKey(request);
   const topologyTabNav: TopologyTab | null = mode === "topology" ? topologyTabNow : null;
+  const topologyMemberNav = topologyTabNav === "cluster" ? memberOf("cluster") : "";
   const navStateRef = useRef({ key: "", name: "", label: "" });
   navStateRef.current = { key: navKey, name: connectionLabel(request), label: navEntryLabel(mode, serverViewNow, topologyTabNav).label };
   function navSelection(): NavEntry["selection"] {
@@ -2071,7 +2083,7 @@ function App() {
     if (mode === "topology" && (topologyShown.connection !== navKey
       || (topologyNavigation && topologyShown.n !== topologyNavigation.n))) return;
     const selection = navSelection();
-    const signature = JSON.stringify([mode, serverViewNow, topologyTabNav, navKey, selection, navStop]);
+    const signature = JSON.stringify([mode, serverViewNow, topologyTabNav, topologyMemberNav, navKey, selection, navStop]);
     if (traversing.current && traversing.current.connection !== navKey) traversing.current = null;
     const traversal = traversing.current;
     if (traversal) {
@@ -2080,8 +2092,15 @@ function App() {
       // A Topology tab is the place's answer to the entry's request (the gate
       // above waits for it): the topology in use may not have that tab any
       // more, or may be a single server, so any answer ends the traversal.
+      // On the Cluster tab it also waits for the member applyNavEntry restored
+      // (or kept), while that member is still in the topology: a member update
+      // that lands after the tab never records a stop or drops Forward.
+      const memberPending = topologyTabNav === "cluster" && traversal.entry.tab === "cluster"
+        && topologyMemberNav !== traversal.entry.member
+        && !!groupActive?.members.some((m) => m.profile_id === traversal.entry.member);
       if (traversal.waiting || mode !== traversal.entry.mode || serverViewNow !== traversal.entry.view ||
-          navStop !== traversal.entry.stop || JSON.stringify(selection) !== JSON.stringify(traversal.entry.selection)) return;
+          navStop !== traversal.entry.stop || JSON.stringify(selection) !== JSON.stringify(traversal.entry.selection)
+          || memberPending) return;
       traversing.current = null;
       observedNav.current = signature;
       return;
@@ -2089,14 +2108,19 @@ function App() {
     if (observedNav.current === signature) return;
     observedNav.current = signature;
     const h = navHistory.current;
-    const { label, icon } = navEntryLabel(mode, serverViewNow, topologyTabNav);
+    const named = navEntryLabel(mode, serverViewNow, topologyTabNav);
+    // A Cluster stop names its member, so Recent and the Back chip tell two
+    // members' stops apart.
+    const memberName = topologyMemberNav ? groupActive?.members.find((m) => m.profile_id === topologyMemberNav)?.profile_name : "";
+    const { icon } = named;
+    const label = memberName ? `${named.label} · ${memberName}` : named.label;
     h.entries = h.entries.slice(0, h.index + 1);
-    h.entries.push({ mode, view: serverViewNow, tab: topologyTabNav, selection, stop: navStop, connection: navKey,
+    h.entries.push({ mode, view: serverViewNow, tab: topologyTabNav, member: topologyMemberNav, selection, stop: navStop, connection: navKey,
       connectionName: connectionLabel(connectedRequest.current), label, icon });
     if (h.entries.length > 100) h.entries.shift();
     h.index = h.entries.length - 1;
     setNavRevision((v) => v + 1);
-  }, [ready, mode, serverViewNow, topologyTabNav, topologyNavigation, topologyShown, navKey, labState.tab_id, activeId, beforeId, afterId, navStop, navRevision]);
+  }, [ready, mode, serverViewNow, topologyTabNav, topologyMemberNav, groupActive, topologyNavigation, topologyShown, navKey, labState.tab_id, activeId, beforeId, afterId, navStop, navRevision]);
   /** Capture the origin itself, not a relative Back step that can change
    * after another tab or cross-link is opened. */
   function linkOrigin() {
@@ -2151,6 +2175,21 @@ function App() {
     }
     if (entry.mode === "topology" && entry.tab) requestTopologyTab(entry.tab);
     const now = navStateRef.current;
+    // The Cluster tab's member comes back with the stop, but only while it
+    // still belongs to the topology in use; nothing is opened or probed. The
+    // traversal ends once the tab reads that member, or the one it keeps.
+    if (entry.mode === "topology" && entry.tab === "cluster") {
+      const here = !!entry.member && entry.connection === now.key;
+      const restore = here && !!groupActive?.members.some((m) => m.profile_id === entry.member);
+      if (restore) {
+        // Another member's report is on screen: read the restored one once
+        // its request is current (the restore effect below).
+        if (entry.member !== clusterMemberId) clusterRestore.current = entry.member;
+        chooseMember("cluster", entry.member);
+      } else if (here && entry.member !== clusterMemberId)
+        setNotice(`${entry.label}: that member is no longer in this topology. Nothing was switched: the Cluster tab keeps its current member.`);
+      target.member = restore ? entry.member : clusterMemberId;
+    }
     if (entry.connection && entry.connection !== now.key)
       setNotice(`${entry.label} was open on ${entry.connectionName}; this window is on ${now.name}. Nothing was switched: views read the connection in use.`);
     // Back to Topology after a card opened a member's place: the Topology
@@ -2188,6 +2227,52 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  // Back or Forward that restores a Cluster stop's member reads that member
+  // once, as opening the tab would. The cluster view stays mounted (a reviewed
+  // change it sent keeps its busy state), so its own open read does not run
+  // again and the other member's report would stay greyed until Refresh. This
+  // runs after the commit that makes the member's request current, and reads
+  // nothing when the shared report is already that member's. A read of it
+  // already on its way (the view's open read, Refresh all) is joined through
+  // binding.ts sharedRead, never sent twice, with a new generation: that read's
+  // own answer can be dropped as older than another member's read since, so
+  // only joining keeps the restore. The answer is shown only while this is the
+  // latest cluster read, the reset is the same and the tab still reads that
+  // member: a late answer never lands after another Back, Forward or switch.
+  // The cluster view shows the read as its loading line (restoring).
+  const clusterKey = connectionKey(clusterRequest);
+  const stopClusterRestore = useCallback(() => {
+    const running = clusterRestoreRead.current;
+    clusterRestoreRead.current = null;
+    running?.controller.abort();
+    setClusterRestoring("");
+  }, []);
+  useEffect(() => {
+    if (clusterRestoreRead.current && clusterRestoreRead.current.key !== clusterKey) stopClusterRestore();
+    const member = clusterRestore.current;
+    // Paused like the cluster view itself (disabled={labBusy}): the read waits.
+    if (!member || (member === clusterMemberId && labBusy)) return;
+    clusterRestore.current = "";
+    if (member !== clusterMemberId || !groupActive) return;
+    if (clusterReport?.key === clusterKey) return;
+    const target = clusterRequest;
+    const key = clusterKey;
+    const controller = new AbortController();
+    const reset = resetKeyRef.current;
+    const generation = nextGeneration("cluster");
+    clusterRestoreRead.current = { key, controller };
+    setClusterRestoring(key);
+    const live = () => clusterRestoreRead.current?.controller === controller && latestGeneration("cluster") === generation
+      && resetKeyRef.current === reset && connectionKey(clusterRequestRef.current) === key;
+    sharedRead(key, "cluster", (signal) => readCluster(target, signal), { signal: controller.signal })
+      .then((report) => { if (live()) shareCluster({ key, label: connectionLabel(target), report }); },
+        (error) => { if (live()) failCluster(key, (error as Error).message); })
+      .finally(() => {
+        if (clusterRestoreRead.current?.controller !== controller) return;
+        clusterRestoreRead.current = null;
+        setClusterRestoring("");
+      });
+  }, [clusterKey, clusterMemberId, labBusy]);
   // The Topology item carries the cluster's status (the cluster lives in
   // Topology's Cluster tab), read on the member that tab reads (clusterRequest)
   // once the tab or Refresh all has read it; nothing when the connection is not
@@ -3051,11 +3136,11 @@ function App() {
     const h = navHistory.current;
     const seen = new Set<string>();
     const current = h.entries[h.index];
-    if (current) seen.add(JSON.stringify([current.mode, current.view, current.connection, current.selection]));
+    if (current) seen.add(JSON.stringify([current.mode, current.view, current.tab, current.member, current.connection, current.selection]));
     const out: WorkspaceCommand[] = [];
     for (let i = h.entries.length - 1; i >= 0 && out.length < 5; i--) {
       const entry = h.entries[i];
-      const key = JSON.stringify([entry.mode, entry.view, entry.connection, entry.selection]);
+      const key = JSON.stringify([entry.mode, entry.view, entry.tab, entry.member, entry.connection, entry.selection]);
       if (seen.has(key)) continue;
       seen.add(key);
       const at = i;
@@ -3675,7 +3760,8 @@ function App() {
                         profiles={profiles} onSwitchConnection={switchConnection}
                         onEditGroup={setGroupEditor} groupRevision={groupRevision}
                         reportRevision={clusterShared.reset === resetKey ? clusterShared.revision : undefined}
-                        onZoomCluster={(id) => chooseMember("cluster", id)} frame={frame} />
+                        onZoomCluster={(id) => chooseMember("cluster", id)} frame={frame}
+                        restoring={!!clusterRestoring && clusterRestoring === clusterKey} onStopRestore={stopClusterRestore} />
                     </WritePolicyContext.Provider>
                   )} />
                 </WritePolicyContext.Provider>

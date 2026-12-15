@@ -176,7 +176,7 @@ def _require_topology(ctx, action_label):
         raise RemoteActionRefusal(
             '%s requires an active saved topology so every member can be verified.' % action_label,
             code='topology_required',
-            fix='Open this cluster through its saved topology in Connections or Cluster.',
+            fix='Open this cluster through its saved topology in Connections or Topology.',
         )
 
 
@@ -1513,7 +1513,7 @@ def _preflight_galera_bootstrap(workspace, connection, profile_id, opts, cancel_
                     '%s is still running over SQL (wsrep_cluster_status=%s). Stop every node before bootstrapping.'
                     % (pname, _safe_cluster_status(comp)),
                     code='galera_node_running',
-                    fix='Stop all Galera nodes or use Cluster Recovery for a running non-Primary node.',
+                    fix='Stop all Galera nodes or use Recovery advisor in Topology > Cluster actions for a running non-Primary node.',
                 )
 
             current()
@@ -1626,10 +1626,10 @@ def _preflight_galera_bootstrap(workspace, connection, profile_id, opts, cancel_
             if grastate is None or grastate.get('seqno') is None or grastate.get('seqno') == -1 or galera_recovery._uuid(grastate.get('uuid')) is None:
                 raise RemoteActionRefusal(
                     '%s has an unreconciled grastate.dat position (uuid=%s, seqno=%s). '
-                    'Recover its position via Cluster Recovery before bootstrapping.'
+                    'Recover its position in Topology > Cluster actions (Recovery advisor) before bootstrapping.'
                     % (pname, (grastate or {}).get('uuid'), (grastate or {}).get('seqno')),
                     code='galera_seqno_unreconciled',
-                    fix='Run wsrep position recovery in Cluster Recovery on nodes with seqno -1 first.',
+                    fix='Run wsrep position recovery in Topology > Cluster actions (Recovery advisor) on nodes with seqno -1 first.',
                 )
 
             install_copy = copy.deepcopy(gnode.get('install') or {'kind': 'systemd'})
@@ -1679,9 +1679,9 @@ def _preflight_galera_bootstrap(workspace, connection, profile_id, opts, cancel_
         if ranked['decision'] == 'restart_all':
             raise RemoteActionRefusal(
                 'All nodes are stopped and a complete saved Primary view (gvwstate.dat) exists with pc.recovery enabled. '
-                'Start every node normally with restart_all (systemctl start --no-block) instead of bootstrapping.',
+                'Start every node normally (systemctl start --no-block) instead of bootstrapping.',
                 code='galera_use_restart_all',
-                fix='Use Cluster Recovery restart_all to restore the saved Primary view without bootstrapping.',
+                fix='Open Recovery advisor in Topology > Cluster actions and follow “Start every node normally” to restore the saved Primary view without bootstrapping.',
             )
         if ranked['decision'] == 'refuse':
             code = _classify_rank_refusal(ranked['reasons'], evidence_nodes)
@@ -1692,14 +1692,14 @@ def _preflight_galera_bootstrap(workspace, connection, profile_id, opts, cancel_
                 if not non_cfg:
                     raise RemoteActionRefusal(
                         'All nodes are stopped and a complete saved Primary view (gvwstate.dat) exists with pc.recovery enabled. '
-                        'Start every node normally with restart_all (systemctl start --no-block) instead of bootstrapping.',
+                        'Start every node normally (systemctl start --no-block) instead of bootstrapping.',
                         code='galera_use_restart_all',
-                        fix='Use Cluster Recovery restart_all to restore the saved Primary view without bootstrapping.',
+                        fix='Open Recovery advisor in Topology > Cluster actions and follow “Start every node normally” to restore the saved Primary view without bootstrapping.',
                     )
             raise RemoteActionRefusal(
                 ' '.join(ranked['reasons']),
                 code=code,
-                fix='Resolve the Galera recovery blockers in Cluster Recovery before bootstrapping.',
+                fix='Resolve the Galera recovery blockers in Topology > Cluster actions (Recovery advisor) before bootstrapping.',
             )
 
         target_res = member_results[profile_id]

@@ -25,7 +25,7 @@
     "enforce_consistency": "ON",
     "mode": "ON"
   },
-  "message": "This server is not a replica: SHOW REPLICA STATUS returned no channel. Group Replication is configured on it: the Cluster place shows the group.",
+  "message": "This server is not a replica: SHOW REPLICA STATUS returned no channel. Group Replication is configured on it: Topology shows the group.",
   "notes": [],
   "replica": false,
   "schema_version": "replication-1.0",
