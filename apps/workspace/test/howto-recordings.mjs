@@ -4558,6 +4558,8 @@ GUIDE_MOCKS.set("cluster-host-actions", () => ({
   "/api/live/cluster/window": () => ok(g4WindowOk),
   "/api/remote/action/plan": (body) => ({ ...ok(g10Plan(body)), delay: 600 }),
 }));
+// The cluster topology tour shows the same galera topology and its saved links.
+GUIDE_MOCKS.set("topology-cluster-tabs", () => GUIDE_MOCKS.get("cluster-host-actions")());
 
 /** Home's Connections on the Grid, the galera topology and its tiles ready. */
 async function g10Map(h) {
@@ -4740,6 +4742,71 @@ GUIDES.push(
     await rec.hold(1600);
     await g10Cancel(page, rec);
     await rec.hold(1600);
+    await rec.caption("");
+  }],
+  // "Work with a cluster topology": the tabs a cluster topology opens with,
+  // Cluster first, then Cluster actions and back through Map.
+  ["topology-cluster-tabs", ["apps/workspace/src/TopologyPlace.tsx", "apps/workspace/src/TopologyClusterActions.tsx",
+    "apps/workspace/src/ClusterPlace.tsx", "apps/workspace/src/topologyActions.tsx"], async (h, rec) => {
+    const { page } = h;
+    const view = '.server-view[data-view="cluster"]';
+    const tabs = '[aria-label="Topology sections"]';
+    const sections = `${view} .segmented[aria-label="Cluster sections"] button`;
+    const tcaRoot = '[data-testid="topology-cluster-actions"]';
+    const scrollTo = (sel, block = "start") => page.evaluate((s, b) => document.querySelector(s)?.scrollIntoView({ block: b }), sel, block);
+    const clusterReads = () => h.state.other.filter((o) => /^\/api\/live\/cluster(\/peers|\/window)?$/.test(o.path)).length;
+    // Open the topology from the connection picker, then Topology from the
+    // sidebar without choosing a tab (openPlace would click Cluster itself):
+    // a known cluster must land on the Cluster tab on its own.
+    await page.click('.main-nav button[data-place="query"]');
+    await page.waitForSelector(".window-toolbar .connection-pill", { visible: true });
+    await openConnectionPicker(page);
+    await page.waitForSelector('.picker-panel .group-connection-row[data-group="galera"]', { visible: true });
+    await rec.caption("Open topology galera");
+    await page.click('button[aria-label="Open topology galera"]');
+    await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology galera · 3 servers"));
+    await rec.caption("");
+    await rec.restart();
+    await rec.hold(1200);
+    await rec.caption("Topology");
+    await page.click('.main-nav button[data-place="topology"]');
+    await page.waitForFunction((t) => [...document.querySelectorAll(`${t} button`)].some((b) => b.getAttribute("aria-pressed") === "true"),
+      { timeout: 15000 }, tabs);
+    assert.equal(await page.$eval(`${tabs} button[aria-pressed="true"]`, (b) => b.dataset.value), "cluster",
+      "a known cluster opens on the Cluster tab");
+    await page.waitForSelector(`${view} .cluster-topology`, { visible: true, timeout: 15000 });
+    await page.waitForSelector(`${view} .cluster-peers`, { visible: true, timeout: 15000 });
+    await page.waitForSelector(`${view} .cluster-window`, { visible: true, timeout: 15000 });
+    await rec.caption("Topology > Cluster: summary and findings");
+    await rec.hold(3000);
+    await scrollTo(`${view} .cluster-window`);
+    await rec.caption("Last 5 s health window");
+    await rec.hold(2600);
+    await rec.caption("Nodes");
+    await clickText(page, sections, "Nodes");
+    await page.waitForSelector(`${view} tbody tr[data-row-key^="node:"]`, { visible: true });
+    await rec.hold(2600);
+    const readsBefore = clusterReads();
+    await rec.caption("Cluster actions");
+    await page.click(`${tabs} button[data-value="actions"]`);
+    await page.waitForSelector(tcaRoot, { visible: true, timeout: 10000 });
+    await page.waitForSelector(`${tcaRoot} .tca-head`, { visible: true });
+    await rec.hold(3000);
+    await scrollTo(`${tcaRoot} #tca-whole`, "center");
+    await rec.caption("Whole cluster: Rolling restart…, Bootstrap Primary…");
+    await rec.hold(2800);
+    await scrollTo(`${tcaRoot} #tca-recovery`, "center");
+    await rec.caption("Recovery: Recover a stopped cluster…");
+    await rec.hold(2600);
+    await scrollTo(`${tcaRoot} #tca-members`, "start");
+    await rec.caption("Members: per-node Restart…, Stop…, Start / Rejoin…");
+    await rec.hold(3200);
+    await rec.caption("Cluster: the last read, no new read");
+    await page.click(`${tabs} button[data-value="cluster"]`);
+    // The Cluster tab comes back on the section it was left on (Nodes).
+    await page.waitForSelector(`${view} tbody tr[data-row-key^="node:"]`, { visible: true, timeout: 10000 });
+    await rec.hold(2600);
+    assert.equal(clusterReads(), readsBefore, "leaving Cluster and coming back sends no new cluster, peer or window read");
     await rec.caption("");
   }],
 );

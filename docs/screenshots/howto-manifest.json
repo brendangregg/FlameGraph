@@ -549,6 +549,17 @@
         "apps/workspace/src/topologyApi.ts": "c6fd34217e2c5db25c4e3de3c46c3f40e14dcb49ed2c6622e42942de8dcd4b56"
       }
     },
+    "topology-cluster-tabs": {
+      "app_version": "3.7.1",
+      "file": "howto-topology-cluster-tabs.gif",
+      "recorded_at": "2026-12-15T12:38:21Z",
+      "sources": {
+        "apps/workspace/src/ClusterPlace.tsx": "a2967bdb6f696e05cc8e7ee7de8d894cad0e432c824352cf0031e4d99859945d",
+        "apps/workspace/src/TopologyClusterActions.tsx": "73fb71be0ad71adedf5d807ded800b05954bb9c0dbd07908b6cdb4cfeaf24cf3",
+        "apps/workspace/src/TopologyPlace.tsx": "9575e880bb43674175d431ae5445463dbecebe126e97a1e9a9dc7f53a08bc80b",
+        "apps/workspace/src/topologyActions.tsx": "f06fb13b96b686cb34bdcd6d4f7b250fc30b2ccdfeb6366f4e1d065559d45872"
+      }
+    },
     "topology-new-group": {
       "app_version": "3.7.1",
       "file": "howto-topology-new-group.gif",
