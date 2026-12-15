@@ -407,7 +407,8 @@ test('the starting notice shows on Windows only, after the delay or on a second 
   broken.secondInstance(); await flush(); broken.close();
 });
 test('main.cjs opens the starting notice while launching and closes it when startup ends', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  // A Windows checkout can have CRLF line endings.
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(source, /startingNotice\(\{ platform: smoke \? 'smoke' : process\.platform,/);
   assert.match(source, /app\.on\('second-instance', \(\) => \{ if \(window\) \{[^\n]*\} else starting\.secondInstance\(\); \}\);/);
   assert.ok(source.indexOf('starting.arm();') < source.indexOf('launching = startBackend({'));
