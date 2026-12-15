@@ -369,7 +369,8 @@ function startingNotice({ platform, show, delay = STARTING_NOTICE_DELAY_MS }, ti
     if (done || showing) return;
     timers.clearTimeout(timer); timer = null;
     const current = showing = new AbortController();
-    Promise.resolve().then(() => show(current.signal)).catch(() => {})
+    // close() in the same turn wins: no notice after startup ended.
+    Promise.resolve().then(() => { if (!done && !current.signal.aborted) return show(current.signal); }).catch(() => {})
       .finally(() => { if (showing === current) showing = null; });
   }
   return {

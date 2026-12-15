@@ -402,6 +402,15 @@ test('the starting notice shows on Windows only, after the delay or on a second 
   dismiss[0]({ response: 0 }); await flush(); await flush();
   notice.secondInstance(); await flush();
   assert.equal(shown.length, 2);
+  // Startup that ends before the delay cancels it, and a close in the same turn as an open wins.
+  clock = fakeTimers(); shown = [];
+  notice = startingNotice({ platform: 'win32', show: signal => { shown.push(signal); return new Promise(() => {}); } }, clock.timers);
+  notice.arm(); assert.equal(clock.pending.size, 1);
+  notice.close(); assert.equal(clock.pending.size, 0);
+  clock.fire(); await flush(); assert.equal(shown.length, 0);
+  notice = startingNotice({ platform: 'win32', show: signal => { shown.push(signal); return new Promise(() => {}); } }, clock.timers);
+  notice.secondInstance(); notice.close(); await flush();
+  assert.equal(shown.length, 0);
   // A failing dialog never throws out of the notice.
   const broken = startingNotice({ platform: 'win32', show: () => { throw new Error('no dialog'); } }, fakeTimers().timers);
   broken.secondInstance(); await flush(); broken.close();
@@ -411,7 +420,8 @@ test('main.cjs opens the starting notice while launching and closes it when star
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(source, /startingNotice\(\{ platform: smoke \? 'smoke' : process\.platform,/);
   assert.match(source, /app\.on\('second-instance', \(\) => \{ if \(window\) \{[^\n]*\} else starting\.secondInstance\(\); \}\);/);
-  assert.ok(source.indexOf('starting.arm();') < source.indexOf('launching = startBackend({'));
+  const arm = source.indexOf('starting.arm();'), launch = source.indexOf('launching = startBackend({');
+  assert.ok(arm >= 0 && launch > arm);
   assert.ok(source.indexOf('backend = await launching;\n  starting.close();') > 0);
   assert.match(source, /function fail\(error\) \{\n  starting\.close\(\);/);
   assert.match(source, /quitting = true;\n    starting\.close\(\);/);
