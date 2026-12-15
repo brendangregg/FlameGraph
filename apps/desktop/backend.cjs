@@ -357,6 +357,30 @@ function windowsTaskkillPath(env) {
 // The first start after an install or update can take far longer than a
 // normal one while the system checks the new files, so it gets two minutes.
 const BACKEND_READY_TIMEOUT_MS = 120000;
+// There is no window while the backend starts. On Windows a running app with
+// no window shows nothing at all, so a notice says myflames is still starting:
+// after `delay` ms of waiting, or at once when the user opens myflames again.
+// show(signal) opens it; the signal closes it when startup ends either way.
+// Other platforms (and the smokes) pass another platform and never show it.
+const STARTING_NOTICE_DELAY_MS = 10000;
+function startingNotice({ platform, show, delay = STARTING_NOTICE_DELAY_MS }, timers = { setTimeout, clearTimeout }) {
+  let timer = null, showing = null, done = platform !== 'win32';
+  function open() {
+    if (done || showing) return;
+    timers.clearTimeout(timer); timer = null;
+    const current = showing = new AbortController();
+    Promise.resolve().then(() => show(current.signal)).catch(() => {})
+      .finally(() => { if (showing === current) showing = null; });
+  }
+  return {
+    arm() { if (!done && !showing && timer === null) timer = timers.setTimeout(open, delay); },
+    secondInstance: open,
+    close() {
+      done = true; timers.clearTimeout(timer); timer = null;
+      if (showing) showing.abort();
+    },
+  };
+}
 function startBackend({ command, args, cwd, env, timeout = BACKEND_READY_TIMEOUT_MS, grace = 5000, killWait = 2000, groupsFile = null, tempDirectory = null }, dependencies = {}) {
   const spawnChild = dependencies.spawn || spawn;
   const platform = dependencies.platform || process.platform;
@@ -492,4 +516,4 @@ function startBackend({ command, args, cwd, env, timeout = BACKEND_READY_TIMEOUT
 }
 module.exports = { parseLaunchLine, sameOrigin, externalLink, backendEnvironment, dataPath, isolatedBackendHome, createDataFolder,
   toolGroupsFile, readToolGroups, startBackend, windowsTaskkillPath, launchTempDirectory, sweepLegacyOptionFiles, MAX_TOOL_GROUPS,
-  BACKEND_READY_TIMEOUT_MS };
+  BACKEND_READY_TIMEOUT_MS, STARTING_NOTICE_DELAY_MS, startingNotice };

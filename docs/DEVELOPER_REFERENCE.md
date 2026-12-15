@@ -251,8 +251,16 @@ cannot start or exits first fails at once; only one that is still starting is
 waited for, because the first start after an install or update can take far
 longer than a normal one while the system checks the new files. When the wait
 ends without the line, the shell stops the backend and shows **Could not open
-myflames** ("The Python backend did not become ready in time."). Test:
-`apps/desktop/test/backend.test.cjs` (the default readiness wait).
+myflames** ("The Python backend did not become ready in time."). There is no
+window during this wait, so on Windows `startingNotice` shows a native notice,
+"myflames is still starting", after `STARTING_NOTICE_DELAY_MS` (10 s) or at once
+when the user opens myflames again (`second-instance` before the window exists);
+an `AbortSignal` closes it when the backend is ready, startup fails or the app
+quits. macOS (the Dock shows the running app, and a message box without a parent
+window would block the main process there) and the smokes never show it. The
+packaged and automation smokes allow the readiness wait plus their own margin.
+Tests: `apps/desktop/test/backend.test.cjs` (the default readiness wait, the
+starting notice and its `main.cjs` wiring).
 Quitting sends SIGINT to the backend's process group and waits 5 s; `backend.cjs`
 then kills the dump, restore and clone tool groups the backend listed in its
 `runtime/tool-groups-<launch id>.json` file, kills the backend's group and stops

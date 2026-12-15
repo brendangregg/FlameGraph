@@ -36,7 +36,8 @@ const SMOKE_LIMIT_MS = BACKEND_READY_TIMEOUT_MS + 45000;
   const timeout = setTimeout(() => { killedByTimer = true; child.kill('SIGTERM'); }, SMOKE_LIMIT_MS);
   try {
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
-    if (code !== 0) {
+    // A stopped app can still exit 0 (it handles SIGTERM as a quit).
+    if (code !== 0 || killedByTimer) {
       throw new Error(`Desktop smoke did not complete successfully${killedByTimer ? ` (stopped after ${SMOKE_LIMIT_MS / 1000} s)` : ''}.\nApp stdout: ${output.end()}\nDiagnostics: ${diagnostics.end()}`);
     }
     const report = JSON.parse(await fs.readFile(path.join(home, 'smoke.json'), 'utf8'));
