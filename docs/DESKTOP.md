@@ -18,7 +18,7 @@ and the Store `.appx` package is built beside it for Store submission
 
 ## Install and first launch
 
-Download `myflames-3.7.1-macos-arm64.dmg` from the GitHub release, open it and
+Download `myflames-3.7.2-macos-arm64.dmg` from the GitHub release, open it and
 drag `myflames.app` to Applications. The app is signed with a Developer ID and
 notarized by Apple, so it opens from Finder like any other downloaded app.
 Releases before 3.3.0 were unsigned zips: Control-click those and choose Open
