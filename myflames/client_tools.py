@@ -20,6 +20,10 @@ PROGRAMS = ('mysql', 'mariadb', 'mysqldump', 'mariadb-dump', 'mariadb-backup',
             'mariadb-upgrade', 'mysqlpump', 'mysqlsh')
 # Skip only the costly MySQL Shell tree walk so query-client groups and order match Settings.
 QUERY_DISCOVERY_NAMES = tuple(name for name in PROGRAMS if name != 'mysqlsh')
+COMMON_BIN_DIRS = ('/opt/local/bin', '/usr/sbin', '/opt/mysqlsh/bin', '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
+                   '/usr/local/mysql/bin', '/opt/homebrew/opt/mysql-client/bin',
+                   '/opt/homebrew/opt/mysql-shell/bin', '/usr/local/opt/mysql-client/bin',
+                   '/opt/homebrew/opt/mariadb/bin', '/usr/local/opt/mariadb/bin')
 _PROBE_CACHE = collections.OrderedDict()
 _PROBE_LOCK = threading.Lock()
 _PROBE_FLIGHTS = {}
@@ -85,6 +89,17 @@ def _run_version(argv, env, cancel, stop, limit):
     return child
 
 
+def _clean_env(home, shell=False):
+    # Allowlist rather than deleting MYSQL_PWD alone: no AWS, vault, API, or
+    # arbitrary application secrets are inherited by external lifecycle tools.
+    result = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'WINDIR',
+              'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TEMP', 'TMP') if key in os.environ}
+    result.update(HOME=home, USERPROFILE=home, MYSQLSH_USER_CONFIG_HOME=home)
+    if shell:
+        result.update(OPENSSL_CONF=os.devnull, PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+    return result
+
+
 def probe(name, binary, refresh=False, job=None, stop=None):
     """Return independent lifecycle-compatible banner fields; successes use LRU.
 
@@ -94,7 +109,7 @@ def probe(name, binary, refresh=False, job=None, stop=None):
     With ``stop``, cancellation kills and reaps an owned child, or leaves a
     shared flight without interrupting the other caller that owns it.
     """
-    from . import lifecycle, read_cancel
+    from . import read_cancel
     stopped = {'available': False, 'error': 'Version probe stopped.'}
     while True:
         read_cancel.check()
@@ -141,7 +156,7 @@ def probe(name, binary, refresh=False, job=None, stop=None):
                     binary = connector.checked_shell_program(binary)
                 read_cancel.check()
                 argv = [os.path.abspath(binary), '--version']
-                env = lifecycle._clean_env(home, shell=name == 'mysqlsh')
+                env = _clean_env(home, shell=name == 'mysqlsh')
                 cancel = stop if stop is not None else read_cancel.current()
                 child = None
                 for limit in _PROBE_TIMEOUTS:
@@ -218,7 +233,7 @@ def snapshot(path=None, common_dirs=None, bundled=None, cache_shell_trust=False,
     Trust checks are stat-only; execution still requires a fresh check.
     Optional names limits discovery before any per-program filesystem checks.
     """
-    from . import lifecycle, read_cancel
+    from . import read_cancel
     read_cancel.check()
     names = frozenset(PROGRAMS if names is None else names)
     programs = tuple(name for name in PROGRAMS if name in names)
@@ -239,7 +254,7 @@ def snapshot(path=None, common_dirs=None, bundled=None, cache_shell_trust=False,
             folders.append((folder, 'path'))
     if os.name != 'nt':
         folders.extend((folder, 'common') for folder in
-                       (lifecycle.COMMON_BIN_DIRS if common_dirs is None else common_dirs)
+                       (COMMON_BIN_DIRS if common_dirs is None else common_dirs)
                        if not (bundle and connector._same_dir(folder, bundle)))
     if bundle:
         folders.append((bundle, 'bundled'))

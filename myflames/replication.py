@@ -145,7 +145,7 @@ from .connector import ConnectorError, terminal_text
 from .perf_common import Reader, _duration_text, _version_tuple, denied, now, preflight, reason
 from .reviewed_writes import same_reviewed_value
 from .server_info import identity_from_version, product_identity, server_label
-from .topology_links import _host_key, is_loopback as _is_loopback
+from .endpoints import _host_key, is_loopback as _is_loopback, reached_host
 
 SCHEMA_VERSION = "replication-1.0"
 SKIP_SCHEMA_VERSION = "replication-skip-1.0"
@@ -1537,18 +1537,6 @@ def _endpoint_text(source):
 
 def _profile_name(profile):
     return profile.get("name") or profile.get("id")
-
-
-def reached_host(connection):
-    """The host a replica connection reached its server at, for the loopback
-    checks below: the connection's host, or for a connection through SSH a
-    name that is never this computer ("ssh:bastion"). Through SSH the
-    database host (often 127.0.0.1) is as the SSH host sees it."""
-    get = connection.get if isinstance(connection, dict) else (lambda name: getattr(connection, name, None))
-    ssh = get("ssh_host")
-    if isinstance(ssh, str) and ssh.strip():
-        return "ssh:" + ssh.strip()
-    return get("host")
 
 
 def match_source_profiles(source, profiles, replica_host=None):

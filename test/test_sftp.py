@@ -1358,6 +1358,41 @@ class TestApi(Isolated):
         self.assertEqual(factory.call_count, 2)
         self.assertEqual(factory.call_args[0][0]['host'], 'other.test')
 
+    def test_session_cache_is_one_object_for_the_api_and_ssh_connections(self):
+        # ssh_connections drops sessions through sftp.drop; the browser caches
+        # them through sftp_api: a second cache would keep old credentials open.
+        self.assertIs(api._SESSIONS, sftp._SESSIONS)
+        self.assertIs(api._CACHE_LOCK, sftp._CACHE_LOCK)
+        self.assertIs(api.drop, sftp.drop)
+
+    def test_deleted_connection_closes_its_browsing_session(self):
+        session = self.fake_session()
+        with mock.patch.object(ssh, 'open_session', return_value=session):
+            api.api_listdir(self.store, self.key, '')
+        session.close.assert_not_called()
+        ssh.delete(self.store, self.key)
+        session.close.assert_called_once()
+        self.assertEqual(dict(sftp._SESSIONS), {})
+
+    def test_deleted_connection_closes_its_session_when_the_secret_cannot_be_removed(self):
+        session = self.fake_session()
+        with mock.patch.object(ssh, 'open_session', return_value=session):
+            api.api_listdir(self.store, self.key, '')
+        with mock.patch.object(ssh, '_delete_secret', side_effect=ValueError('keychain locked')):
+            with self.assertRaisesRegex(ValueError, 'could not be'):
+                ssh.delete(self.store, self.key)
+        session.close.assert_called_once()
+
+    def test_saved_edit_closes_only_that_connections_session(self):
+        other = ssh.save(self.store, {'connection': dict(self.draft, name='Other', host='other.test')})['connection']
+        mine, theirs = self.fake_session(), self.fake_session()
+        with mock.patch.object(ssh, 'open_session', side_effect=[mine, theirs]):
+            api.api_listdir(self.store, self.key, '')
+            api.api_listdir(self.store, other['id'], '')
+        ssh.save(self.store, {'connection': dict(self.draft, id=self.key, host='moved.test')})
+        mine.close.assert_called_once()
+        theirs.close.assert_not_called()
+
     def test_listing_names_matching_the_secret_are_answered_unchanged(self):
         # SA4-4: a remote name or path containing the saved secret is the
         # server's own data and the key of later requests; redacting it made

@@ -57,6 +57,7 @@ import time
 import uuid
 
 from . import dbops, privileges, dump_options
+from .client_tools import _clean_env
 from .connector import ConnectorError, MySQLConnection, bundled_client_dir, terminal_text
 from .perf_common import Reader, ident, literal, now, system_schemas
 # Public compatibility export, including MariaDB tool banner precedence.
@@ -65,10 +66,6 @@ from .server_info import product_identity, tool_version_tuple as version_tuple, 
 TAG = '/*myflames:lifecycle*/ '
 TOOLS = ('mysqlsh', 'mysqldump', 'mysqlpump', 'mariadb-dump', 'mariadb-backup',
          'mysql', 'mariadb', 'mariadb-upgrade')
-COMMON_BIN_DIRS = ('/opt/local/bin', '/usr/sbin', '/opt/mysqlsh/bin', '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
-                   '/usr/local/mysql/bin', '/opt/homebrew/opt/mysql-client/bin',
-                   '/opt/homebrew/opt/mysql-shell/bin', '/usr/local/opt/mysql-client/bin',
-                   '/opt/homebrew/opt/mariadb/bin', '/usr/local/opt/mariadb/bin')
 MANIFEST = 'myflames-manifest.json'
 _VILLAGESQL_SHELL_DUMP_REASON = ('MySQL Shell cannot dump VillageSQL custom data types '
                                 '(for example vsql_vector.SVECTOR); use mysqldump.')
@@ -436,17 +433,6 @@ def shell_version_message(tool, server_version, gap):
     return ('MySQL Shell %s is older than the server (%s) and %s; update MySQL Shell, or rerun with --no-shell '
             'to use mysqldump.' % (shell, str(server_version).split('-')[0],
                                    'refuses it' if gap == 'major' else 'may fail on it'))
-
-
-def _clean_env(home, shell=False):
-    # Allowlist rather than deleting MYSQL_PWD alone: no AWS, vault, API, or
-    # arbitrary application secrets are inherited by external lifecycle tools.
-    result = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'WINDIR',
-              'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TEMP', 'TMP') if key in os.environ}
-    result.update(HOME=home, USERPROFILE=home, MYSQLSH_USER_CONFIG_HOME=home)
-    if shell:
-        result.update(OPENSSL_CONF=os.devnull, PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
-    return result
 
 
 def _option_file_escape(value):

@@ -194,8 +194,7 @@ def save(store, payload):
                 _delete_secret(old)
             except ValueError:
                 pass  # An orphaned entry in the store is safer than a lost one.
-    from . import sftp_api
-    sftp_api.drop(key)
+    sftp.drop(key)
     return {'connection': _public(record)}
 
 
@@ -211,12 +210,10 @@ def delete(store, key):
         try:
             _delete_secret(record)
         except ValueError:
-            from . import sftp_api
-            sftp_api.drop(key)
+            sftp.drop(key)
             raise ValueError('The SSH connection was deleted, but its saved password or passphrase could not be '
                              'removed from the credential store.') from None
-    from . import sftp_api
-    sftp_api.drop(key)
+    sftp.drop(key)
     return {'deleted': True}
 
 

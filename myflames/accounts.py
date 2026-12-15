@@ -40,6 +40,7 @@ from . import dbops, privileges, reviewed_writes
 from .connection_groups import ProfileReadError
 from .connector import ConnectorError, unescape_mysql
 from .perf_common import Reader, conn_identity, literal, system_schemas
+from .privileges import _name
 from .server_info import detect_flavor, product_identity
 
 TAG = '/*myflames:accounts*/ '
@@ -120,26 +121,6 @@ def _same_sql_connection(conn, reviewed):
     except (TypeError, ValueError):
         return False
     return all((value or None) == (expected[key] or None) for key, value in actual.items())
-
-
-def _name(name, host, engine, role=False):
-    """The quoted account (or MariaDB role) for a statement; ValueError for a
-    name the server would reject or read differently."""
-    if not isinstance(name, str) or len(name) > (128 if engine == 'mariadb' else 32):
-        raise ValueError('User name is too long or is not text.')
-    if role and (not name or (engine == 'mariadb' and name.upper() == 'NONE') or name != name.strip()):
-        raise ValueError('Invalid role name.')
-    if engine == 'mysql' and name != name.strip():
-        raise ValueError('MySQL trims spaces around user names; remove them.')
-    if role and engine == 'mariadb' and name.upper() == 'PUBLIC':
-        return 'PUBLIC'
-    if role and engine == 'mariadb':
-        return privileges.quote_identifier(name)
-    if not role and engine == 'mariadb' and host == '':
-        raise ValueError('MariaDB treats an empty host as %; specify % explicitly.')
-    if not isinstance(host, str) or len(host.encode('utf-8')) > 255 or '@' in host or host != host.strip():
-        raise ValueError('Invalid account host.')
-    return privileges.quote_account(name, host, role, engine)
 
 
 def parse_account(text):

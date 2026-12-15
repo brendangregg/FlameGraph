@@ -55,8 +55,8 @@ class EditorProcessTests(unittest.TestCase):
         })
         patcher.start()
         self.addCleanup(patcher.stop)
-        from myflames import client_tools, lifecycle
-        folders = mock.patch.object(lifecycle, "COMMON_BIN_DIRS", ())
+        from myflames import client_tools
+        folders = mock.patch.object(client_tools, "COMMON_BIN_DIRS", ())
         folders.start()
         self.addCleanup(folders.stop)
         client_tools._FACTS.clear()

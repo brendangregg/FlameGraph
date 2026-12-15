@@ -380,7 +380,7 @@ def identity_from_report(report, extra=None):
 
 def _addresses(report):
     """Only addresses named by the open server, not addresses from probed peers."""
-    from .topology_links import split_host_port
+    from .endpoints import split_host_port
     rows = list(report.get('members') or ()) + list(report.get('routers') or ())
     rows += list((report.get('metadata') or {}).get('instances') or ())
     rows += [ch.get('source') or {} for ch in report.get('channels') or ()]
@@ -423,7 +423,7 @@ def suggested_name(report, current=None):
 
 
 def describe(report, profiles=(), current=None, reads=(), observer_host=None, identity=None):
-    from .topology_links import _endpoint_matches_profile, format_endpoint, split_host_port
+    from .endpoints import _endpoint_matches_profile, format_endpoint, split_host_port
     identity = identity_from_report(report, identity)
     name = (current or {}).get('group') or ''
     suggestions, joins = [], []
@@ -533,7 +533,7 @@ def begin_read(store, current):
 
 def finish_read(store, report, connection, profiles, current, identity=None):
     """Persist direct observations only; suggestions never cause a login."""
-    from .replication import reached_host
+    from .endpoints import reached_host
     reads = (report.get('connection_group') or {}).get('read') or []
     report['connection_group'] = describe(report, profiles, current, reads,
                                           reached_host(connection), identity=identity)

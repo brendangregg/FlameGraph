@@ -2056,8 +2056,8 @@ class ProcessTests(unittest.TestCase):
         process_patch = mock.patch.object(ed.subprocess, "Popen", side_effect=spawn)
         self.processes = process_patch.start()
         self.addCleanup(process_patch.stop)
-        from myflames import lifecycle, client_tools, connector
-        patcher = mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ())
+        from myflames import client_tools, connector
+        patcher = mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ())
         patcher.start()
         self.addCleanup(patcher.stop)
         previous = connector.client_choices()

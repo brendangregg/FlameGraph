@@ -42,7 +42,7 @@ class DiscoveryTests(unittest.TestCase):
         """Compare Settings' pure selection with the query client's resolution."""
         with mock.patch.dict(os.environ, {'PATH': os.pathsep.join(map(str, folders)),
                                           'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                 mock.patch.object(ct.connector, 'MYSQLSH_SYSTEM_CONFIG_DIR', str(self.root / 'etc-mysql')), \
                 mock.patch.dict(ct.connector._CLIENT_CHOICES,
                                 dict({'mysql': None, 'mariadb': None}, **(choices or {})), clear=True), \
@@ -103,7 +103,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(executed, shown)
         with mock.patch.dict(os.environ, {'PATH': os.pathsep.join(map(str, folders)),
                                           'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ()), \
+                mock.patch.object(ct, 'COMMON_BIN_DIRS', ()), \
                 mock.patch.object(ct.connector, 'client_choices', return_value=choices):
             report = lifecycle.detect_tools(server=server)
         for role, expected in (('client', mysql), ('load', mysql), ('dump', mysql.parent / 'mysqldump')):
@@ -118,7 +118,7 @@ class DiscoveryTests(unittest.TestCase):
         choices = {'mysql': str(chosen)}
         server = dict(engine='mysql', version='8.4.13')
         with mock.patch.dict(os.environ, {'PATH': str(shell.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ()), \
+                mock.patch.object(ct, 'COMMON_BIN_DIRS', ()), \
                 mock.patch.object(ct.connector, 'MYSQLSH_SYSTEM_CONFIG_DIR', str(self.root / 'etc-mysql')), \
                 mock.patch.object(ct.connector, 'client_choices', return_value=choices):
             settings = ct.select(ct.discover_choices(choices), server)['shell']['path']
@@ -152,7 +152,7 @@ class DiscoveryTests(unittest.TestCase):
         server = dict(engine='mysql', version='8.4.13')
         path = os.pathsep.join((str(aliases), str(mysql.parent)))
         with mock.patch.dict(os.environ, {'PATH': path, 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ()), \
+                mock.patch.object(ct, 'COMMON_BIN_DIRS', ()), \
                 mock.patch.object(ct.connector, 'MYSQLSH_SYSTEM_CONFIG_DIR', str(self.root / 'etc-mysql')), \
                 mock.patch.object(ct.connector, 'client_choices', return_value={'mysql': None, 'mariadb': None}):
             discovered = self.discover(aliases, mysql.parent)
@@ -253,7 +253,7 @@ class DiscoveryTests(unittest.TestCase):
         self.make(mysql.parent, 'mysqldump')
         with mock.patch.dict(os.environ, {'PATH': '', 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
                 mock.patch.object(ct.connector, 'bundled_client_dir', return_value=None), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()):
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()):
             report = ct.discover_choices({'mysql': str(mysql)})
             self.assertEqual(set(report['installations'][0]['programs']), {'mysql', 'mysqldump'})
             mysql.chmod(0o777)
@@ -264,7 +264,7 @@ class DiscoveryTests(unittest.TestCase):
         mysql = self.make(self.root / ('x' + os.pathsep + 'y'))
         self.make(self.root / 'x', banner='mysql Ver 9.7.0')
         with mock.patch.dict(os.environ, {'PATH': '', 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()):
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()):
             report = ct.discover_choices({'mysql': str(mysql)})
         self.assertEqual(len(report['installations']), 1)
         self.assertEqual(report['installations'][0]['programs']['mysql']['path'], str(mysql))
@@ -563,7 +563,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertIn('Other users can change', report['skipped'][0]['reason'])
                 with mock.patch.dict(os.environ, {'PATH': os.pathsep.join(map(str, folders)),
                                                   'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                        mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                        mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                         mock.patch.dict(ct.connector._CLIENT_CHOICES, {'mysql': None, 'mariadb': None}):
                     self.assertEqual(ct.connector.MySQLConnection(host='alias')._resolve_binary(), str(mysql))
 
@@ -577,7 +577,7 @@ class DiscoveryTests(unittest.TestCase):
         planted.chmod(0o777)
         path = os.pathsep.join(map(str, (planted, maria.parent)))
         with mock.patch.dict(os.environ, {'PATH': path, 'MYFLAMES_BUNDLED_CLIENT_DIR': str(bundle)}), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                 mock.patch.dict(ct.connector._CLIENT_CHOICES, {'mysql': None, 'mariadb': None}), \
                 mock.patch.dict(ct._FACTS, clear=True):
             report = ct.discover()
@@ -854,7 +854,7 @@ class DiscoveryTests(unittest.TestCase):
         startup = private_client_dir(self.root / 'share/mysqlsh') / 'mysqlshrc.py'
         startup.write_text('# Shell startup code\n')
         with mock.patch.dict(os.environ, {'PATH': str(mysql.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                 mock.patch.dict(ct.connector._CLIENT_CHOICES, {'mysql': None, 'mariadb': None}, clear=True), \
                 mock.patch.object(ct.managed_shell, 'installed_bin_dir',
                                   side_effect=AssertionError('must not read the managed Shell pointer')), \
@@ -880,7 +880,7 @@ class DiscoveryTests(unittest.TestCase):
 
             with self.subTest(mode=oct(mode)), \
                     mock.patch.dict(os.environ, {'PATH': str(mysql.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                    mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                    mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                     mock.patch.dict(ct.connector._CLIENT_CHOICES, {'mysql': None, 'mariadb': None}, clear=True), \
                     mock.patch.object(ct, 'snapshot', side_effect=snapshot_then_loosen), \
                     mock.patch.object(ct, 'probe', side_effect=AssertionError('shortcut must not probe')):
@@ -901,7 +901,7 @@ class DiscoveryTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {'PATH': os.pathsep.join(map(str, (mysql.parent, older.parent))),
                                           'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                 mock.patch.dict(ct.connector._CLIENT_CHOICES, {'mysql': None, 'mariadb': None}, clear=True), \
                 mock.patch.dict(ct._FACTS, clear=True), \
                 mock.patch.object(ct, 'select', side_effect=select_then_loosen):
@@ -925,7 +925,7 @@ class DiscoveryTests(unittest.TestCase):
             return found
 
         with mock.patch.dict(os.environ, {'PATH': str(link.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                 mock.patch.dict(ct.connector._CLIENT_CHOICES, {'mysql': None, 'mariadb': None}, clear=True), \
                 mock.patch.object(ct, 'snapshot', side_effect=snapshot_then_swap), \
                 mock.patch.object(ct, 'probe', side_effect=AssertionError('shortcut must not probe')):
@@ -961,7 +961,7 @@ class DiscoveryTests(unittest.TestCase):
                 with self.subTest(engine=engine, chosen=chosen), \
                         mock.patch.dict(os.environ, {'PATH': os.pathsep.join(map(str, (mysql.parent, maria.parent))),
                                                     'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                        mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                        mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                         mock.patch.dict(ct.connector._CLIENT_CHOICES,
                                         {'mysql': None, 'mariadb': None, **({engine: str(binary)} if chosen else {})},
                                         clear=True), \
@@ -981,7 +981,7 @@ class DiscoveryTests(unittest.TestCase):
         for folder in (mysql.parent, maria.parent):
             self.make(folder, 'mysqlsh')
         with mock.patch.dict(os.environ, {'PATH': '', 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                 mock.patch.object(ct.managed_shell, 'installed_bin_dir',
                                   side_effect=AssertionError('must not read the managed Shell pointer')), \
                 mock.patch.object(ct.connector, 'checked_shell_program',
@@ -1007,7 +1007,7 @@ class DiscoveryTests(unittest.TestCase):
             with self.subTest(case=label), \
                     mock.patch.dict(os.environ, {'PATH': os.pathsep.join(map(str, (mysql.parent, maria.parent))),
                                                 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                    mock.patch('myflames.lifecycle.COMMON_BIN_DIRS', ()), \
+                    mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                     mock.patch.dict(ct.connector._CLIENT_CHOICES,
                                     dict({'mysql': None, 'mariadb': None}, **choices), clear=True), \
                     mock.patch.dict(ct._FACTS, clear=True), \
@@ -1043,7 +1043,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(ct.select(report, {'engine': 'mysql', 'version': '8.4.13'})['shell']['path'],
                              str(managed))
             with mock.patch.dict(os.environ, {'PATH': str(newer.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                    mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ()), \
+                    mock.patch.object(ct, 'COMMON_BIN_DIRS', ()), \
                     mock.patch.object(ct.connector, 'client_choices', return_value={}):
                 self.assertEqual(cluster_shell.find_shell()['path'], str(managed))
                 for server in (None, {'engine': 'mysql', 'version': '8.4.13'}):
@@ -1096,7 +1096,7 @@ class DiscoveryTests(unittest.TestCase):
                         mock.patch.object(ct, 'probe') as probe, \
                         mock.patch.object(ct.subprocess, 'run') as run, \
                         mock.patch.dict(os.environ, {'PATH': str(shell.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                        mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ()):
+                        mock.patch.object(ct, 'COMMON_BIN_DIRS', ()):
                     candidates = ct.snapshot(path=str(shell.parent), common_dirs=(), bundled=False)
                     self.assertIn('trust_error', candidates[0])
                     report = self.discover(shell.parent)
@@ -1182,7 +1182,7 @@ class DiscoveryTests(unittest.TestCase):
         from myflames import cluster_shell, lifecycle
         shell = self.make(self.root / 'shell/bin', 'mysqlsh', version='9.7.0')
         with mock.patch.dict(os.environ, {'PATH': str(shell.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
-                mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ()), \
+                mock.patch.object(ct, 'COMMON_BIN_DIRS', ()), \
                 mock.patch.object(ct.connector, 'MYSQLSH_SYSTEM_CONFIG_DIR', str(self.root / 'etc-mysql')), \
                 mock.patch.object(ct.connector, '_check_shell_tree_trust',
                                   wraps=ct.connector._check_shell_tree_trust) as walk:

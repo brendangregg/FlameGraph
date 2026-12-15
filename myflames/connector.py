@@ -41,6 +41,7 @@ import time
 import uuid
 
 from .server_info import detect_flavor, product_identity
+from .text_format import _TERMINAL_CONTROLS, terminal_text
 
 # Bound both pipes independently: stderr can be large even for a tiny result.
 MAX_STDOUT_BYTES = 64 * 1024 * 1024
@@ -405,29 +406,6 @@ _EXPIRED_PASSWORD_HINT = ("Please use --connect-expired-password option or invok
                           "mysql in interactive mode.")
 EXPIRED_PASSWORD_MESSAGE = ("ERROR 1862 (HY000): Your password has expired. To log in "
                             "you must change it using a client that supports expired passwords.")
-
-# C0 except tab/newline, DEL, C1, and directional format controls that can
-# reorder displayed server output or confirmation text.
-_TERMINAL_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-
-
-def terminal_text(text):
-    """Return *text* safe to print on a terminal.
-
-    Text from a server (another session's SQL, SHOW ENGINE INNODB STATUS,
-    error messages) can carry ESC, BEL, a carriage return or the 8-bit CSI
-    and OSC characters, which a terminal runs as commands: move the cursor,
-    rewrite a confirmation prompt, or set the clipboard (OSC 52). Each such
-    character becomes a visible ``\\uXXXX`` escape; newline and tab stay.
-    Directional format characters use the same escapes so server text cannot
-    reorder its own display or conceal the direction of a command or path.
-    JSON from ``json.dumps`` keeps its meaning: it already escapes C0
-    characters, and ``\\u007f`` and ``\\u0080``-``\\u009f`` are JSON escapes
-    for the same characters, so a JSON parser reads the original values.
-    """
-    if not text:
-        return text
-    return _TERMINAL_CONTROLS.sub(lambda m: "\\u%04x" % ord(m.group()), text)
 
 
 class ConnectorError(RuntimeError):

@@ -441,8 +441,8 @@ class TestClientSelection(unittest.TestCase):
                                          'MYFLAMES_BUNDLED_CLIENT_DIR': '', 'MYSQL_PWD': 'must-not-leak', 'AWS_SECRET_ACCESS_KEY': 'must-not-leak'})
         env.start()
         self.addCleanup(env.stop)
-        from myflames import lifecycle, client_tools
-        patch = mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ())
+        from myflames import client_tools
+        patch = mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ())
         patch.start()
         self.addCleanup(patch.stop)
         client_tools._FACTS.clear()
@@ -2464,8 +2464,8 @@ class TestBundledClientResolution(unittest.TestCase):
     """Bundled stat-only discovery edge cases and unchanged lifecycle jobs."""
 
     def setUp(self):
-        from myflames import lifecycle, client_tools
-        patch = mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ())
+        from myflames import client_tools
+        patch = mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ())
         patch.start()
         self.addCleanup(patch.stop)
         connector.set_client_choices({})
@@ -3439,11 +3439,11 @@ class TestClientSecurityFixes(unittest.TestCase):
         self.assertFalse(os.path.exists(marker))
 
     def test_common_single_candidate_refuses_world_writable_folder(self):
-        from myflames import lifecycle
+        from myflames import client_tools
         marker = os.path.join(self.temp.name, 'ran')
         binary = self.binary(body='open(%r, "w").close()' % marker)
         os.chmod(os.path.dirname(binary), 0o777)
-        with mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', (os.path.dirname(binary),)), \
+        with mock.patch.object(client_tools, 'COMMON_BIN_DIRS', (os.path.dirname(binary),)), \
                 mock.patch.object(MySQLConnection, '_which', side_effect=AssertionError('no fallback')):
             with self.assertRaises(connector.ClientMissingError):
                 MySQLConnection('untrusted-common')._resolve_binary()

@@ -498,7 +498,7 @@ class ControlTransportTests(unittest.TestCase):
 
 class MissingClientToolsTests(unittest.TestCase):
     def setUp(self):
-        from myflames import connector
+        from myflames import client_tools, connector
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         env = mock.patch.dict(os.environ, {'HOME': self.temp.name, 'USERPROFILE': self.temp.name,
@@ -508,7 +508,7 @@ class MissingClientToolsTests(unittest.TestCase):
         previous = connector.client_choices()
         connector.set_client_choices({})
         self.addCleanup(connector.set_client_choices, previous)
-        folders = mock.patch.object(lc, 'COMMON_BIN_DIRS', ())
+        folders = mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ())
         folders.start()
         self.addCleanup(folders.stop)
         self.workspace = types.SimpleNamespace(store=WorkspaceStore(Path(self.temp.name) / 'workspace.sqlite3'))
@@ -1839,8 +1839,9 @@ class LifecycleTests(unittest.TestCase):
         shell = links / 'mysqlsh'
         shell.write_text('#!' + sys.executable + '\nprint("mysqlsh Ver 9.6.0")\n')
         shell.chmod(0o700)
+        from myflames import client_tools
         patches = [mock.patch.dict(os.environ, {'PATH': str(links), 'MYFLAMES_BUNDLED_CLIENT_DIR': str(folders[2])}),
-                   mock.patch.object(lc, 'COMMON_BIN_DIRS', (str(folders[1]),))]
+                   mock.patch.object(client_tools, 'COMMON_BIN_DIRS', (str(folders[1]),))]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)

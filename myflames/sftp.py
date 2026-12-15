@@ -56,8 +56,10 @@ MAX_PACKET = 1024 * 1024
 MAX_ENTRIES = 100000
 _STATUS_NAMES = {1: 'End of file', 2: 'No such file', 3: 'Permission denied', 4: 'Failure',
                  5: 'Bad message', 6: 'No connection', 7: 'Connection lost', 8: 'Operation unsupported'}
-_SESSIONS = set()
-_SESSIONS_LOCK = threading.Lock()
+_OPEN_SESSIONS = set()
+_OPEN_SESSIONS_LOCK = threading.Lock()
+_CACHE_LOCK = threading.RLock()
+_SESSIONS = collections.OrderedDict()
 
 
 class SftpError(ConnectorError):
@@ -640,8 +642,8 @@ class SftpSession(object):
         self._owns_group = _process is None
         try:
             self.process = _process if _process is not None else self._spawn()
-            with _SESSIONS_LOCK:
-                _SESSIONS.add(self)
+            with _OPEN_SESSIONS_LOCK:
+                _OPEN_SESSIONS.add(self)
             for target, name in ((self._reader, 'sftp-read'), (self._writer, 'sftp-write'),
                                  (self._read_stderr, 'sftp-stderr')):
                 thread = threading.Thread(target=target, name=name, daemon=True)
@@ -1170,8 +1172,8 @@ class SftpSession(object):
             if self._askpass is not None:
                 self._askpass.close()
                 self._askpass = None
-            with _SESSIONS_LOCK:
-                _SESSIONS.discard(self)
+            with _OPEN_SESSIONS_LOCK:
+                _OPEN_SESSIONS.discard(self)
 
     def __enter__(self):
         return self
@@ -1193,9 +1195,32 @@ def _write_local(fd, data):
         view = view[written:]
 
 
+def _close_entry(entry):
+    if entry.get('timer') is not None:
+        entry['timer'].cancel()
+    session = entry.get('session')
+    if session is not None:
+        # Safe while the session is busy: close kills its process and the
+        # in-flight operation fails with a transport error.
+        session.close()
+
+
+def drop(key):
+    # Closing runs outside the cache lock: a busy session's close must not
+    # block an edit or delete of any other SSH connection.
+    with _CACHE_LOCK:
+        closing = []
+        for cache_key, entry in list(_SESSIONS.items()):
+            if cache_key[0] == key:
+                del _SESSIONS[cache_key]
+                closing.append(entry)
+    for entry in closing:
+        _close_entry(entry)
+
+
 def close_all():
-    with _SESSIONS_LOCK:
-        sessions = list(_SESSIONS)
+    with _OPEN_SESSIONS_LOCK:
+        sessions = list(_OPEN_SESSIONS)
     for session in sessions:
         session.close()
 

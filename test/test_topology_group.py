@@ -4975,7 +4975,7 @@ class MapBoundsTests(unittest.TestCase):
         self.assertTrue(any('rows capped' in note['message'] for note in result['notes']))
 
     def test_readyset_attribution_cost_long_hosts_and_edge_reason_are_bounded(self):
-        from myflames import topology_links
+        from myflames import endpoints, topology_links
         shared_uuid = '11111111-2222-3333-4444-555555555555'
         long_pad = 'a' * 65536
         call_counts = {}
@@ -5008,8 +5008,11 @@ class MapBoundsTests(unittest.TestCase):
                             'upstreams': [{'host': 'source.example', 'port': 3306, 'purpose': 'cdc',
                                            'active_cdc': '1', 'user': 'u'}],
                         }
-                    with mock.patch.object(topology_links, '_host_key',
-                                           wraps=topology_links._host_key) as host_key_spy:
+                    # _host_key is bound in endpoints (is_loopback, _endpoint_matches_profile)
+                    # and in topology_links (direct callers): one spy counts both.
+                    host_key_spy = mock.Mock(wraps=endpoints._host_key)
+                    with mock.patch.object(topology_links, '_host_key', host_key_spy), \
+                            mock.patch.object(endpoints, '_host_key', host_key_spy):
                         result = self.build(profiles, probes)
                     calls = host_key_spy.call_count
                     call_counts[(n_rs, dump_kind)] = calls

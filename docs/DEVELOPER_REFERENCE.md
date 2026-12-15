@@ -409,7 +409,7 @@ unchanged.
 by query connections and Maintenance. `snapshot` only stats executable regular
 files: every copy of `mysql`, `mariadb`, `mysqldump`, `mariadb-dump`,
 `mariadb-backup`, `mariadb-upgrade`, `mysqlpump` and `mysqlsh` in nonempty PATH
-entries, then `lifecycle.COMMON_BIN_DIRS` on POSIX, then the bundled folder.
+entries, then `client_tools.COMMON_BIN_DIRS` on POSIX, then the bundled folder.
 Aliases are deduplicated by realpath separately for Shell and non-Shell tools,
 with MariaDB names preferred for compatibility links within non-Shell tools.
 A `mysqlsh` symlink cannot suppress a query client at the same realpath;

@@ -216,6 +216,7 @@
         "myflames/connection_groups.py",
         "myflames/connector.py",
         "myflames/dbops.py",
+        "myflames/endpoints.py",
         "myflames/file_picker.py",
         "myflames/live.py",
         "myflames/managed_shell.py",
@@ -225,6 +226,7 @@
         "myflames/privileges.py",
         "myflames/readiness.py",
         "myflames/reviewed_writes.py",
+        "myflames/sftp.py",
         "myflames/ssh_connections.py",
         "myflames/ssh_tunnel.py",
         "myflames/workspace_store.py"
@@ -907,7 +909,6 @@
       "description": "Bounded SFTP browser, file transfer jobs, and SSH file operations.",
       "depends": [],
       "python": [
-        "myflames/sftp.py",
         "myflames/sftp_api.py",
         "myflames/sftp_jobs.py"
       ],

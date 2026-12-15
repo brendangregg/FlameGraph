@@ -9670,7 +9670,7 @@ def audit_object_matches(operation, target, engine, kind, key):
                               'topology.variable') and
                 target.get('name') == key['name'])
     if kind == 'account':
-        from .accounts import _name
+        from .privileges import _name
         if engine not in ('mysql', 'mariadb'):
             return False
         try:

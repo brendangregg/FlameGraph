@@ -155,6 +155,81 @@ _PRIVILEGE_DESCRIPTIONS = {
     'SET USER': 'Set another account as an object definer.',
 }
 
+#: MySQL SET SESSION of these needs SESSION_VARIABLES_ADMIN, SYSTEM_VARIABLES_ADMIN
+#: or SUPER (check_session_admin and its callers, M/sql/sys_vars.cc).
+MYSQL_RESTRICTED_SESSION = frozenset((
+    "binlog_direct_non_transactional_updates", "binlog_format", "binlog_row_image", "binlog_row_value_options",
+    "binlog_rows_query_log_events", "binlog_transaction_compression", "binlog_transaction_compression_level_zstd",
+    "bulk_insert_buffer_size", "character_set_database", "character_set_filesystem", "connection_memory_chunk_size",
+    "connection_memory_limit", "debug", "debug_sync", "global_connection_memory_tracking", "gtid_next",
+    "histogram_generation_max_mem_size", "immediate_server_version", "internal_tmp_mem_storage_engine",
+    "low_priority_updates", "max_delayed_threads", "max_error_count", "max_insert_delayed_threads",
+    "min_examined_row_limit", "original_commit_timestamp", "original_server_version", "preload_buffer_size",
+    "pseudo_replica_mode", "pseudo_thread_id", "select_into_buffer_size", "select_into_disk_sync_delay",
+    "sql_generate_invisible_primary_key", "sql_log_bin", "sql_log_off", "sql_require_primary_key",
+    "xa_detach_on_prepare"))
+#: The ones whose check (check_session_admin_no_super) does not accept SUPER.
+MYSQL_RESTRICTED_NO_SUPER = frozenset((
+    "internal_tmp_mem_storage_engine", "low_priority_updates", "max_delayed_threads", "max_error_count",
+    "max_insert_delayed_threads", "min_examined_row_limit", "preload_buffer_size", "select_into_buffer_size",
+    "select_into_disk_sync_delay"))
+#: The ones whose check also accepts REPLICATION_APPLIER
+#: (check_session_admin_or_replication_applier, M/sql/sys_vars.cc:357-375).
+MYSQL_RESTRICTED_APPLIER = frozenset((
+    "gtid_next", "immediate_server_version", "original_commit_timestamp", "original_server_version",
+    "pseudo_replica_mode"))
+#: MariaDB SET SESSION restrictions (Ma/sql/privilege.h, Ma/sql/sys_vars.cc check_has_super).
+MARIADB_RESTRICTED_SESSION = {
+    "sql_log_bin": "BINLOG ADMIN", "binlog_format": "BINLOG ADMIN", "binlog_row_image": "BINLOG ADMIN",
+    "binlog_annotate_row_events": "BINLOG ADMIN", "binlog_direct_non_transactional_updates": "BINLOG ADMIN",
+    "pseudo_thread_id": "BINLOG REPLAY", "gtid_seq_no": "BINLOG REPLAY", "server_id": "BINLOG REPLAY",
+    "gtid_domain_id": "BINLOG REPLAY", "debug": "SUPER", "debug_dbug": "SUPER", "enforce_storage_engine": "SUPER",
+    "debug_sync": "SUPER", "sql_log_off": "SUPER", "log_disabled_statements": "SUPER",
+    "create_tmp_table_binlog_formats": "BINLOG ADMIN", "wsrep_on": "SUPER",
+}
+#: MariaDB SET GLOBAL of these needs this privilege instead of SUPER
+#: (PRIV_SET_SYSTEM_GLOBAL_VAR_* and PRIV_SET_SYSTEM_VAR_*, Ma/sql/privilege.h:336-650).
+MARIADB_GLOBAL_PRIVILEGE = {}
+for _privilege, _names in (
+        ("BINLOG ADMIN", "binlog_format binlog_direct_non_transactional_updates binlog_annotate_row_events "
+                         "binlog_row_image sql_log_bin binlog_cache_size binlog_file_cache_size "
+                         "binlog_stmt_cache_size binlog_commit_wait_count binlog_commit_wait_usec "
+                         "binlog_row_metadata binlog_gtid_index binlog_gtid_index_page_size "
+                         "binlog_gtid_index_span_min expire_logs_days log_bin_compress log_bin_compress_min_len "
+                         "log_bin_trust_function_creators max_binlog_cache_size max_binlog_stmt_cache_size "
+                         "max_binlog_size sync_binlog binlog_expire_logs_seconds max_binlog_total_size "
+                         "binlog_space_limit slave_connections_needed_for_purge create_tmp_table_binlog_formats "
+                         "binlog_legacy_event_pos binlog_do_db binlog_ignore_db"),
+        ("READ_ONLY ADMIN", "read_only"),
+        ("CONNECTION ADMIN", "connect_timeout disconnect_on_expired_password extra_max_connections init_connect "
+                             "max_connections max_connect_errors max_password_errors proxy_protocol_networks "
+                             "slow_launch_time thread_pool_min_threads thread_pool_mode thread_pool_priority "
+                             "thread_pool_idle_timeout thread_pool_oversubscribe thread_pool_size "
+                             "thread_pool_stall_limit thread_pool_max_threads thread_pool_prio_kickup_timer "
+                             "thread_pool_exact_stats"),
+        ("REPLICATION MASTER ADMIN", "rpl_semi_sync_master_enabled rpl_semi_sync_master_timeout "
+                                     "rpl_semi_sync_master_wait_no_slave rpl_semi_sync_master_trace_level "
+                                     "rpl_semi_sync_master_wait_point master_verify_checksum gtid_binlog_state "
+                                     "server_id gtid_domain_id"),
+        ("REPLICATION SLAVE ADMIN", "replicate_events_marked_for_skip replicate_rewrite_db replicate_do_db "
+                                    "replicate_do_table replicate_ignore_db replicate_ignore_table "
+                                    "replicate_wild_do_table replicate_wild_ignore_table read_binlog_speed_limit "
+                                    "slave_compressed_protocol slave_ddl_exec_mode slave_domain_parallel_threads "
+                                    "slave_exec_mode slave_max_allowed_packet slave_max_statement_time "
+                                    "slave_abort_blocking_timeout slave_net_timeout slave_parallel_max_queued "
+                                    "slave_parallel_mode slave_parallel_threads slave_parallel_workers "
+                                    "slave_run_triggers_for_rbr slave_sql_verify_checksum "
+                                    "slave_transaction_retry_interval slave_type_conversions init_slave "
+                                    "rpl_semi_sync_slave_enabled rpl_semi_sync_slave_trace_level "
+                                    "rpl_semi_sync_slave_delay_master rpl_semi_sync_slave_kill_conn_timeout "
+                                    "relay_log_purge relay_log_recovery sync_master_info sync_relay_log "
+                                    "sync_relay_log_info gtid_cleanup_batch_size gtid_ignore_duplicates "
+                                    "gtid_pos_auto_engines gtid_slave_pos gtid_strict_mode")):
+    for _name in _names.split():
+        MARIADB_GLOBAL_PRIVILEGE[_name] = _privilege
+# The loop names must not stay module globals: _name is a function below.
+del _privilege, _names, _name
+
 
 def normalize_privilege(name, engine):
     name = ' '.join(str(name).upper().split())
@@ -298,6 +373,26 @@ def quote_account(name, host='%', role=False, engine='mysql'):
     if role and engine == 'mariadb':
         return quote_identifier(name)
     return quote_identifier(name) + '@' + quote_identifier(host)
+
+
+def _name(name, host, engine, role=False):
+    """The quoted account (or MariaDB role) for a statement; ValueError for a
+    name the server would reject or read differently."""
+    if not isinstance(name, str) or len(name) > (128 if engine == 'mariadb' else 32):
+        raise ValueError('User name is too long or is not text.')
+    if role and (not name or (engine == 'mariadb' and name.upper() == 'NONE') or name != name.strip()):
+        raise ValueError('Invalid role name.')
+    if engine == 'mysql' and name != name.strip():
+        raise ValueError('MySQL trims spaces around user names; remove them.')
+    if role and engine == 'mariadb' and name.upper() == 'PUBLIC':
+        return 'PUBLIC'
+    if role and engine == 'mariadb':
+        return quote_identifier(name)
+    if not role and engine == 'mariadb' and host == '':
+        raise ValueError('MariaDB treats an empty host as %; specify % explicitly.')
+    if not isinstance(host, str) or len(host.encode('utf-8')) > 255 or '@' in host or host != host.strip():
+        raise ValueError('Invalid account host.')
+    return quote_account(name, host, role, engine)
 
 
 # Printable ASCII except backslash: anything outside 0x20-0x7E (control chars,
@@ -1244,19 +1339,18 @@ def statement_privileges(model, statement, database=None):
         if match and ',' not in rest and not match.group(4):
             variable = dbops._name(re.split(r'\s*\.\s*', match.group(5))[-1], idents).lower()
             scope = match.group(1) or match.group(2) or 'SESSION'
-            from . import variables
             maria = model and model.get('engine') == 'mariadb'
             if scope in ('GLOBAL', 'PERSIST', 'PERSIST_ONLY'):
                 add('set_' + scope.lower(), variable=variable)
-                if maria and scope == 'GLOBAL' and variable in variables.MARIADB_GLOBAL_PRIVILEGE \
+                if maria and scope == 'GLOBAL' and variable in MARIADB_GLOBAL_PRIVILEGE \
                         and variable not in ('read_only', 'max_connections', 'sql_slave_skip_counter'):
                     uncertain = True
-            elif maria and variable in variables.MARIADB_RESTRICTED_SESSION:
+            elif maria and variable in MARIADB_RESTRICTED_SESSION:
                 add('set_session_restricted', variable=variable)
                 uncertain = variable == 'create_tmp_table_binlog_formats'
-            elif not maria and variable in variables.MYSQL_RESTRICTED_SESSION:
+            elif not maria and variable in MYSQL_RESTRICTED_SESSION:
                 add('set_session_restricted', variable=variable)
-                uncertain = variable in variables.MYSQL_RESTRICTED_NO_SUPER | variables.MYSQL_RESTRICTED_APPLIER
+                uncertain = variable in MYSQL_RESTRICTED_NO_SUPER | MYSQL_RESTRICTED_APPLIER
     elif re.match(r'^RESET\s+PERSIST\b', upper):
         add('reset_persist')
         uncertain = True  # The persisted entry's read-only flag is not in SHOW GRANTS.

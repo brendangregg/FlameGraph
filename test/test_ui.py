@@ -467,7 +467,7 @@ class TestClientToolsAPI(unittest.TestCase):
 
     def setUp(self):
         import types
-        from myflames import connector, lifecycle
+        from myflames import client_tools, connector
         from myflames.workspace_store import WorkspaceStore
         from myflames.editor_session import EditorSessions
         self.temp = tempfile.TemporaryDirectory()
@@ -476,7 +476,7 @@ class TestClientToolsAPI(unittest.TestCase):
                                          'PATH': '', 'MYFLAMES_SECRET_BACKEND': 'vault'})
         env.start()
         self.addCleanup(env.stop)
-        folders = mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ())
+        folders = mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ())
         folders.start()
         self.addCleanup(folders.stop)
         previous = connector.client_choices()
@@ -484,7 +484,6 @@ class TestClientToolsAPI(unittest.TestCase):
         self.addCleanup(connector.set_client_choices, previous)
         # The remembered server facts are process wide: every test starts with none.
         import collections
-        from myflames import client_tools
         facts = mock.patch.object(client_tools, '_FACTS', collections.OrderedDict())
         facts.start()
         self.addCleanup(facts.stop)

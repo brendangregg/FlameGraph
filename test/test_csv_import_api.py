@@ -225,8 +225,8 @@ class Base(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop('MYFLAMES_VAULT_PASSPHRASE', None)
-        from myflames import lifecycle, client_tools
-        patcher = mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ())
+        from myflames import client_tools
+        patcher = mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ())
         patcher.start()
         self.addCleanup(patcher.stop)
         client_tools._FACTS.clear()
@@ -822,8 +822,8 @@ class VersionRuleTest(unittest.TestCase):
 
 class SessionFlagTest(unittest.TestCase):
     def setUp(self):
-        from myflames import lifecycle
-        patcher = mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ())
+        from myflames import client_tools
+        patcher = mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ())
         patcher.start()
         self.addCleanup(patcher.stop)
         patcher = mock.patch.dict(os.environ, {'PATH': '', 'MYFLAMES_BUNDLED_CLIENT_DIR': ''})

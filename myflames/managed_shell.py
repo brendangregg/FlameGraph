@@ -787,8 +787,7 @@ def _kill_probe(proc, env):
 
 def _probe_version(binary, entry, job):
     """Bounded, cancellable probe with an isolated home and process group."""
-    from .client_tools import _banner_version
-    from .lifecycle import _clean_env
+    from .client_tools import _banner_version, _clean_env
     job.check_cancel()
     try:
         binary = connector.checked_shell_program(binary)

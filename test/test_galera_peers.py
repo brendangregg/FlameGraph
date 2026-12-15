@@ -299,7 +299,7 @@ class GaleraPeerTests(unittest.TestCase):
             stack.enter_context(mock.patch.dict(os.environ, {
                 'PATH': os.pathsep.join(str(Path(binary).parent) for binary in binaries.values()),
                 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}))
-            stack.enter_context(mock.patch.object(lifecycle, 'COMMON_BIN_DIRS', ()))
+            stack.enter_context(mock.patch.object(client_tools, 'COMMON_BIN_DIRS', ()))
             stack.enter_context(mock.patch.dict(connector._CLIENT_CHOICES,
                                                {'mysql': None, 'mariadb': None}, clear=True))
             stack.enter_context(mock.patch.dict(connector._CLIENT_RESOLUTIONS, clear=True))

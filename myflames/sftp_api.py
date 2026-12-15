@@ -5,7 +5,6 @@ Remote removal counts its complete lstat-based tree before the first deletion,
 and never descends through links. No database passwords or SQL policy apply.
 """
 import atexit
-import collections
 import contextlib
 import os
 import posixpath
@@ -17,43 +16,19 @@ import threading
 import time
 
 from . import request_secrets, secret_store, sftp, sftp_jobs, ssh_connections, ssh_tunnel
+from .sftp import _CACHE_LOCK, _SESSIONS, _close_entry, drop
 
 IDLE_SECONDS = 120.0
 MAX_SESSIONS = 8
 MAX_REMOVE_ENTRIES = 10000
 MAX_REMOVE_DEPTH = 64
 LOCAL_LIST_MAX_ENTRIES = 100000
-_CACHE_LOCK = threading.RLock()
-_SESSIONS = collections.OrderedDict()
 
 
 def _cache_key(record):
     spec = ssh_connections.session_spec(record)
     return (record['id'], tuple(sorted(spec['spec'].items())), spec['auth'], spec['key_path'],
             spec['known_hosts'], record.get('secret_ref'), record.get('updated_at'))
-
-
-def _close_entry(entry):
-    if entry.get('timer') is not None:
-        entry['timer'].cancel()
-    session = entry.get('session')
-    if session is not None:
-        # Safe while the session is busy: close kills its process and the
-        # in-flight operation fails with a transport error.
-        session.close()
-
-
-def drop(key):
-    # Closing runs outside the cache lock: a busy session's close must not
-    # block an edit or delete of any other SSH connection.
-    with _CACHE_LOCK:
-        closing = []
-        for cache_key, entry in list(_SESSIONS.items()):
-            if cache_key[0] == key:
-                del _SESSIONS[cache_key]
-                closing.append(entry)
-    for entry in closing:
-        _close_entry(entry)
 
 
 def _expire(key, entry):
