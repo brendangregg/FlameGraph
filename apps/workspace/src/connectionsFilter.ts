@@ -1,10 +1,13 @@
-// Scope and search of the Connections area (pure; no React, no I/O). The Map
-// shows one topology at a time (or the connections in none); the List can show
-// everything. One search narrows every area. Nothing here reads a server.
+// Scope and search of the Connections area (pure; no React, no I/O). The Stack
+// shows one topology at a time (or the connections in none); the Grid and the
+// List can show everything. One search narrows every area. Nothing here reads a server.
 import type { ConnectionsData, ConnLookup, ConnRef } from "./connectionsModel";
 
 export type ConnScope = { kind: "all" } | { kind: "topology"; name: string } | { kind: "none" };
-export type ConnView = "map" | "list";
+export type ConnView = "grid" | "stack" | "list";
+
+/** The Grid and the List can show every connection at once; the Stack draws one topology. */
+export const showsAll = (view: ConnView) => view !== "stack";
 export type ScopeOption = { scope: ConnScope; label: string; detail: string };
 
 export const NO_TOPOLOGY_LABEL = "Not in a topology";
@@ -18,7 +21,7 @@ const counts = (databases: number, ssh: number) => `${databases} database · ${s
 
 export function scopeOptions(data: ConnectionsData, view: ConnView): ScopeOption[] {
   const out: ScopeOption[] = [];
-  if (view === "list") {
+  if (showsAll(view)) {
     out.push({ scope: { kind: "all" }, label: ALL_LABEL, detail: counts(data.databases.length, data.ssh.length) });
   }
   const names = data.topologies.map((t) => t.name).sort((a, b) => a.localeCompare(b));
@@ -36,7 +39,7 @@ export function scopeOptions(data: ConnectionsData, view: ConnView): ScopeOption
 
 function exists(data: ConnectionsData, scope: ConnScope, view: ConnView): boolean {
   if (scope.kind === "none") return true;
-  if (scope.kind === "all") return view === "list";
+  if (scope.kind === "all") return showsAll(view);
   return data.topologies.some((t) => t.name === scope.name);
 }
 
@@ -47,9 +50,9 @@ export function defaultScope(
   activeTopology: string | null,
 ): ConnScope {
   if (stored && exists(data, stored, view)) {
-    if (view === "list" || stored.kind !== "all") return stored;
+    if (showsAll(view) || stored.kind !== "all") return stored;
   }
-  if (view === "list") return { kind: "all" };
+  if (showsAll(view)) return { kind: "all" };
   if (activeTopology && data.topologies.some((t) => t.name === activeTopology)) {
     return { kind: "topology", name: activeTopology };
   }
@@ -119,6 +122,7 @@ export function buildLookup(data: ConnectionsData): ConnLookup {
     databases: new Map(data.databases.map((d) => [d.id, d])),
     ssh: new Map(data.ssh.map((s) => [s.id, s])),
     topologies: new Map(data.topologies.map((t) => [t.name, t])),
+    servers: new Map(data.servers.map((s) => [s.profile_id, s])),
   };
 }
 
@@ -170,7 +174,7 @@ export function scopeContaining(
   // Only the search hides it: keep the scope and clear the search.
   if (query.trim() && drawsRef(filterConnections(data, current, ""), ref)) return { scope: current, clearSearch: true };
   let scope: ConnScope;
-  if (view === "list") scope = { kind: "all" };
+  if (showsAll(view)) scope = { kind: "all" };
   else {
     const home = ref.kind === "topology" ? ref.name
       : ref.kind === "database" ? data.databases.find((d) => d.id === ref.id)?.topology

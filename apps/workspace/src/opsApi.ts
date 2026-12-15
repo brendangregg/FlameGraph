@@ -94,7 +94,7 @@ export type ReplicationReport = Partial<ReceiverGuard> & {
   message: string | null; replica: boolean; statement: string;
   gtid: Facts; settings: Facts; channels: ReplicationChannel[];
   /** Group Replication's own channels, never listed in channels (they are
-   * not asynchronous replication; the Cluster place shows the group). */
+   * not asynchronous replication; Topology's Cluster tab shows the group). */
   group_replication_channels?: string[];
   /** For a server that is not a replica: where its own replication is shown
    * (a Galera provider loaded, or Group Replication configured), never a

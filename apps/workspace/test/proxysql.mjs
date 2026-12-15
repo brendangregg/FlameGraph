@@ -3,7 +3,7 @@
 // stand-in for ProxySQL Admin shaped like the live 3.0.11 lab), mocked plan
 // and action endpoints answering backend-computed plans and results, and the
 // real Python server for the session, saved connections and the Audit log.
-// Covers: the place right after Cluster with its own icon, nothing read until
+// Covers: the place right after Replication with its own icon, nothing read until
 // it is on screen, one read on open, the summary, tiles and tabs, the servers
 // table and inspector (runtime, pool, configuration row, monitor), changes in
 // the inspector only, the review sheet (exact statements, connection, policy,
@@ -230,9 +230,9 @@ try {
   await api("/api/profiles/save", { value: { name: "Plain MySQL", host: "mysql.test", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "" } });
   await page.reload({ waitUntil: "networkidle0" });
 
-  // The place sits right after Cluster with its own glyph, and reads nothing until it is on screen.
+  // The place sits right after Replication (the Cluster place moved into Topology) with its own glyph, and reads nothing until it is on screen.
   const places = await page.$$eval(".main-nav button[data-place]", (els) => els.map((e) => e.dataset.place));
-  assert.equal(places[places.indexOf("cluster") + 1], "proxysql", `ProxySQL follows Cluster: ${places}`);
+  assert.equal(places[places.indexOf("replication") + 1], "proxysql", `ProxySQL follows Replication: ${places}`);
   assert.equal(await page.$eval(nav, (b) => (b.childNodes[1]?.textContent || "").trim()), "ProxySQL");
   const glyphs = await page.$$eval('.main-nav button[data-place="proxysql"] svg path, .main-nav button[data-place="replication"] svg path',
     (els) => els.map((e) => e.getAttribute("d")));

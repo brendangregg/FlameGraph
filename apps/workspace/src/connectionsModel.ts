@@ -1,6 +1,6 @@
 // The shared contract of the Connections area (Home > Connections): the four
 // kinds of connection object and the props of the presentational views that
-// draw them (ConnectionsMap and ConnectionsSections). Connections.tsx builds
+// draw them (ConnectionsGrid, ConnectionsStack and ConnectionsSections). Connections.tsx builds
 // ConnectionsData from saved metadata only; nothing here opens a session.
 import type { ConnectionType } from "./api";
 import type { SshAuth } from "./filesApi";
@@ -109,6 +109,8 @@ export type ConnLookup = {
   databases: Map<string, ConnDatabase>;
   ssh: Map<string, ConnSsh>;
   topologies?: Map<string, ConnTopology>;
+  /** Every server connection, by database connection id (topology readiness counts all members). */
+  servers?: Map<string, ConnServer>;
 };
 
 /** Props of every presentational Connections view. */
@@ -136,7 +138,24 @@ export type ConnViewProps = ConnectionsData & {
   suggestions?: ClusterSuggestion[];
   /** Open the topology editor pre-filled with a cluster's saved database connections. */
   onCreateTopologyFrom?: (suggestion: ClusterSuggestion) => void;
+  /** Grid: show this topology in the Stack view. */
+  onShowStack?: (topology: string) => void;
+  /** Stack: link an SSH connection to this database connection (Remote management). */
+  onLinkSsh?: (profileId: string) => void;
+  /** Use a topology: connect to every member as one connection (the Group connection), on the primary first. */
+  onUseTopology?: (topology: string) => void;
+  /** Open the Topology place's Cluster actions tab for this topology, using it first when it is not in use. */
+  onClusterActions?: (topology: string) => void;
 };
+
+/** A stable string key for a connection reference (data-ckey, selection sets). */
+export function refKey(ref: ConnRef): string {
+  switch (ref.kind) {
+    case "topology": return `topology:${ref.name}`;
+    case "server": return `server:${ref.profile_id}`;
+    default: return `${ref.kind}:${ref.id}`;
+  }
+}
 
 export function sameRef(a: ConnRef | null, b: ConnRef | null): boolean {
   if (!a || !b || a.kind !== b.kind) return false;
@@ -322,11 +341,15 @@ export function topologyRemoteActions(
   members: ConnDatabase[],
   serverByProfileId: ReadonlyMap<string, ConnServer>,
   sshById: ReadonlyMap<string, ConnSsh>,
+  /** Members not read yet, so not known to be cluster nodes or not
+   * (TopologyClusterActions clusterMembership): the whole-cluster commands
+   * wait until a read tells. */
+  unread: ConnDatabase[] = [],
 ): ConnectionsActionEntry<ConnectionsTopologyActionId>[] {
   if (clusterKind !== "galera" && clusterKind !== "pxc") return [];
 
   const noMembersBlocker: ActionBlocker | null =
-    members.length === 0
+    members.length + unread.length === 0
       ? {
           why_not: "This topology has no saved database connections.",
           fix: "Add the cluster's database connections to this topology.",
@@ -362,10 +385,18 @@ export function topologyRemoteActions(
       : null;
 
   const minMembersBlocker: ActionBlocker | null =
-    members.length === 1
+    members.length + unread.length === 1
       ? {
           why_not: "Rolling restart needs at least two members in this topology.",
           fix: "Add all cluster members to this topology before running a rolling restart.",
+        }
+      : null;
+
+  const unreadBlocker: ActionBlocker | null =
+    unread.length > 0
+      ? {
+          why_not: `Not known yet whether these members are cluster nodes: ${unread.map((m) => m.name || m.id).join(", ")}.`,
+          fix: "Read the topology's Map: it tells the cluster's nodes from ProxySQL, Readyset and replicas.",
         }
       : null;
 
@@ -380,11 +411,13 @@ export function topologyRemoteActions(
     noMembersBlocker,
     rollingReadOnlyBlocker,
     minMembersBlocker,
+    unreadBlocker,
     linksBlocker,
   ]);
   const bootstrapBlocker = combineBlockers([
     noMembersBlocker,
     bootstrapReadOnlyBlocker,
+    unreadBlocker,
     linksBlocker,
   ]);
 

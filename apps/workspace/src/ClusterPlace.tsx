@@ -1,6 +1,9 @@
-// The Cluster place: the cluster the connection in use belongs to (MariaDB
+// The cluster view: the cluster the connection in use belongs to (MariaDB
 // Galera Cluster, Galera Cluster for MySQL, Percona XtraDB Cluster, MySQL
-// InnoDB Cluster, Group Replication). Opening it reads; the changes a member
+// InnoDB Cluster, Group Replication). It is no longer a place of its own: the
+// Topology place shows it (ClusterFrame), as its Cluster tab on a topology in
+// use and as the whole place on a single server; "the Cluster place" in the
+// comments below means this view. Opening it reads; the changes a member
 // offers (cluster.py "reviewed actions") sit in its inspector, one home, and
 // go through the reviewed flow (ActionReview.tsx). Summary
 // line, then (when the cluster is not OK) the findings as one compact line
@@ -13,36 +16,24 @@
 // a member "This connection".
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActionGroup as CatalogActionGroup } from "./CatalogActions";
-import { revokeReview, type Connection, type Profile } from "./api";
+import { type Connection, type Profile } from "./api";
 import { connectionKey, connectionLabel, useConnectionReads, type Bound } from "./binding";
 import { useWritePolicy } from "./Connections";
 import { ConnectionGroupBar } from "./ConnectionGroupBar";
 import { ActionResult, useReviewedActions } from "./ActionReview";
 import {
   DataTable, EmptyState, Fields, InspectorContext, InspectorSection, MetricTile, PrerequisiteGate, Segmented,
-  StatusPill, SummaryLine, TileGrid, ToolbarButton, ViewLayout, ViewStatus, useWindowStatus,
+  SummaryLine, TileGrid, ToolbarButton, ViewLayout, ViewStatus, useWindowStatus,
   type Column, type InspectorContent, type InspectorShared, type Selection, type Tone,
 } from "./kit";
-import { lazyComponent } from "./lazy";
 import { useOpenRead, useViewOnScreen } from "./viewOnScreen";
 import { Commands, engineName, plural } from "./OpsShared";
-import {
-  remoteAccessList,
-  remoteActionAcknowledge,
-  remoteActionErrorInfo,
-  remoteActionPlan,
-  type RemoteActionId,
-  type RemoteActionOptions,
-  type RemoteActionPlan,
-  type RemoteActionResult,
-} from "./remoteApi";
 import {
   ageText, blindMember, checkInText, failureText, flowPercent, identityText,
   isGalera, isReadReplica, kindLabel,
   memberNoun, peerReadOnNode, readCluster, readClusterPeers, readClusterWindow, stateWord, utcText, planClusterAction, sendClusterAction,
-  type ClusterAction, type ClusterFailure, type ClusterFinding, type ClusterHostAction, type ClusterHostActionId, type ClusterMember, type ClusterPeer, type ClusterPeersReport,
+  type ClusterAction, type ClusterFailure, type ClusterFinding, type ClusterMember, type ClusterPeer, type ClusterPeersReport,
   type ClusterReport, type ClusterRouter, type ClusterSetCluster, type ClusterSetMember, type ClusterWindowRate, type ClusterWindowReport,
-  type MemberProfileResolution, type RemoteLinksState,
 } from "./clusterApi";
 import {
   ClusterMark, ClusterTopology, GLOSSARY, instanceProfile, matchingProfile, namedGroupProfile, memberAddress, memberEngine,
@@ -50,15 +41,29 @@ import {
 } from "./ClusterTopology";
 import { ClusterSetMap } from "./ClusterSetMap";
 import { ClusterSetActionForm, type ClusterSetFormRequest } from "./ClusterSetActionForm";
-import { ClusterRecovery } from "./ClusterRecovery";
 import { shortcut } from "./platform";
 import "./cluster.css";
 
 export type ClusterTab = "topology" | "members" | "routers";
 
-const RemoteActionSheet = lazyComponent(() =>
-  import("./RemoteActionSheet").then((m) => m.RemoteActionSheet),
-);
+/** The Topology place shows this view: on a topology in use as its Cluster
+ * tab (`tabs`, the Topology sections, take the toolbar and the cluster's own
+ * sections move to the top of the content), and on a single server as the
+ * whole place (`tabs` null: the cluster's sections stay in the toolbar).
+ * `lead` opens the content, above the summary: the topology the server is
+ * saved in, or how to make one. Service commands and Recovery live in
+ * Topology's Cluster actions tab, never here: `onClusterActions` switches to
+ * that tab (set only while the topology has it), and `onRecover` opens the
+ * Recovery advisor (set for a Galera or PXC topology, and for one whose kind
+ * is not read yet, so a stopped cluster never read stays recoverable). */
+export type ClusterFrame = {
+  id: string;
+  title: string;
+  tabs: ReactNode | null;
+  lead?: ReactNode;
+  onClusterActions?: () => void;
+  onRecover?: () => void;
+};
 
 /** A routed zoom keeps its source map until the requested connection reports
  * the named cluster. The request id also distinguishes retries on one route. */
@@ -197,7 +202,7 @@ export function summaryText(report: ClusterReport, stale = false): string {
   return parts.join(" · ");
 }
 
-export function ClusterPlace({ connection, disabled = false, report, onReport, failure = null, onFailure, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision = 0, onZoomCluster }: {
+export function ClusterPlace({ connection, disabled = false, report, onReport, failure = null, onFailure, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision = 0, reportRevision, onZoomCluster, frame }: {
   connection: Connection;
   disabled?: boolean;
   /** Owned by the shell so Server's Refresh all feeds this place and the sidebar. */
@@ -213,10 +218,14 @@ export function ClusterPlace({ connection, disabled = false, report, onReport, f
   onEditGroup?: (name: string) => void;
   /** A successful edit of the active group invalidates its action catalog. */
   groupRevision?: number;
+  /** The groupRevision the shared report was read at (undefined: unknown). */
+  reportRevision?: number;
   /** A ClusterSet card with a saved route asks to zoom into that cluster
    * through the route's saved connection (the coordinator wires the report
    * swap in main.tsx). */
   onZoomCluster?: (profileId: string) => void;
+  /** Shown as a section of another place (the Topology place's Cluster tab). */
+  frame?: ClusterFrame;
 }) {
   const [selectedKey, setSelectedKey] = useState("");
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -245,7 +254,7 @@ export function ClusterPlace({ connection, disabled = false, report, onReport, f
         <ClusterView connection={connection} disabled={disabled} report={report} onReport={onReport}
           failure={failure} onFailure={onFailure} selection={selection} tab={tab} onTab={setTab}
           onOpenProxySql={onOpenProxySql} onOpenReadyset={onOpenReadyset} profiles={profiles} onSwitchConnection={onSwitchConnection}
-          onEditGroup={onEditGroup} groupRevision={groupRevision} onZoomCluster={onZoomCluster} />
+          onEditGroup={onEditGroup} groupRevision={groupRevision} reportRevision={reportRevision} onZoomCluster={onZoomCluster} frame={frame} />
       </div>
     </InspectorContext.Provider>
   );
@@ -461,654 +470,17 @@ function ActionGroup({ list, label, blocked, readBlocked = blocked, planning, bu
   );
 }
 
-function matchProfileHostPort(member: ClusterMember, candidates: Profile[]): Profile[] {
-  if (!member.host) return [];
-  const host = member.host.trim().toLowerCase();
-  const port = member.port || 3306;
-  return candidates.filter(
-    (p) => p.host.trim().toLowerCase() === host && (p.port || 3306) === port,
-  );
-}
-
-function profileRecordedUuid(p: Profile, galera: boolean): string | null {
-  const id = p.topology_identity;
-  if (!id || typeof id !== "object") return null;
-  const raw = galera ? id.wsrep_node_uuid : id.server_uuid;
-  return typeof raw === "string" && raw ? raw : null;
-}
-
-/** Resolve which saved Profile a ClusterMember maps to under topology consent. */
-export function resolveMemberProfile({
-  report,
-  member,
-  connection,
-  profiles,
-  peerProfileId,
-}: {
-  report: Pick<ClusterReport, "kind" | "members">;
-  member: ClusterMember;
-  connection: Pick<Connection, "profile_id" | "name" | "group_name" | "read_only">;
-  profiles?: Profile[];
-  peerProfileId?: string | null;
-}): MemberProfileResolution {
-  const groupName = (connection.group_name || "").trim();
-  const galera = isGalera(report);
-
-  if (member.local) {
-    const pid = (connection.profile_id || "").trim();
-    if (!pid) return { kind: "unsaved" };
-    const found = profiles?.find((p) => p.id === pid);
-    return {
-      kind: "resolved",
-      profileId: pid,
-      profileName: found?.name || connection.name || member.name,
-      readOnly: Boolean(connection.read_only || found?.read_only),
-    };
-  }
-
-  if (!groupName) {
-    const local = report.members.find((m) => m.local);
-    const localLabel = local?.name || connection.name || "this connection";
-    const candidates = matchProfileHostPort(member, profiles || []);
-    return {
-      kind: "not_local",
-      localLabel,
-      switchProfile: candidates.length === 1 ? candidates[0] : null,
-    };
-  }
-
-  const groupProfiles = (profiles || []).filter((p) => (p.group || "").trim() === groupName);
-
-  if (peerProfileId) {
-    const peerProfile = groupProfiles.find((p) => p.id === peerProfileId);
-    if (peerProfile) {
-      return {
-        kind: "resolved",
-        profileId: peerProfile.id,
-        profileName: peerProfile.name || peerProfile.id,
-        readOnly: Boolean(peerProfile.read_only),
-      };
-    }
-  }
-
-  const actionTarget = member.actions?.find(
-    (a) => a.scope === "member" && a.id !== "rejoin_instance" && a.target?.profile_id,
-  )?.target;
-  if (actionTarget?.profile_id) {
-    const routed = groupProfiles.find((p) => p.id === actionTarget.profile_id);
-    if (routed) {
-      return {
-        kind: "resolved",
-        profileId: routed.id,
-        profileName: routed.name || routed.id,
-        readOnly: Boolean(routed.read_only),
-      };
-    }
-    if (!profiles) {
-      return {
-        kind: "resolved",
-        profileId: actionTarget.profile_id,
-        profileName: actionTarget.member_name || member.name,
-        readOnly: false,
-      };
-    }
-  }
-
-  if (member.uuid) {
-    const uuidMatches = groupProfiles.filter(
-      (p) => profileRecordedUuid(p, galera) === member.uuid,
-    );
-    if (uuidMatches.length === 1) {
-      const p = uuidMatches[0];
-      return {
-        kind: "resolved",
-        profileId: p.id,
-        profileName: p.name || p.id,
-        readOnly: Boolean(p.read_only),
-      };
-    }
-    if (uuidMatches.length > 1) {
-      return {
-        kind: "ambiguous",
-        names: uuidMatches.map((p) => p.name || p.id).sort(),
-      };
-    }
-  }
-
-  const hostMatches = matchProfileHostPort(member, groupProfiles).filter((p) => {
-    const recorded = profileRecordedUuid(p, galera);
-    return !recorded || !member.uuid || recorded === member.uuid;
-  });
-  if (hostMatches.length === 1) {
-    const p = hostMatches[0];
-    return {
-      kind: "resolved",
-      profileId: p.id,
-      profileName: p.name || p.id,
-      readOnly: Boolean(p.read_only),
-    };
-  }
-  if (hostMatches.length > 1) {
-    return {
-      kind: "ambiguous",
-      names: hostMatches.map((p) => p.name || p.id).sort(),
-    };
-  }
-
-  return { kind: "no_profile" };
-}
-
-export function remoteLinkDisabledReason(
-  profileId: string,
-  profileName: string,
-  linksState: RemoteLinksState,
-): { why_not: string; fix: string } | null {
-  if (linksState.status === "idle" || linksState.status === "loading") {
-    return {
-      why_not: "Reading Remote management links.",
-      fix: "Wait a moment for saved SSH links to finish loading.",
-    };
-  }
-  if (linksState.status === "error") {
-    return {
-      why_not: linksState.error || "Remote management links could not be read.",
-      fix: "Refresh Cluster, or check Remote management in Connections.",
-    };
-  }
-  const link = linksState.links.find((l) => l.profile_id === profileId);
-  if (!link) {
-    return {
-      why_not: `No SSH connection is linked to ${profileName}.`,
-      fix: `Open Connections, select ${profileName}, and link an SSH connection under Remote management.`,
-    };
-  }
-  if (link.state === "stale") {
-    return {
-      why_not: `The saved database endpoint for ${profileName} changed after its SSH link was saved.`,
-      fix: `Open Connections, select ${profileName}, and save the SSH link again under Remote management.`,
-    };
-  }
-  if (link.state === "missing") {
-    return {
-      why_not: `The SSH connection linked to ${profileName} no longer exists.`,
-      fix: `Open Connections, select ${profileName}, and link an existing SSH connection under Remote management.`,
-    };
-  }
-  return null;
-}
-
-/** Build the Host service action group for a ClusterMember inspector. */
-export function memberHostActions({
-  report,
-  member,
-  connection,
-  profiles,
-  linksState,
-  peerProfileId,
-}: {
-  report: Pick<ClusterReport, "available" | "kind" | "members">;
-  member: ClusterMember;
-  connection: Pick<Connection, "profile_id" | "name" | "group_name" | "read_only">;
-  profiles?: Profile[];
-  linksState: RemoteLinksState;
-  peerProfileId?: string | null;
-}): ClusterHostAction[] {
-  if (!report.available) return [];
-  const galera = isGalera(report);
-  const ic = report.kind === "innodb_cluster";
-  if (!galera && !ic) return [];
-
-  const groupName = (connection.group_name || "").trim();
-  const defs: {
-    id: ClusterHostActionId;
-    label: string;
-    remoteAction: RemoteActionId;
-    description: string;
-    /** Why this one action is off even when the member's host link is fine. */
-    whyNot?: string;
-    fix?: string;
-  }[] = galera
-    ? [
-        {
-          id: "host_service_restart",
-          label: "Restart service…",
-          remoteAction: "service_restart",
-          description: "Restarts this node's database systemd service over pinned SSH with passwordless sudo.",
-        },
-        {
-          id: "host_service_stop",
-          label: "Stop service…",
-          remoteAction: "service_stop",
-          description: "Stops this node's database systemd service over pinned SSH after checking cluster quorum.",
-        },
-        {
-          id: "host_galera_rejoin",
-          label: "Start / Rejoin…",
-          // Service Start refuses a Galera member (it skips the rejoin checks):
-          // rejoin needs a Primary Synced peer from the node's topology.
-          remoteAction: "galera_rejoin",
-          description: "Starts a stopped Galera node over SSH and verifies it rejoins the Primary component.",
-          ...(groupName
-            ? {}
-            : {
-                whyNot: "Start / Rejoin checks a Primary Synced peer in this node's topology, and this connection is not opened as a topology.",
-                fix: "Open the node through its saved topology, then use Start / Rejoin.",
-              }),
-        },
-      ]
-    : [
-        {
-          id: "host_ic_restart_member",
-          label: "Restart member…",
-          remoteAction: "ic_restart_member",
-          description: "Restarts this InnoDB Cluster member's systemd service over SSH with quorum and rejoin checks.",
-        },
-      ];
-
-  let whyNot: string | null = null;
-  let fix: string | null = null;
-  let profileId: string | null = null;
-  let profileName: string | null = null;
-  let switchProfile: Profile | null = null;
-  let suggestEditGroup = false;
-
-  if (ic && isReadReplica(member)) {
-    whyNot = `${member.name} is a read replica, not a Group Replication member.`;
-    fix = "Choose a Group Replication member.";
-  } else {
-    const res = resolveMemberProfile({ report, member, connection, profiles, peerProfileId });
-    if (res.kind === "unsaved") {
-      whyNot = "Save this database connection before running host service actions.";
-      fix = "Save the connection and link an SSH connection in Remote management.";
-    } else if (res.kind === "not_local") {
-      whyNot = `This connection is to ${res.localLabel}, not ${member.name}.`;
-      switchProfile = res.switchProfile;
-      fix = res.switchProfile
-        ? `Use ${res.switchProfile.name} or open a topology that includes ${member.name}.`
-        : `Open a topology that includes ${member.name}, or connect to it directly.`;
-    } else if (res.kind === "ambiguous") {
-      whyNot = `${res.names.join(" and ")} both match ${member.name} in topology ${groupName}.`;
-      fix = `Keep only one saved connection for ${member.name} in ${groupName}.`;
-      suggestEditGroup = true;
-    } else if (res.kind === "no_profile") {
-      whyNot = `No saved connection in topology ${groupName} matches ${member.name}.`;
-      fix = `Add a saved connection for ${member.name} to ${groupName} and link an SSH connection in Remote management.`;
-      suggestEditGroup = true;
-    } else {
-      profileId = res.profileId;
-      profileName = res.profileName;
-      if (res.readOnly) {
-        whyNot = `${res.profileName} is read-only in myflames, so host actions are refused.`;
-        fix = `Turn off Read-only in ${res.profileName}'s settings.`;
-      } else {
-        const linkIssue = remoteLinkDisabledReason(res.profileId, res.profileName, linksState);
-        if (linkIssue) {
-          whyNot = linkIssue.why_not;
-          fix = linkIssue.fix;
-        }
-      }
-    }
-  }
-
-  return defs.map((d) => ({
-    id: d.id,
-    label: d.label,
-    scope: "member",
-    danger: true,
-    description: d.description,
-    enabled: !whyNot && !d.whyNot,
-    why_not: whyNot || d.whyNot || null,
-    fix: whyNot ? fix : d.fix || fix,
-    remoteAction: d.remoteAction,
-    profileId,
-    profileName,
-    switchProfile,
-    suggestEditGroup,
-  }));
-}
-
-/** Build the Galera/PXC overview host action group (Rolling restart and Bootstrap Primary). */
-export function galeraOverviewHostActions({
-  report,
-  connection,
-  profiles,
-  linksState,
-}: {
-  report: Pick<ClusterReport, "available" | "kind" | "cluster">;
-  connection: Pick<Connection, "profile_id" | "name" | "group_name">;
-  profiles?: Profile[];
-  linksState: RemoteLinksState;
-}): ClusterHostAction[] {
-  if (!report.available || !isGalera(report)) return [];
-  const groupName = (connection.group_name || "").trim();
-  const activeProfileId = (connection.profile_id || "").trim() || null;
-  const groupProfiles = groupName
-    ? (profiles || []).filter((p) => (p.group || "").trim() === groupName)
-    : [];
-  const nonPrimary = !!report.cluster.component && report.cluster.component !== "Primary";
-
-  // 1. Rolling restart…
-  let rollWhy: string | null = null;
-  let rollFix: string | null = null;
-  let rollSuggestRecovery = false;
-  let rollSuggestEditGroup = false;
-
-  if (!groupName) {
-    rollWhy = "Rolling restart requires a saved topology connection.";
-    rollFix = "Open a topology that includes every Galera node, then try again.";
-  } else if (!activeProfileId) {
-    rollWhy = "Save this database connection before running a rolling restart.";
-    rollFix = "Save every topology connection and link SSH in Remote management.";
-  } else if (nonPrimary) {
-    rollWhy = `This cluster is in a ${report.cluster.component} component without a Primary view.`;
-    rollFix = "Restore a Primary component or use the Recovery advisor before running a rolling restart.";
-    rollSuggestRecovery = true;
-  } else {
-    const checkList = groupProfiles.length > 0
-      ? groupProfiles
-      : [{ id: activeProfileId, name: connection.name || activeProfileId, read_only: false } as Profile];
-    const readOnlyMember = checkList.find((p) => p.read_only === true);
-    if (readOnlyMember) {
-      const mName = readOnlyMember.name || readOnlyMember.id;
-      rollWhy = `Member ${mName} is read-only in myflames, so rolling restart is refused.`;
-      rollFix = `Turn off Read-only on every member of topology ${groupName}.`;
-    } else if (linksState.status === "idle" || linksState.status === "loading") {
-      rollWhy = "Reading Remote management links.";
-      rollFix = "Wait a moment for saved SSH links to finish loading.";
-    } else if (linksState.status === "error") {
-      rollWhy = linksState.error || "Remote management links could not be read.";
-      rollFix = "Refresh Cluster, or check Remote management in Connections.";
-    } else {
-      const linkProblems: string[] = [];
-      for (const p of checkList) {
-        const mName = p.name || p.id;
-        const link = linksState.links.find((l) => l.profile_id === p.id);
-        if (!link) linkProblems.push(`missing on ${mName}`);
-        else if (link.state === "stale") linkProblems.push(`stale on ${mName}`);
-        else if (link.state === "missing") linkProblems.push(`SSH missing on ${mName}`);
-      }
-      if (linkProblems.length > 0) {
-        rollWhy = `Rolling restart requires a valid Remote management SSH link for every topology member (${linkProblems.join("; ")}).`;
-        rollFix = "Open Connections and link or re-save an SSH connection under Remote management for each listed member.";
-        rollSuggestEditGroup = true;
-      }
-    }
-  }
-
-  // 2. Bootstrap Primary… (links to Recovery advisor when stopped or non-Primary)
-  let bootWhy: string | null = null;
-  let bootFix: string | null = null;
-  if (!groupName) {
-    bootWhy = "Bootstrapping compares every node, so it requires a saved topology connection.";
-    bootFix = "Open a topology that includes every Galera node, then use the Recovery advisor.";
-  } else if (!nonPrimary) {
-    bootWhy = "This cluster already has a Primary component.";
-    bootFix = "Bootstrap Primary applies only when the cluster is stopped or non-Primary. Use the Recovery advisor then.";
-  }
-
-  return [
-    {
-      id: "host_galera_rolling_restart",
-      label: "Rolling restart…",
-      scope: "overview",
-      danger: true,
-      description: "Restarts every Galera node sequentially, waiting for Primary Synced before moving to the next node.",
-      enabled: !rollWhy,
-      why_not: rollWhy,
-      fix: rollFix,
-      remoteAction: "galera_rolling_restart",
-      profileId: activeProfileId,
-      profileName: groupName || connection.name || null,
-      suggestEditGroup: rollSuggestEditGroup,
-      suggestRecovery: rollSuggestRecovery,
-    },
-    {
-      id: "host_galera_bootstrap",
-      label: "Bootstrap Primary…",
-      scope: "overview",
-      danger: true,
-      description: nonPrimary && groupName
-        ? "Opens the Recovery advisor to compare every node and bootstrap a Primary component."
-        : "Bootstraps a Primary component when the cluster is stopped or non-Primary through the Recovery advisor.",
-      enabled: !bootWhy,
-      why_not: bootWhy,
-      fix: bootFix,
-      remoteAction: "open_recovery",
-      profileId: activeProfileId,
-      profileName: groupName || connection.name || null,
-      suggestRecovery: nonPrimary && !!groupName,
-    },
-  ];
-}
-
-export function isKnownGaleraTopology(groupName: string | undefined, profiles?: Profile[]): boolean {
-  const name = (groupName || "").trim();
-  if (!name || !profiles?.length) return false;
-  const members = profiles.filter((p) => (p.group || "").trim() === name);
-  return members.some((p) => {
-    const id = p.topology_identity;
-    return Boolean(id && (id.cluster_kind === "galera" || id.cluster_kind === "pxc" || id.wsrep_cluster_uuid));
-  });
-}
-
-function HostActionGroup({
-  list,
-  label,
-  blocked,
-  planning,
-  busy,
-  onStart,
-  onSwitchConnection,
-  groupName,
-  onEditGroup,
-  onOpenRecovery,
-}: {
-  list: ClusterHostAction[];
-  label: string;
-  blocked: string;
-  planning: string;
-  busy: boolean;
-  onStart: (a: ClusterHostAction) => void;
-  onSwitchConnection?: (id: string) => void;
-  groupName?: string;
-  onEditGroup?: (name: string) => void;
-  onOpenRecovery?: () => void;
-}) {
-  return (
-    <CatalogActionGroup
-      list={list}
-      label={label}
-      blocked={blocked}
-      planning={planning}
-      busy={busy}
-      onStart={onStart}
-      slot={(a) => {
-        const useProfile = !a.enabled ? a.switchProfile : null;
-        const canEditGroup = !a.enabled && a.suggestEditGroup && !!groupName && !!onEditGroup;
-        const canOpenRecovery = !a.enabled && a.suggestRecovery && !!onOpenRecovery;
-        if (!useProfile && !canEditGroup && !canOpenRecovery) return null;
-        return {
-          hasReason: true,
-          content: (
-            <>
-              {canEditGroup && onEditGroup && groupName && (
-                <button type="button" className="text-button cluster-edit-group" onClick={() => onEditGroup(groupName)}>
-                  Edit topology…
-                </button>
-              )}
-              {useProfile && onSwitchConnection && (
-                <button type="button" className="text-button cluster-use-node" onClick={() => onSwitchConnection(useProfile.id)}>
-                  Use {useProfile.name}
-                </button>
-              )}
-              {canOpenRecovery && onOpenRecovery && (
-                <button type="button" className="text-button" onClick={onOpenRecovery}>
-                  Open Recovery advisor…
-                </button>
-              )}
-            </>
-          ),
-        };
-      }}
-    />
-  );
-}
-
-type HostPlanError = {
-  key: string;
-  source: "overview" | "member";
-  memberKey?: string;
-  profileId: string;
-  message: string;
-  code: string;
-  fix: string | null;
-  sudoers_line: string | null;
-};
-
-type HostOutcomeRecord = {
-  key: string;
-  source: "overview" | "member";
-  memberKey?: string;
-  plan: RemoteActionPlan;
-  result: RemoteActionResult;
-};
-
-/** The status mark kept after the review sheet closes, in the order the sheet's
- * outcome summary uses: a failed verification is checked before any Done label.
- * Phase 2 returns status failed, ic_restart_member status done with outcome
- * failed; the command itself exited 0 in both. */
-export function hostOutcomeMark(result: RemoteActionResult): { tone: Tone; label: string } {
-  if (result.status === "done" && result.steps.some((s) => s.verification?.state === "failed")) {
-    return { tone: "problem", label: "Failed" };
-  }
-  if (result.status === "done") {
-    if (result.steps.some((s) => s.verification?.state === "joining")) {
-      return { tone: "watch", label: "Done (still syncing)" };
-    }
-    if (result.steps.some((s) => s.verification && s.verification.state !== "verified")) {
-      return { tone: "watch", label: "Done (not fully verified)" };
-    }
-    return { tone: "ok", label: "Done" };
-  }
-  if (result.status === "unknown") return { tone: "watch", label: "Outcome unknown" };
-  if (result.status === "partial") return { tone: "problem", label: "Partial" };
-  if (result.status === "refused") return { tone: "unknown", label: "Nothing sent" };
-  return { tone: "problem", label: "Failed" };
-}
-
-function rollingOutcomeLine(plan: RemoteActionPlan, result: RemoteActionResult): string {
-  const isRolling = plan.action === "galera_rolling_restart" || plan.commands.length > 1;
-  if (!isRolling || (result.status !== "partial" && result.status !== "unknown")) return "";
-  const ran: string[] = [];
-  const unknown: string[] = [];
-  const notSent: string[] = [];
-  plan.commands.forEach((cmd, idx) => {
-    const step = result.steps.find((s) => s.profile_id && s.profile_id === cmd.profile_id) || result.steps[idx];
-    const outcome = step?.outcome || (result.status === "unknown" ? "unknown" : "not_sent");
-    const reason = (step?.reason || step?.verification?.detail || "").trim();
-    if (outcome === "ok" || outcome === "error") {
-      ran.push(`${cmd.profile_name} (${outcome === "error" ? `failed${reason ? `: ${reason}` : ""}` : step?.verification?.state === "verified" ? "verified" : reason || "ran"})`);
-    } else if (outcome === "unknown") {
-      unknown.push(`${cmd.profile_name}${reason ? ` (${reason})` : ""}`);
-    } else {
-      notSent.push(`${cmd.profile_name}${reason ? ` (${reason})` : ""}`);
-    }
-  });
-  return [
-    ran.length ? `Ran: ${ran.join(", ")}` : "Ran: none",
-    unknown.length ? `Unknown: ${unknown.join(", ")}` : "",
-    notSent.length ? `Did not run: ${notSent.join(", ")}` : "",
-  ].filter(Boolean).join(". ") + ".";
-}
-
-function HostActionFeedback({
-  error,
-  ackBusy,
-  ackNotice,
-  outcome,
-  onAcknowledge,
-  onDismissOutcome,
-}: {
-  error: HostPlanError | null;
-  ackBusy: boolean;
-  ackNotice: string;
-  outcome: HostOutcomeRecord | null;
-  onAcknowledge: (profileId: string) => void;
-  onDismissOutcome: () => void;
-}) {
-  const mark = outcome ? hostOutcomeMark(outcome.result) : null;
-  const rollingLine = outcome ? rollingOutcomeLine(outcome.plan, outcome.result) : "";
-  return (
-    <>
-      {error && (
-        <div className="service-action-refusal" role="alert" data-error-code={error.code || undefined}>
-          <p className="form-error">{error.message}</p>
-          {error.fix && <p className="hint">{error.fix}</p>}
-          {error.sudoers_line && <Commands text={error.sudoers_line} label="sudoers entry for host action" />}
-          {error.code === "pending_audit" && (
-            <div className="service-section-actions">
-              <button
-                type="button"
-                className="button"
-                disabled={ackBusy}
-                onClick={() => onAcknowledge(error.profileId)}
-              >
-                {ackBusy ? "Acknowledging…" : "Acknowledge unknown outcome"}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-      {ackNotice && (
-        <p className="hint service-action-notice" role="status">
-          {ackNotice}
-        </p>
-      )}
-      {outcome && mark && !error && (
-        <div className="service-action-outcome" role="status" data-action-status={outcome.result.status}>
-          <StatusPill tone={mark.tone} label={mark.label} />
-          <span className="service-action-outcome-text">
-            {outcome.result.message}
-            {rollingLine ? ` ${rollingLine}` : ""}
-          </span>
-          <button type="button" className="text-button" onClick={onDismissOutcome}>
-            Dismiss
-          </button>
-        </div>
-      )}
-    </>
-  );
-}
-
-function ClusterView({ connection, disabled, report: incomingBound, onReport, failure, onFailure, selection, tab, onTab, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision, onZoomCluster }: {
+function ClusterView({ connection, disabled, report: incomingBound, onReport, failure, onFailure, selection, tab, onTab, onOpenProxySql, onOpenReadyset, profiles, onSwitchConnection, onEditGroup, groupRevision, reportRevision, onZoomCluster, frame }: {
   connection: Connection; disabled: boolean; report: Bound<ClusterReport> | null;
   onReport: (report: Bound<ClusterReport>) => void; failure: ClusterFailure | null; onFailure?: (key: string, message: string) => void;
   selection: Selection; tab: ClusterTab; onTab: (tab: ClusterTab) => void;
   onOpenProxySql?: () => void; onOpenReadyset?: () => void; profiles?: Profile[]; onSwitchConnection?: (id: string) => void;
-  onEditGroup?: (name: string) => void; groupRevision: number;
+  onEditGroup?: (name: string) => void; groupRevision: number; reportRevision?: number;
   onZoomCluster?: (profileId: string) => void;
+  frame?: ClusterFrame;
 }) {
   const reads = useConnectionReads(connection);
   const onScreen = useViewOnScreen();
-  // The Recovery advisor panel (galera-recovery-1.0), opened from the failure
-  // state's "Recover a stopped cluster…" or the actions band's "Recovery
-  // advisor…". Nothing is requested before that click; the panel collects.
-  const [recoveryOpen, setRecoveryOpen] = useState(false);
-  const [remoteLinks, setRemoteLinks] = useState<RemoteLinksState>({ status: "idle", links: [] });
-  const [linksNonce, setLinksNonce] = useState(0);
-  const [planningHost, setPlanningHost] = useState("");
-  const [activeHostPlan, setActiveHostPlan] = useState<{
-    key: string;
-    connection: Connection;
-    plan: RemoteActionPlan;
-    options?: RemoteActionOptions;
-    source: "overview" | "member";
-    memberKey?: string;
-  } | null>(null);
-  const [hostPlanError, setHostPlanError] = useState<HostPlanError | null>(null);
-  const [hostAckBusy, setHostAckBusy] = useState(false);
-  const [hostAckNotice, setHostAckNotice] = useState<{ key: string; text: string } | null>(null);
-  const [lastHostOutcome, setLastHostOutcome] = useState<HostOutcomeRecord | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -1270,8 +642,9 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
   const peerAbort = useRef<AbortController | null>(null);
   const peerRequested = useRef<string | null>(null);
   async function readPeers() {
-    // Single flight per connection.
-    if (reads.currentKey() !== reads.key || disabled || !connection.group_name || peerAbort.current) return;
+    // Single flight per connection; never from a view Topology unmounted (a
+    // switch to another topology or a single server keeps no old view).
+    if (!mountedRef.current || reads.currentKey() !== reads.key || disabled || !connection.group_name || peerAbort.current) return;
     const controller = new AbortController();
     peerAbort.current = controller;
     const key = reads.key;
@@ -1324,8 +697,8 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
   const windowAbort = useRef<AbortController | null>(null);
   const windowRequested = useRef<string | null>(null);
   async function readWindow() {
-    // Single flight per connection.
-    if (reads.currentKey() !== reads.key || disabled || windowAbort.current) return;
+    // Single flight per connection; never from an unmounted view.
+    if (!mountedRef.current || reads.currentKey() !== reads.key || disabled || windowAbort.current) return;
     const controller = new AbortController();
     windowAbort.current = controller;
     const key = reads.key;
@@ -1383,7 +756,9 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
     if (disabled) return;
     const key = reads.key;
     const read = await reads.run("cluster", "Reading the cluster…", readCluster, onReport, { force, onError: (message) => onFailure?.(reads.key, message) });
-    if (reads.currentKey() !== key) return;
+    // Unmounted meanwhile (Topology switched to another topology or a single
+    // server): the old view starts nothing, its key ref still names the old connection.
+    if (!mountedRef.current || reads.currentKey() !== key) return;
     // The health window follows only the place's own report reads (Refresh,
     // Retry) on an available Galera or PXC report.
     if (peers === "after-report" && read && read.report.available && isGalera(read.report)) restartWindow();
@@ -1414,36 +789,6 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
     void load(true);
   }, [zoom?.id, zoomPending, waitingForConnection, disabled, reads.key]);
   const policy = useWritePolicy();
-  const currentKeyRef = useRef(reads.key);
-  currentKeyRef.current = reads.key;
-  useEffect(() => {
-    setActiveHostPlan((cur) => (cur && cur.key !== reads.key ? null : cur));
-    setHostPlanError((cur) => (cur && cur.key !== reads.key ? null : cur));
-    setHostAckNotice(null);
-  }, [reads.key]);
-  useEffect(() => {
-    if (!onScreen || disabled) return;
-    const controller = new AbortController();
-    setRemoteLinks((prev) => ({ status: "loading", links: prev.links }));
-    remoteAccessList(controller.signal).then(
-      (res) => {
-        if (controller.signal.aborted || !mountedRef.current) return;
-        setRemoteLinks({
-          status: "ready",
-          links: Array.isArray(res?.links) ? res.links : [],
-        });
-      },
-      (err) => {
-        if (controller.signal.aborted || !mountedRef.current) return;
-        setRemoteLinks({
-          status: "error",
-          links: [],
-          error: (err as Error).message || "Remote management links could not be read.",
-        });
-      },
-    );
-    return () => controller.abort();
-  }, [onScreen, disabled, reads.key, groupRevision, profiles, linksNonce]);
   // ActionReview strips the token into a separate send argument. Keep the
   // clicked catalog route with that token, outside the signed plan, so a
   // refresh or another selection cannot redirect the reviewed action.
@@ -1457,13 +802,20 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
     // partial or unknown outcome).
     onSent: (result) => { void load(true, result.status === "done" ? "after-action" : "no"); },
   });
-  const seenGroupRevision = useRef(0);
-  const groupChanged = seenGroupRevision.current !== groupRevision;
+  // Topology mounts this view again after a switch or an edit: it reads again
+  // on mount only when the shared report of this connection predates the
+  // last topology edit (a fresh one, Refresh all's say, stands).
+  const seenGroupRevision = useRef(incomingBound && incomingBound.key === reads.key && reportRevision !== undefined
+    ? reportRevision : groupRevision);
+  const freshReport = !!incomingBound && incomingBound.key === reads.key && reportRevision !== undefined && reportRevision >= groupRevision;
+  const groupChanged = seenGroupRevision.current !== groupRevision && !freshReport;
   useEffect(() => {
-    if (!groupChanged || !onScreen || disabled) return;
+    if (seenGroupRevision.current === groupRevision) return;
+    if (freshReport) { seenGroupRevision.current = groupRevision; return; }
+    if (!onScreen || disabled) return;
     seenGroupRevision.current = groupRevision;
     void load(true);
-  }, [groupRevision, groupChanged, onScreen, disabled, reads.key]);
+  }, [groupRevision, freshReport, onScreen, disabled, reads.key]);
   // Reads when the place opens on screen, once per connection (viewOnScreen.ts).
   useOpenRead({ key: reads.key, reportKey: bound?.key, ready: !disabled, busy: groupChanged || !!reads.loading || reads.running(), read: () => { void load(); } });
 
@@ -1643,143 +995,17 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
     </div>
   ) : null;
   const setRouters = zoomKind === "metadata" && zoom ? (cs?.routers || []).filter((r) => !r.cluster_name || r.cluster_name === zoom.name) : [];
-  async function startHostAction(a: ClusterHostAction, source: "overview" | "member", memberKey?: string) {
-    if (changeBlock || planningHost || activeHostPlan || actions.busy || reads.loading || !a.enabled) return;
-    if (a.remoteAction === "open_recovery") {
-      if (connection.group_name && !stale) setRecoveryOpen(true);
-      return;
-    }
-    const targetProfileId = a.profileId;
-    if (!targetProfileId) return;
-    const reqKey = reads.key;
-    const reqConn = { ...connection };
-    const options: RemoteActionOptions = {};
-    setPlanningHost(a.id);
-    setHostPlanError(null);
-    setHostAckNotice(null);
-    setLastHostOutcome(null);
-    try {
-      const plan = await remoteActionPlan({
-        connection: reqConn,
-        profile_id: targetProfileId,
-        action: a.remoteAction,
-        options,
-      });
-      if (!mountedRef.current || currentKeyRef.current !== reqKey) {
-        revokeReview(plan.review_token);
-        return;
-      }
-      setActiveHostPlan({ key: reqKey, connection: reqConn, plan, options, source, memberKey });
-    } catch (err) {
-      if (!mountedRef.current || currentKeyRef.current !== reqKey) return;
-      const info = remoteActionErrorInfo(err);
-      setHostPlanError({
-        key: reqKey,
-        source,
-        memberKey,
-        profileId: targetProfileId,
-        message: info.message,
-        code: info.code,
-        fix: info.fix,
-        sudoers_line: info.sudoers_line,
-      });
-    } finally {
-      if (mountedRef.current && currentKeyRef.current === reqKey) {
-        setPlanningHost("");
-      }
-    }
-  }
-  async function acknowledgeHostPending(profileId: string) {
-    if (!profileId || hostAckBusy) return;
-    const reqKey = reads.key;
-    setHostAckBusy(true);
-    setHostAckNotice(null);
-    try {
-      const ack = await remoteActionAcknowledge({ connection, profile_id: profileId });
-      if (!mountedRef.current || currentKeyRef.current !== reqKey) return;
-      setHostPlanError(null);
-      setHostAckNotice({
-        key: reqKey,
-        text: `Recorded unknown outcome for audit ${String(ack.audit_id)}. You can plan an action again.`,
-      });
-      setLinksNonce((n) => n + 1);
-    } catch (err) {
-      if (!mountedRef.current || currentKeyRef.current !== reqKey) return;
-      const info = remoteActionErrorInfo(err);
-      setHostPlanError((cur) => ({
-        key: reqKey,
-        source: cur?.source || "member",
-        memberKey: cur?.memberKey,
-        profileId,
-        message: info.message,
-        code: info.code,
-        fix: info.fix,
-        sudoers_line: info.sudoers_line,
-      }));
-    } finally {
-      if (mountedRef.current) setHostAckBusy(false);
-    }
-  }
-  const activeHostError = hostPlanError && hostPlanError.key === reads.key ? hostPlanError : null;
-  const activeHostOutcome = lastHostOutcome && lastHostOutcome.key === reads.key ? lastHostOutcome : null;
-  const activeHostAckNotice = hostAckNotice && hostAckNotice.key === reads.key ? hostAckNotice.text : "";
-  const galeraHostOverview = useMemo(
-    () =>
-      report
-        ? galeraOverviewHostActions({
-            report,
-            connection,
-            profiles: stale ? undefined : profiles,
-            linksState: remoteLinks,
-          })
-        : [],
-    [report, connection, stale, profiles, remoteLinks],
-  );
+  const openClusterActions = !stale ? frame?.onClusterActions : undefined;
+  const openRecovery = !stale ? frame?.onRecover : undefined;
   const memberActions = (m: ClusterMember): ReactNode => (m.actions || []).length && report ? (
     <ActionGroup list={gateUngroupedRoutes(m.actions, connection.group_name, stale ? undefined : profiles)} label={`Changes for ${m.name}`} blocked={changeBlock} planning={actions.planning}
-      busy={actions.busy || !!planningHost || !!activeHostPlan} onStart={start} report={report} profiles={stale ? undefined : profiles}
+      busy={actions.busy} onStart={start} report={report} profiles={stale ? undefined : profiles}
       onSwitchConnection={stale ? undefined : onSwitchConnection} groupName={connection.group_name}
       onEditGroup={stale ? undefined : onEditGroup} />
   ) : undefined;
   const chosenPeer = chosenMember ? peerOf(chosenMember) : undefined;
-  const memberHostSection = (m: ClusterMember, peer?: ClusterPeer): ReactNode => {
-    if (!report) return null;
-    const hostList = memberHostActions({
-      report,
-      member: m,
-      connection,
-      profiles: stale ? undefined : profiles,
-      linksState: remoteLinks,
-      peerProfileId: peer?.profile_id ?? null,
-    });
-    if (!hostList.length) return null;
-    return (
-      <InspectorSection title="Host service">
-        <HostActionGroup
-          list={hostList}
-          label={`Host service for ${m.name}`}
-          blocked={changeBlock}
-          planning={planningHost}
-          busy={actions.busy || !!planningHost || !!activeHostPlan}
-          onStart={(a) => void startHostAction(a, "member", m.key)}
-          onSwitchConnection={stale ? undefined : onSwitchConnection}
-          groupName={connection.group_name}
-          onEditGroup={stale ? undefined : onEditGroup}
-          onOpenRecovery={!stale && !!connection.group_name ? () => setRecoveryOpen(true) : undefined}
-        />
-        <HostActionFeedback
-          error={activeHostError && activeHostError.source === "member" && activeHostError.memberKey === m.key ? activeHostError : null}
-          ackBusy={hostAckBusy}
-          ackNotice={activeHostAckNotice}
-          outcome={activeHostOutcome && activeHostOutcome.source === "member" && activeHostOutcome.memberKey === m.key ? activeHostOutcome : null}
-          onAcknowledge={(pid) => void acknowledgeHostPending(pid)}
-          onDismissOutcome={() => setLastHostOutcome(null)}
-        />
-      </InspectorSection>
-    );
-  };
   const content: InspectorContent | null = report && chosenMember
-    ? memberInspector(report, chosenMember, stale ? bound?.label || "" : null, memberActions(chosenMember), chosenPeer, memberHostSection(chosenMember, chosenPeer))
+    ? memberInspector(report, chosenMember, stale ? bound?.label || "" : null, memberActions(chosenMember), chosenPeer, openClusterActions)
     : report && chosenRouter ? routerInspector(chosenRouter, routerKey(chosenRouter, routerIndex)) : null;
 
   const memberColumns: Column<ClusterMember>[] = [
@@ -1894,23 +1120,24 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
   // the workspace): Galera and PXC Nodes, Group Replication Members and
   // Routers have different columns, so each has its own id and instance.
   const membersTable = galera ? "cluster.nodes" : "cluster.members";
+  const sections = isCluster ? (
+    <Segmented<ClusterTab>
+      label="Cluster sections"
+      value={shownTab}
+      onChange={onTab}
+      options={[
+        { value: "topology", label: frame ? "Overview" : "Topology", title: galera ? "The nodes in the component, as this node sees them" : `The members joined to the group${routersTab ? ", read replicas and routers" : ""}` },
+        { value: "members", label: `${noun}s`, title: `Every ${noun.toLowerCase()} with its state${galera ? "" : ", role"} and queues` },
+        ...(routersTab ? [{ value: "routers" as ClusterTab, label: "Routers", title: "MySQL Router instances registered in the metadata", count: routers.length }] : []),
+      ]}
+    />
+  ) : undefined;
   return (
     <>
-    <ViewLayout id="cluster" title="Cluster" className={`cluster-view${failedOver ? " is-stale" : ""}`} onRefresh={() => { void load(false, "after-report"); }} refreshDisabled={disabled}
+    <ViewLayout id={frame?.id ?? "cluster"} title={frame?.title ?? "Cluster"} className={`cluster-view${frame ? " is-framed" : ""}${failedOver ? " is-stale" : ""}`} onRefresh={() => { void load(false, "after-report"); }} refreshDisabled={disabled}
       loading={!!reads.loading} otherConnection={other} inspector={content}
       inspectorEmpty={<p>Select a {noun.toLowerCase()} to see its state, role, queues and where each value comes from.</p>}
-      controls={isCluster ? (
-        <Segmented<ClusterTab>
-          label="Cluster sections"
-          value={shownTab}
-          onChange={onTab}
-          options={[
-            { value: "topology", label: "Topology", title: galera ? "The nodes in the component, as this node sees them" : `The members joined to the group${routersTab ? ", read replicas and routers" : ""}` },
-            { value: "members", label: `${noun}s`, title: `Every ${noun.toLowerCase()} with its state${galera ? "" : ", role"} and queues` },
-            ...(routersTab ? [{ value: "routers" as ClusterTab, label: "Routers", title: "MySQL Router instances registered in the metadata", count: routers.length }] : []),
-          ]}
-        />
-      ) : undefined}
+      controls={frame?.tabs ?? sections}
       info={<>
         <p>The cluster the connection in use belongs to: MariaDB Galera Cluster, Galera Cluster for MySQL, Percona XtraDB Cluster, MySQL InnoDB Cluster or Group Replication. Members are shown as this server sees them.</p>
         <p>Galera exposes only the connected node's own state, so the other nodes are listed in the component without a verdict: connect to a node to inspect it. Percona XtraDB Cluster names every node's state.</p>
@@ -1919,7 +1146,7 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
         <p>Motion on the topology shows healthy group membership as last read; it does not measure traffic or throughput. Members that are not healthy stay still, and your system’s reduced motion setting turns motion off.</p>
       </>}
       status={<>
-        <ViewStatus loading={reads.loading || (actions.planning ? "Reading the member for review…" : planningHost ? "Reading the host service for review…" : undefined)} error={failed || actions.error}
+        <ViewStatus loading={reads.loading || (actions.planning ? "Reading the member for review…" : undefined)} error={failed || actions.error}
           onStop={reads.loading ? reads.stop : undefined} onRetry={failed && !actions.error ? () => { void load(true, "after-report"); } : undefined} doneAt={reads.doneAt} />
         {peersHere?.phase === "reading" && (
           <p className="cluster-peers-status" role="status">
@@ -1952,19 +1179,11 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
           <p className="cluster-window-status" role="status">The health window could not be read: {windowHere.message}</p>
         )}
         {actions.result && <ActionResult shown={actions.result} onClose={actions.clearResult} />}
-        {activeHostOutcome && (activeHostOutcome.source === "member" && (!chosenMember || chosenMember.key !== activeHostOutcome.memberKey)) && (
-          <HostActionFeedback
-            error={null}
-            ackBusy={hostAckBusy}
-            ackNotice=""
-            outcome={activeHostOutcome}
-            onAcknowledge={(pid) => void acknowledgeHostPending(pid)}
-            onDismissOutcome={() => setLastHostOutcome(null)}
-          />
-        )}
         {/* Close leaves progress here even while the inspector hides the list. */}
         {actions.sheet}
       </>}>
+      {frame?.lead}
+      {frame?.tabs && sections && <div className="cluster-framed-sections">{sections}</div>}
       {report ? <>
         {failedOver && (
           <div className="gate other-connection cluster-stale" role="note">
@@ -2146,44 +1365,27 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
             <section className="cluster-actions" aria-label="Cluster changes">
               <span className="cluster-row-label">Changes · the whole cluster</span>
               <ActionGroup list={clusterActions} label="Changes for the cluster" blocked={changeBlock} readBlocked={readBlock}
-                planning={actions.planning} busy={actions.busy || !!planningHost || !!activeHostPlan} onStart={start} report={report}
+                planning={actions.planning} busy={actions.busy} onStart={start} report={report}
                 profiles={stale ? undefined : profiles} onSwitchConnection={stale ? undefined : onSwitchConnection}
                 groupName={connection.group_name}
                 onEditGroup={stale ? undefined : onEditGroup} />
             </section>
           )}
-          {galeraHostOverview.length > 0 && (!cs || (!!zoom && zoomKind !== "metadata" && !zoomPending)) && (
-            <section className="cluster-actions cluster-host-overview-actions" aria-label="Cluster host actions">
-              <span className="cluster-row-label">Host service · the whole cluster</span>
-              <HostActionGroup
-                list={galeraHostOverview}
-                label="Host service for the cluster"
-                blocked={changeBlock}
-                planning={planningHost}
-                busy={actions.busy || !!planningHost || !!activeHostPlan}
-                onStart={(a) => void startHostAction(a, "overview")}
-                onSwitchConnection={stale ? undefined : onSwitchConnection}
-                groupName={connection.group_name}
-                onEditGroup={stale ? undefined : onEditGroup}
-                onOpenRecovery={!stale && !!connection.group_name ? () => setRecoveryOpen(true) : undefined}
-              />
-              <HostActionFeedback
-                error={activeHostError && activeHostError.source === "overview" ? activeHostError : null}
-                ackBusy={hostAckBusy}
-                ackNotice={activeHostError?.source === "overview" ? activeHostAckNotice : ""}
-                outcome={activeHostOutcome && activeHostOutcome.source === "overview" ? activeHostOutcome : null}
-                onAcknowledge={(pid) => void acknowledgeHostPending(pid)}
-                onDismissOutcome={() => setLastHostOutcome(null)}
-              />
+          {openClusterActions && (!cs || (!!zoom && zoomKind !== "metadata" && !zoomPending)) && (
+            <section className="cluster-actions cluster-service-pointer" aria-label="Service commands">
+              <span className="cluster-row-label">Service commands · the whole cluster</span>
+              <button type="button" className="button" onClick={openClusterActions}>
+                Cluster actions…
+              </button>
             </section>
           )}
           {/* Recovery advice compares every node, so it needs a Group
               connection. It is offered among the Cluster actions when the
-              component is non-Primary or the group's peers are unread, with
-              the same label as the failure state's entry. */}
-          {galera && !stale && !!connection.group_name && (nonPrimary || peersUnread) && (!cs || (!!zoom && zoomKind !== "metadata" && !zoomPending)) && (
+              component is non-Primary or the group's peers are unread, and
+              opens the Recovery advisor on the Cluster actions tab. */}
+          {galera && !!openRecovery && !!connection.group_name && (nonPrimary || peersUnread) && (!cs || (!!zoom && zoomKind !== "metadata" && !zoomPending)) && (
             <section className="cluster-actions cluster-recovery-entry" aria-label="Recovery advisor">
-              <button type="button" className="button cluster-recovery-open" onClick={() => setRecoveryOpen(true)}>
+              <button type="button" className="button cluster-recovery-open" disabled={disabled} onClick={openRecovery}>
                 Recovery advisor…
               </button>
             </section>
@@ -2193,12 +1395,13 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
         <EmptyState icon="cluster" title="Could not read the cluster" action={<>
           <ToolbarButton primary disabled={disabled} onClick={() => { void load(false, "after-report"); }}>Retry</ToolbarButton>
           {/* When every node is down the report read fails: the Recovery
-              advisor is the way in. Group connections only. */}
-          {!!connection.group_name && (
-            <ToolbarButton disabled={disabled} className="cluster-recovery-open" onClick={() => setRecoveryOpen(true)}>Recover a stopped cluster…</ToolbarButton>
+              advisor (Galera, PXC, or a topology never read) and the Cluster
+              actions tab (a topology whose cluster kind is known) are the way in. */}
+          {openRecovery && (
+            <ToolbarButton disabled={disabled} className="cluster-recovery-open" onClick={openRecovery}>Recover a stopped cluster…</ToolbarButton>
           )}
-          {!!connection.group_name && isKnownGaleraTopology(connection.group_name, profiles) && (
-            <ToolbarButton disabled={disabled} onClick={() => setRecoveryOpen(true)}>Bootstrap Primary…</ToolbarButton>
+          {openClusterActions && (
+            <ToolbarButton disabled={disabled} onClick={openClusterActions}>Cluster actions…</ToolbarButton>
           )}
         </>}>
           {failed}
@@ -2209,38 +1412,6 @@ function ClusterView({ connection, disabled, report: incomingBound, onReport, fa
         </EmptyState>
       )}
     </ViewLayout>
-      {recoveryOpen && (
-        <ClusterRecovery connection={connection} groupName={connection.group_name || ""}
-          profiles={stale ? undefined : profiles} onClose={() => setRecoveryOpen(false)} />
-      )}
-      {activeHostPlan && (
-        <RemoteActionSheet
-          plan={activeHostPlan.plan}
-          connection={activeHostPlan.connection}
-          options={activeHostPlan.options}
-          blocked={activeHostPlan.key !== reads.key ? "The active connection changed. Review again before running." : changeBlock}
-          onDone={(result) => {
-            if (currentKeyRef.current === activeHostPlan.key) {
-              setLastHostOutcome({
-                key: activeHostPlan.key,
-                source: activeHostPlan.source,
-                memberKey: activeHostPlan.memberKey,
-                plan: activeHostPlan.plan,
-                result,
-              });
-              setLinksNonce((n) => n + 1);
-              void load(true, result.status === "done" ? "after-action" : "no");
-            }
-          }}
-          onAcknowledged={() => {
-            if (currentKeyRef.current === activeHostPlan.key) {
-              setHostPlanError(null);
-              setLinksNonce((n) => n + 1);
-            }
-          }}
-          onClose={() => setActiveHostPlan(null)}
-        />
-      )}
     </>
   );
 }
@@ -2362,7 +1533,7 @@ function clusterTiles(report: ClusterReport, stale: boolean, peersRead = 0, wind
   );
 }
 
-function memberInspector(report: ClusterReport, m: ClusterMember, readOn: string | null, actions?: ReactNode, peer?: ClusterPeer, hostService?: ReactNode): InspectorContent {
+function memberInspector(report: ClusterReport, m: ClusterMember, readOn: string | null, actions?: ReactNode, peer?: ClusterPeer, onClusterActions?: () => void): InspectorContent {
   // A peer-read node shows its own read: state, cluster status, desync, last
   // committed, provider version and queues, and where the read happened.
   const source = peer && peerReadOnNode(peer) ? peer : null;
@@ -2401,7 +1572,12 @@ function memberInspector(report: ClusterReport, m: ClusterMember, readOn: string
         {(source?.notes || []).map((s, i) => <p key={`peer-note-${i}`} className="hint">{s}</p>)}
         {!whys.some((s) => s.includes(flow)) && <p className="hint">{flow}</p>}
       </InspectorSection>
-      {hostService}
+      {onClusterActions && (
+        <InspectorSection title="Service commands">
+          <p className="cluster-service-pointer-note">Restart, stop and start this node from Cluster actions.</p>
+          <button type="button" className="button" onClick={onClusterActions}>Cluster actions…</button>
+        </InspectorSection>
+      )}
       {metrics.length > 0 && (
         <InspectorSection title={galera
           ? source ? `This node's wsrep status · read on ${source.profile_name || "its saved connection"}` : "This node's wsrep status"

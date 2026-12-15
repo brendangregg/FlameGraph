@@ -154,6 +154,41 @@ export function topologyCluster(members: ConnDatabase[]): TopologyCluster | null
   return null;
 }
 
+/** The cluster a saved topology runs, from its members' recorded identities.
+ * Every member agreeing (topologyCluster) decides it; otherwise the members
+ * with cluster evidence must agree, and the rest (`unnamed`: a ProxySQL or
+ * Readyset member, an async replica, or a node never read) neither decide
+ * nor block it. A topology whose members name no cluster but one of them a
+ * replication source is "replication". Home's Cluster actions and Topology's
+ * Cluster actions tab both follow this rule. */
+export type SavedTopologyCluster = {
+  kind: ClusterKind;
+  name: string;
+  nodes: ConnDatabase[];
+  unnamed: ConnDatabase[];
+};
+
+export function savedClusterOf(members: ConnDatabase[]): SavedTopologyCluster | null {
+  const whole = topologyCluster(members);
+  if (whole) return { kind: whole.kind, name: whole.name, nodes: members, unnamed: [] };
+  const facts = members.map((m) => ({ m, f: memberCluster(m.identity) }));
+  const withFact = facts.filter((x) => x.f !== null);
+  const first = withFact[0]?.f;
+  // No member names a cluster, and one replicates from a source: a
+  // replication topology (with a Readyset or ProxySQL member never read, say).
+  if (!first && members.some((m) => (m.identity?.source_uuids ?? []).length > 0)) {
+    return { kind: "replication", name: "", nodes: members, unnamed: [] };
+  }
+  if (!first || !withFact.every(({ f }) => f!.kind === first.kind && f!.field === first.field && f!.value === first.value)) return null;
+  const names = new Set(withFact.map(({ f }) => f!.name));
+  return {
+    kind: first.kind,
+    name: names.size === 1 ? first.name : "",
+    nodes: withFact.map(({ m }) => m),
+    unnamed: facts.filter((x) => x.f === null).map(({ m }) => m),
+  };
+}
+
 export type MemberRole = { role: string | null; at: string | null };
 
 function parsedTime(at: string | null | undefined): number | null {
@@ -374,7 +409,7 @@ export function galeraDiffers(server: ConnServer): boolean {
   );
 }
 
-/** When the Cluster place's Galera node SSH settings and the Remote management
+/** When Topology's Cluster tab's Galera node SSH settings and the Remote management
  * link of one database connection differ, which one applies and how to fix it. */
 export function galeraNote(
   server: ConnServer,
@@ -401,7 +436,7 @@ export function galeraNote(
         ? " The SSH connection was deleted, so Cluster node operations do not use it."
         : "";
     return {
-      text: `These are the Cluster place's Galera node SSH settings (${name(g.ssh_connection_id)}); this database connection has no Remote management link, so service control and host reads have no SSH connection.${extra}`,
+      text: `These are the Galera node SSH settings of Topology's Cluster tab (${name(g.ssh_connection_id)}); this database connection has no Remote management link, so service control and host reads have no SSH connection.${extra}`,
       fix: "link",
     };
   }
@@ -452,7 +487,7 @@ export function galeraNote(
         };
       }
       return {
-        text: `${SSH_STALE_TEXT} Cluster node operations do not use the Galera node SSH settings; Remote management uses ${name(server.ssh_connection_id)}. Save Node access again in the Cluster place.`,
+        text: `${SSH_STALE_TEXT} Cluster node operations do not use the Galera node SSH settings; Remote management uses ${name(server.ssh_connection_id)}. Save Node access again in Topology's Cluster tab.`,
         fix: "cluster",
       };
     }
@@ -463,7 +498,7 @@ export function galeraNote(
       };
     }
     return {
-      text: `The Galera node SSH settings belong to an earlier address or topology, so Cluster node operations do not use them; Remote management uses ${name(server.ssh_connection_id)}. Save Node access again in the Cluster place.`,
+      text: `The Galera node SSH settings belong to an earlier address or topology, so Cluster node operations do not use them; Remote management uses ${name(server.ssh_connection_id)}. Save Node access again in Topology's Cluster tab.`,
       fix: "cluster",
     };
   }

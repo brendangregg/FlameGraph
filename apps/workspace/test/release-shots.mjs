@@ -23,6 +23,15 @@ import { fileURLToPath } from "node:url";
 import { chooseConnection, layoutMatrix, openConnectionPicker } from "./chrome-helpers.mjs";
 import { load, open, pause } from "./perf-harness.mjs";
 
+// The Cluster place moved into Topology: open Topology on its Cluster tab (a single server shows the cluster view directly).
+async function openCluster(page) {
+  await page.click('.main-nav button[data-place="topology"]');
+  await page.waitForSelector('.topology-place', { visible: true });
+  const tab = await page.$('[aria-label="Topology sections"] button[data-value="cluster"]');
+  if (tab && (await tab.evaluate((b) => b.getAttribute("aria-pressed"))) !== "true") await tab.click();
+  await page.waitForSelector('.server-view[data-view="cluster"]', { visible: true });
+}
+
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const out = process.argv[2] ? path.resolve(process.argv[2]) : "";
 assert.ok(out, "usage: node test/release-shots.mjs <out-dir>");
@@ -573,7 +582,7 @@ try {
   // with its reason and its GRANT to copy.
   h.state.fallback = ok(clusterGrant);
   await view("cluster-actions", async () => {
-    await page.click('.main-nav button[data-place="cluster"]');
+    await openCluster(page);
     await page.waitForSelector(`${clusterView} .cluster-actions .review-actions > button`, { visible: true });
     await page.evaluate((sel) => [...document.querySelectorAll(`${sel} .cluster-actions .review-actions > button`)]
       .find((b) => b.textContent.trim() === "Switch to single-primary…")?.click(), clusterView);

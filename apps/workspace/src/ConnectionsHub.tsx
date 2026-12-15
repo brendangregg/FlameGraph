@@ -1,20 +1,20 @@
 // The Connections area's four kinds of saved connection (Topologies, Server
-// connections, Database connections, SSH connections) in a Map or a List view.
+// connections, Database connections, SSH connections) in a Grid, Stack or List view.
 // Loaded on demand by Connections.tsx so the entry chunk stays small. It reads
 // saved metadata only (profiles, the saved SSH records, the Remote management
 // links): it never opens a database or SSH session to draw or list anything.
-// The presentational views (ConnectionsMap, ConnectionsSections,
+// The presentational views (ConnectionsGrid, ConnectionsStack, ConnectionsSections,
 // ConnectionsInspector, ServerLinkSheet) have no API calls; this module owns
 // the reads, the selection and every action.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
-import { profileGroups, type Profile } from "./api";
-import { connectionTarget } from "./Connections";
-import { ActionStatus, ConfirmSheet, errorText, SearchField, Select, useAction, type InspectorContent } from "./kit";
+import type { Profile } from "./api";
+import { ActionStatus, closePopovers, ConfirmSheet, errorText, Popover, SearchField, Select, useAction, type InspectorContent } from "./kit";
+import { Icon } from "./components";
 import { sshConnectionDelete, sshConnections, type SshConnection } from "./filesApi";
 import { remoteAccessDelete, remoteAccessGet, remoteAccessList, type GaleraNodeLink, type RemoteLink } from "./remoteApi";
-import { cleanIdentity, clusterSuggestions, serversOf, type ClusterSuggestion } from "./connectionsIdentity";
-export { serversOf };
-import { targetLabel } from "./SshConnections";
+import { clusterSuggestions, type ClusterSuggestion } from "./connectionsIdentity";
+import { buildConnectionsData } from "./connectionsData";
+export { serversOf } from "./connectionsIdentity";
 import { ServerConnectionsSection, SshConnectionsSection } from "./ConnectionsSections";
 import {
   type ConnectionsData,
@@ -23,9 +23,10 @@ import {
   type ConnViewProps,
 } from "./connectionsModel";
 import type { InspectorActions } from "./ConnectionsInspector";
+import { ConnectionsInUse, type UnsavedInUse } from "./ConnectionsInUse";
 import {
   ALL_LABEL, buildLookup, defaultScope, filterConnections, NO_TOPOLOGY_LABEL, parseScope, refName, sameScope, scopeContaining,
-  scopeOptions, sshTopologyName, unsavedShown, type ConnScope, type ConnView,
+  scopeOptions, unsavedShown, type ConnScope, type ConnView,
 } from "./connectionsFilter";
 
 const scopeKey = (s: ConnScope) => (s.kind === "topology" ? `t:${s.name}` : s.kind);
@@ -50,7 +51,8 @@ export type ListFilter = {
   rowProps(name: string): HTMLAttributes<HTMLLIElement> & { "data-row-key": string };
 };
 
-const ConnectionsMap = lazy(() => import("./ConnectionsMap"));
+const ConnectionsGrid = lazy(() => import("./ConnectionsGrid"));
+const ConnectionsStack = lazy(() => import("./ConnectionsStack"));
 const ConnectionsInspector = lazy(() => import("./ConnectionsInspector"));
 const ServerLinkSheet = lazy(() => import("./ServerLinkSheet").then((m) => ({ default: m.ServerLinkSheet })));
 const SshConnectionSheet = lazy(() => import("./SshConnections").then((m) => ({ default: m.SshConnectionSheet })));
@@ -63,9 +65,13 @@ export type ConnectionsHost = {
   profiles: Profile[];
   activeProfileId: string | null;
   activeTopology: string | null;
+  /** The connection in use when it is not saved (name and target), else null. */
+  unsavedInUse: UnsavedInUse;
   /** A save or delete runs: Add and action buttons wait. */
   busy: boolean;
-  view: "map" | "list";
+  view: ConnView;
+  /** Switch the view (the Grid's "Stack" button opens the Stack of one topology). */
+  setView(view: ConnView): void;
   /** The existing Topologies list and Database connections table, as Connections builds them. */
   topologiesList: (filter: ListFilter) => ReactNode;
   databasesList: (filter: ListFilter) => ReactNode;
@@ -74,6 +80,10 @@ export type ConnectionsHost = {
   deleteDatabase(profileId: string): void;
   addDatabase(): void;
   openTopology(name: string): void;
+  /** Use a topology as one connection (every member), without leaving Home. */
+  useTopology(name: string): void;
+  /** Open the Topology place's Cluster actions tab, using the topology first when it is not in use. */
+  openClusterActions(name: string): void;
   editTopology(name: string): void;
   deleteTopology(name: string): void;
   /** Open the topology editor in create mode with these members ticked (and this name and cluster evidence, when given). */
@@ -113,7 +123,7 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
   const [scopeNote, setScopeNote] = useState("");
   const [stored, setStored] = useState<Record<ConnView, ConnScope | null>>(() => {
     const read = (v: ConnView) => { try { return parseScope(localStorage.getItem(scopeStore(v))); } catch { return null; } };
-    return { map: read("map"), list: read("list") };
+    return { grid: read("grid"), stack: read("stack"), list: read("list") };
   });
 
   const selectedRef = useRef<ConnRef | null>(null);
@@ -129,7 +139,7 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
       const id = ref.kind === "topology" ? ref.name : ref.kind === "server" ? ref.profile_id : ref.id;
       const key = CSS.escape(ref.kind === "topology" ? `topology:${id}` : `${ref.kind}:${id}`);
       const row = CSS.escape(id);
-      const sel = viewRef.current === "map" ? `.cmap [data-ckey="${key}"]`
+      const sel = viewRef.current !== "list" ? `.connections [data-ckey="${key}"]`
         : ref.kind === "topology" ? `[data-testid="home-group-connections"] [data-row-key="${row}"]`
         : ref.kind === "database" ? `#connections-table [data-row-key="${row}"]`
         : ref.kind === "server" ? `[aria-label="Server connections table"] [data-row-key="${row}"]`
@@ -173,42 +183,13 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
   }, [register, reload]);
 
   // ---- ConnectionsData: saved metadata only -------------------------------
-  const data: ConnectionsData = useMemo(() => {
-    const groups = profileGroups(profiles);
-    const known = groups.map((g) => g.name);
-    const sshOf = (name: string) => sshRead.items.filter((c) => (c.group || "").trim() === name).map((c) => c.id);
-    return {
-      databases: profiles.map((p) => ({
-        id: p.id,
-        name: p.name || connectionTarget(p),
-        target: connectionTarget(p),
-        type: p.type === "development" ? "development" : p.type === "production" ? "production" : null,
-        read_only: p.read_only === true,
-        topology: (p.group || "").trim(),
-        identity: cleanIdentity(p.topology_identity),
-      })),
-      // An SSH record naming a topology that has no database member counts as in none.
-      ssh: sshRead.items.map((c) => ({
-        id: c.id,
-        name: c.name || targetLabel(c),
-        target: targetLabel(c),
-        auth: c.auth,
-        topology: sshTopologyName(c.group, known),
-        host: c.host,
-      })),
-      servers: serversOf(profiles, linkRead.items, galeraNodes),
-      topologies: groups.map((g) => ({
-        name: g.name,
-        type: g.type,
-        read_only: g.read_only,
-        profile_ids: g.profile_ids,
-        ssh_ids: sshOf(g.name),
-      })),
-    };
-  }, [profiles, sshRead.items, linkRead.items, galeraNodes]);
+  const data: ConnectionsData = useMemo(
+    () => buildConnectionsData(profiles, sshRead.items, linkRead.items, galeraNodes),
+    [profiles, sshRead.items, linkRead.items, galeraNodes],
+  );
   const suggestions = useMemo(() => clusterSuggestions(data.databases, data.topologies), [data]);
 
-  // ---- Scope and search: the Map and the List show what passes both ----------
+  // ---- Scope and search: Grid, Stack and List show what passes both ---------
   const scope = defaultScope(data, view, stored[view], host.activeTopology);
   const shown = useMemo(() => filterConnections(data, scope, query), [data, scope.kind, (scope as { name?: string }).name, query]);
   // The "N of M" totals count inside the scope, before the search.
@@ -301,6 +282,7 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
     },
     onRemoveLink: (profileId) => { delLinkRef.current.reset(); setRemovingLink(profileId); },
     onOpenTopology: (name) => hostRef.current.openTopology(name),
+    onClusterActions: (name) => hostRef.current.openClusterActions(name),
     onEditTopology: (name) => hostRef.current.editTopology(name),
     onNewTopology: (member) => {
       if (member.kind === "ssh") hostRef.current.newTopology([], [member.id]);
@@ -348,9 +330,18 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
     onOpen,
     onAdd,
     busy,
-    // A hint on the Map for each cluster that has a connection in the scope.
+    // A hint above the Grid and the Stack for each cluster that has a connection in the scope.
     suggestions: suggestions.filter((s) => s.profile_ids.some((id) => inScope.databases.some((d) => d.id === id))),
     onCreateTopologyFrom: actions.onCreateTopologyFrom,
+    onShowStack: (name) => {
+      const next: ConnScope = { kind: "topology", name };
+      setStored((prev) => ({ ...prev, stack: next }));
+      try { localStorage.setItem(scopeStore("stack"), JSON.stringify(next)); } catch { /* not remembered */ }
+      host.setView("stack");
+    },
+    onLinkSsh: actions.onLinkSsh,
+    onUseTopology: (name) => host.useTopology(name),
+    onClusterActions: (name) => host.openClusterActions(name),
   };
 
   // ---- The inspector slot of the pane --------------------------------------
@@ -414,6 +405,8 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
 
   return (
     <>
+      <ConnectionsInUse data={data} activeProfileId={host.activeProfileId} activeTopology={host.activeTopology}
+        unsaved={host.unsavedInUse} onShow={choose} onShowStack={viewProps.onShowStack} onOpenTopology={host.openTopology} />
       <div className="connections-filter" role="group" aria-label="Scope and search">
         <label className="connections-filter-scope">
           <span>Show</span>
@@ -422,14 +415,29 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
             onChange={chooseScope} />
         </label>
         <SearchField label="Search connections" value={query} onChange={setQuery} />
+        {view !== "list" && (
+          <Popover menu label="Add" className="connections-add" buttonClassName="button small primary" disabled={busy}
+            trigger={<><Icon name="plus" size={14} /> Add</>}>
+            <div className="connection-menu">
+              <button role="menuitem" onClick={() => { closePopovers(); onAdd("database"); }}>Database connection…</button>
+              <button role="menuitem" onClick={() => { closePopovers(); onAdd("ssh"); }}>SSH connection…</button>
+              <button role="menuitem" onClick={() => { closePopovers(); onAdd("server"); }}>Link SSH to a database connection…</button>
+              <button role="menuitem" onClick={() => { closePopovers(); onAdd("topology"); }}>Topology…</button>
+            </div>
+          </Popover>
+        )}
       </div>
       {scopeNote && <p role="status" className="hint" data-testid="connections-scope-note">{scopeNote}</p>}
-      {view === "map" ? (
+      {view !== "list" ? (
         <>
           {serverNote}
           {sshNote}
-          <Suspense fallback={<p role="status">Loading the map…</p>}>
-            <ConnectionsMap {...viewProps} />
+          {viewProps.suggestions && viewProps.suggestions.length > 0 && (
+            <ClusterSuggestions suggestions={viewProps.suggestions} databases={data.databases} busy={busy}
+              onCreate={viewProps.onCreateTopologyFrom} />
+          )}
+          <Suspense fallback={<p role="status">Loading connections…</p>}>
+            {view === "grid" ? <ConnectionsGrid {...viewProps} /> : <ConnectionsStack {...viewProps} />}
           </Suspense>
         </>
       ) : (
@@ -498,5 +506,39 @@ export default function ConnectionsHub({ host }: { host: ConnectionsHost }) {
         </ConfirmSheet>
       )}
     </>
+  );
+}
+
+/** Saved database connections of one cluster that are in no topology together,
+ * above the Grid and the Stack, each with a pre-filled Create topology. */
+function ClusterSuggestions({ suggestions, databases, busy, onCreate }: {
+  suggestions: ClusterSuggestion[];
+  databases: { id: string; name: string }[];
+  busy: boolean;
+  onCreate?: (s: ClusterSuggestion) => void;
+}) {
+  const nameOf = new Map(databases.map((d) => [d.id, d.name]));
+  return (
+    <div className="conn-suggestions" role="region" aria-label="Cluster topology suggestions" data-testid="conn-cluster-suggestions">
+      {suggestions.map((s) => {
+        const names = s.profile_ids.map((id) => nameOf.get(id) ?? id);
+        const title = s.name ? `${s.label} (${s.name})` : s.label;
+        return (
+          <p key={`${s.field}:${s.value}`} className="conn-suggestion" data-testid="conn-cluster-suggestion">
+            <Icon name="topology" size={14} />
+            <span className="conn-suggestion-text">
+              <bdi>{names.join(", ")}</bdi> reported the same{" "}
+              {s.name ? <>{s.label} (<bdi>{s.name}</bdi>)</> : s.label}, but are not in one topology together.
+            </span>
+            {onCreate && (
+              <button type="button" className="button small" data-action="create-topology-from-cluster"
+                aria-label={`Create topology from this cluster: ${title}`} disabled={busy} onClick={() => onCreate(s)}>
+                Create topology from this cluster
+              </button>
+            )}
+          </p>
+        );
+      })}
+    </div>
   );
 }

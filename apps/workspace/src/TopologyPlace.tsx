@@ -1,16 +1,28 @@
-// The Topology place: one connection group read whole. On a Group connection
-// (a saved connection group opened as one connection) its tabs are Map,
-// Members, Parameters, Accounts and Plugins; every read is one POST
+// The Topology place: every kind of topology, and the one home of cluster
+// work (there is no Cluster place). It adapts to what the connection in use
+// is:
+// - A topology in use (a Group connection) that runs a cluster (Galera,
+//   Percona XtraDB Cluster, InnoDB Cluster, Group Replication, ClusterSet)
+//   opens on Cluster (the cluster view, ClusterPlace.tsx, read as the Cluster
+//   place read it) and adds Cluster actions (SSH commands and Recovery) to
+//   Map, Members, Parameters, Accounts and Plugins.
+// - Any other topology (replication, servers with ProxySQL or Readyset, a
+//   group of unrelated servers) has Map, Members, Parameters, Accounts and
+//   Plugins, opening on Map.
+// - A single server shows the cluster it belongs to as this server sees it
+//   (or that it is in none), under a line naming its saved topology or
+//   offering a new one.
+// The kind comes from the members' saved identities first, then from the
+// last cluster read of this topology, then from the Map read. Every Map,
+// Members, Parameters, Accounts or Plugins read is one POST
 // /api/live/topology section, sent only when a tab first comes on screen and
-// on Refresh, never on automatic refresh, never polling. A saved connection
-// in a group offers to open it as a Group connection; one without a group
-// offers New group... and the topology suggestions of ConnectionGroupBar.
+// on Refresh, never on automatic refresh, never polling.
 // Reports are kept per group connection key, membership and tab: an edit of
 // the group's members makes the old membership's reports stale, and
 // switching the group drops the reads on their way.
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Connection, GroupConnection, Profile } from "./api";
-import { connectionKey } from "./binding";
+import { connectionKey, endpointKey } from "./binding";
 import { ConnectionGroupBar } from "./ConnectionGroupBar";
 import { GroupDriftTable } from "./GroupDriftTable";
 import { TopologyMap, mapAddress, mapEdgeLabel, mapEdgeText, mapEdgeVerification, mapNodeLabels } from "./TopologyMap";
@@ -22,21 +34,47 @@ import {
 } from "./kit";
 import { plural } from "./OpsShared";
 import { villageSQLLabel } from "./serverIdentity";
-import { useViewOnScreen } from "./viewOnScreen";
+import { ViewOnScreenContext, useViewOnScreen } from "./viewOnScreen";
 import { openWhyDisabled } from "./whyDisabledBus";
 import {
-  readTopology, type AccountRow, type MapEdge, type MemberRole, type ParameterRow, type PluginRow, type TopologyGroupReport,
+  readTopology, type AccountRow, type MapEdge, type MapMemberNode, type MemberRole, type ParameterRow, type PluginRow, type TopologyGroupReport,
   type TopologyMember, type TopologySection,
 } from "./topologyApi";
+import { buildConnectionsData } from "./connectionsData";
+import { hasClusterActions } from "./connectionsRoles";
+import { CLUSTER_LABEL, type ClusterKind } from "./connectionsIdentity";
+import { sshConnections, type SshConnection } from "./filesApi";
+import { remoteAccessList, type GaleraNodeLink, type RemoteLink } from "./remoteApi";
+import { lazyComponent } from "./lazy";
+import { useTopologyActions } from "./topologyActions";
+import { MemberActionsSection, TopologyClusterActions, clusterMembership, savedTopologyCluster } from "./TopologyClusterActions";
 import "./topology-place.css";
 
-const TABS: { value: TopologySection; label: string; title: string }[] = [
+/** The read sections; Cluster (the cluster view of this topology, reading as
+ * the Cluster place did); and Cluster actions, which reads nothing from the
+ * servers. */
+type PlaceTab = TopologySection | "cluster" | "actions";
+export type TopologyTab = PlaceTab;
+const isReadTab = (t: PlaceTab): t is TopologySection => t !== "cluster" && t !== "actions";
+
+const ClusterRecovery = lazyComponent(() => import("./ClusterRecovery").then((m) => m.ClusterRecovery));
+
+// A cluster topology opens on Cluster, so it comes first; the others open on Map.
+const TABS: { value: PlaceTab; label: string; title: string }[] = [
+  { value: "cluster", label: "Cluster", title: "The cluster's state, nodes, health window, findings and changes" },
   { value: "map", label: "Map", title: "The topology's servers and links as verified reads report them" },
   { value: "members", label: "Members", title: "Every member of the topology with its role, state and lag" },
+  { value: "actions", label: "Cluster actions", title: "Restart, stop and start members over SSH, cluster-wide commands and Recovery" },
   { value: "parameters", label: "Parameters", title: "Server parameters compared across the topology" },
   { value: "accounts", label: "Accounts", title: "Accounts compared across the topology" },
   { value: "plugins", label: "Plugins", title: "Plugins and components compared across the topology" },
 ];
+
+/** A tab's name, for the window's history (Back, the palette's Recent views). */
+export const TOPOLOGY_TAB_LABEL: Record<PlaceTab, string> = Object.fromEntries(TABS.map((t) => [t.value, t.label])) as Record<PlaceTab, string>;
+
+/** The live kinds the Map read names (topology_group.py map clusters). */
+const MAP_KINDS = new Set<ClusterKind>(["galera", "pxc", "innodb_cluster", "group_replication"]);
 
 const ROLE_LABEL: Record<string, string> = {
   primary: "Primary", secondary: "Secondary", node: "Node", source: "Source",
@@ -65,7 +103,7 @@ function memberPlace(member: { role: MemberRole | null; product: string | null }
 }
 /** The place a member card opens, as the word its buttons and cards use. */
 const MEMBER_PLACE_LABEL: Record<MemberPlace, string> = {
-  server: "Server", cluster: "Cluster", replication: "Replication", proxysql: "ProxySQL", readyset: "Readyset",
+  server: "Server", cluster: "the Cluster tab", replication: "Replication", proxysql: "ProxySQL", readyset: "Readyset",
 };
 const PARAMETER_STATUS: Record<string, [BadgeTone | "info", string]> = {
   same: ["ok", "Same"], different: ["warn", "Different"], missing: ["warn", "Missing"], per_server: ["info", "Per server"],
@@ -113,12 +151,14 @@ function readOnlyTitle(m: TopologyMember): string {
  * group's members or any member's endpoint under the same name, or
  * recreating a group under a name already read, changes the key, so the old
  * membership's reports never answer for the group as it is now. */
+function membershipKey(group: GroupConnection | null | undefined): string {
+  return (group?.members.map((m) => `${m.profile_id}@${m.host}:${m.port}`) || []).sort().join(",");
+}
 function reportKey(connection: Connection, group: GroupConnection | null | undefined): string {
-  const membership = (group?.members.map((m) => `${m.profile_id}@${m.host}:${m.port}`) || []).sort().join(",");
-  return `${connectionKey(connection)}|${membership}`;
+  return `${connectionKey(connection)}|${membershipKey(group)}`;
 }
 
-export function TopologyPlace({ connection, group = null, profiles, disabled = false, onOpenGroup, onNewGroup, onUseInServer, onOpenCluster, onOpenReplication, onOpenAccounts, onOpenMember, focusCard = "", onCardFocused }: {
+export function TopologyPlace({ connection, group = null, profiles, disabled = false, onOpenGroup, onNewGroup, onUseInServer, onOpenCluster, onOpenReplication, onOpenAccounts, onOpenMember, memberConnection, onOpenConnections, renderCluster, liveClusterKind = null, tabRequest, onTabChange, focusCard = "", onCardFocused }: {
   connection: Connection;
   /** The active Group connection, when the connection in use is one. */
   group?: GroupConnection | null;
@@ -137,14 +177,80 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
   /** Open the place of a member's card (Readyset, ProxySQL, Cluster,
    * Replication or Server), reading that member where the place routes one. */
   onOpenMember?: (member: OpenMemberInfo, place: MemberPlace) => void;
+  /** The connection a cluster action for this member is planned on: the
+   * member's saved settings with the topology's name and safety. */
+  memberConnection?: (profileId: string) => Connection | null;
+  /** Open Home > Connections, where Remote management links are set up. */
+  onOpenConnections?: () => void;
+  /** The cluster view (ClusterPlace.tsx) in this place's frame: the Cluster
+   * tab of a topology in use (`tabs`, this place's sections), or the whole
+   * place on a single server (`tabs` null, `lead` naming its topology). */
+  renderCluster?: (frame: { id: string; title: string; tabs: ReactNode | null; lead?: ReactNode; onClusterActions?: () => void; onRecover?: () => void }) => ReactNode;
+  /** The cluster kind the last cluster read of this connection reported
+   * (ClusterSet for an InnoDB Cluster in one), "none" when it is not part
+   * of a cluster, null before a read. */
+  liveClusterKind?: ClusterKind | "none" | null;
+  /** A tab another place or the window's history asks for; `n` tells two
+   * requests for the same tab apart. */
+  tabRequest?: { tab: TopologyTab; n: number };
+  /** The tab on screen (null on a single server, which has no tabs), the
+   * last tabRequest it answers (0 before any), and the connection it is on
+   * (connectionKey), so the shell records a stop only once the place has
+   * settled on the connection in use. */
+  onTabChange?: (tab: TopologyTab | null, n: number, connection: string) => void;
   /** A map card Back to Topology returns focus to, consumed on screen. */
   focusCard?: string;
   /** The focusCard card took focus; clear the pending key. */
   onCardFocused?: () => void;
 }) {
-  const [tab, setTab] = useState<TopologySection>("map");
+  // The tab the user (or a request) chose; null keeps the kind's default.
+  const [chosenState, setChosenTab] = useState<PlaceTab | null>(null);
+  // The default tab, fixed when a topology first comes on screen (see defaultTab).
+  const [firstDefaultState, setFirstDefault] = useState<PlaceTab | null>(null);
   const [selectedKey, setSelectedKey] = useState("");
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  // The Recovery key the advisor was opened for (recoveryKey): another
+  // topology or membership never shows it, from the first render that has it.
+  const [recoveryFor, setRecoveryFor] = useState("");
+  // The topology key whose cluster view is mounted (see clusterFrame).
+  const [clusterKeptState, setClusterKept] = useState("");
+  // The values this render works with: a render-phase adjustment below sets
+  // both the state (for the next render) and these, so nothing later in this
+  // render reads the value it replaced.
+  let chosenTab = chosenState;
+  let firstDefault = firstDefaultState;
+  let clusterKept = clusterKeptState;
+  // Another topology (or a single server) drops the chosen tab and the fixed
+  // default in the render that switches, before any read or mount can start
+  // on the old tab; an edit of this topology's members keeps both.
+  const tagName = connection.group_name || "";
+  const [seenName, setSeenName] = useState(tagName);
+  if (seenName !== tagName) {
+    setSeenName(tagName);
+    setChosenTab(null);
+    setFirstDefault(null);
+    setClusterKept("");
+    chosenTab = null;
+    firstDefault = null;
+    clusterKept = "";
+  }
+  // A tab asked for from elsewhere (an "Open cluster" link, a map card, Back)
+  // applies in the render that sees it too, so nothing reads or mounts on the
+  // tab shown before it. `answered` moves with the chosen tab, so the tab
+  // reported for a request is the tab it asked for (or the default, when this
+  // topology does not have that tab).
+  const [answered, setAnswered] = useState(0);
+  // The tab the last committed render showed (written after commit, read here).
+  const shownTab = useRef<PlaceTab | null>(null);
+  // The tab this render's request asked for, checked below once the shown
+  // tabs are known.
+  let requestedTab: PlaceTab | null = null;
+  if (tabRequest && tabRequest.n !== answered) {
+    setAnswered(tabRequest.n);
+    setChosenTab(tabRequest.tab);
+    chosenTab = tabRequest.tab;
+    requestedTab = tabRequest.tab;
+  }
   const [inspectorWidth, setInspectorWidth] = useState(360);
   const [changeRow, setChangeRow] = useState<ParameterRow | null>(null);
   const [changeDone, setChangeDone] = useState(false);
@@ -175,6 +281,11 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
   }), [inspectorOpen, selectedKey, inspectorWidth]);
 
   const key = reportKey(connection, group);
+  // Recovery's own key leaves out the write safety reportKey carries: a
+  // safety change (the saved list read again, say) must not unmount the
+  // advisor, whose unmount cancels a host command it runs.
+  const recoveryKey = `${endpointKey(connectionKey(connection))}|${connection.group_name || ""}|${membershipKey(group)}`;
+  useEffect(() => { setRecoveryFor((cur) => (cur === recoveryKey ? cur : "")); }, [recoveryKey]);
   const isGroup = !!connection.group_name;
   const [reports, setReports] = useState<Record<string, TopologyGroupReport>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -289,11 +400,123 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
   }, [key]);
 
   const onScreen = useViewOnScreen();
+  // Cluster actions come from saved metadata only (SSH connections and Remote
+  // management links, read from the local store, never from a server): read
+  // whenever the place comes on screen on a topology, so a link made on Home
+  // shows here, and again on Refresh of the Cluster actions tab.
+  const [meta, setMeta] = useState<{ ssh: SshConnection[]; links: RemoteLink[]; galera: GaleraNodeLink[] } | null>(null);
+  const [metaError, setMetaError] = useState("");
+  const metaAbort = useRef<AbortController | null>(null);
+  const loadMeta = useCallback(async () => {
+    metaAbort.current?.abort();
+    const controller = new AbortController();
+    metaAbort.current = controller;
+    setMetaError("");
+    try {
+      const [ssh, links] = await Promise.all([sshConnections(controller.signal), remoteAccessList(controller.signal)]);
+      if (controller.signal.aborted) return;
+      setMeta({
+        ssh: Array.isArray(ssh.connections) ? ssh.connections : [],
+        links: Array.isArray(links.links) ? links.links : [],
+        galera: Array.isArray(links.galera_nodes) ? links.galera_nodes : [],
+      });
+    } catch (e) {
+      if (controller.signal.aborted || (e as Error).name === "AbortError") return;
+      setMetaError((e as Error).message);
+    } finally {
+      if (metaAbort.current === controller) metaAbort.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    if (onScreen && isGroup) void loadMeta();
+  }, [onScreen, isGroup, group?.group_name, profiles, loadMeta]);
+  useEffect(() => () => metaAbort.current?.abort(), []);
+  const clusterData = useMemo(
+    () => (profiles ? buildConnectionsData(profiles, meta?.ssh ?? [], meta?.links ?? [], meta?.galera ?? []) : null),
+    [profiles, meta],
+  );
+  const topologyName = group?.group_name || "";
+  // The kind adapts the tabs: a cluster the members' saved identities name
+  // (known before any read), then the last cluster read of this topology,
+  // then the Map read's clusters, and last a replication topology as saved
+  // identities suggest it (a read that finds a cluster overrules that).
+  const savedCluster = clusterData && topologyName ? savedTopologyCluster(clusterData, topologyName) : null;
+  const savedKind = savedCluster && savedCluster.kind !== "replication" ? savedCluster.kind : null;
+  const mapRead = reports[`${key}:map`]?.map ?? null;
+  const mapKind = mapRead?.clusters.find((c) => MAP_KINDS.has(c.kind))?.kind ?? null;
+  // "none" names only the member the Cluster tab reads (a replica or a
+  // proxy can say it in a cluster topology): never the whole topology's kind.
+  const live = isGroup && liveClusterKind !== "none" ? liveClusterKind : null;
+  const clusterKind: ClusterKind | null = savedKind ?? live ?? mapKind ?? (savedCluster?.kind === "replication" ? "replication" : null);
+  const knownCluster = isGroup && hasClusterActions(clusterKind);
+  // The Map read proves no cluster only when it reached every database
+  // member and each is a replica, a source or a standalone server (roles the
+  // group read gives only outside Group Replication and Galera): a read that
+  // failed on the nodes of a stopped cluster proves nothing.
+  const mapDatabases = (mapRead?.nodes ?? []).filter((n): n is MapMemberNode => n.kind === "member" && n.role !== "proxy" && n.role !== "cache");
+  const mapSaysNone = mapRead !== null && mapRead.clusters.length === 0 && mapDatabases.length > 0
+    && mapDatabases.every((n) => n.outcome === "read" && (n.role === "replica" || n.role === "source" || n.role === "standalone"));
+  // Not a cluster: a replication topology as saved, or the Map read above.
+  const knownNotCluster = isGroup && !knownCluster && (clusterKind === "replication" || mapSaysNone);
+  const showActions = knownCluster;
+  // A topology of unknown kind (never read) keeps the Cluster tab, so the
+  // cluster is one click away before any read; the tab stays while it is the
+  // one chosen, even after the read finds no cluster (the view says so).
+  const showCluster = isGroup && !!renderCluster && (!knownNotCluster || chosenTab === "cluster");
+  const galeraKind = clusterKind === "galera" || clusterKind === "pxc";
+  // Whole-cluster commands plan on a cluster node, never on a ProxySQL,
+  // Readyset or replica member (the same membership the Cluster actions tab shows).
+  const actionMembers = useMemo(() => (clusterData && topologyName
+    ? clusterMembership(clusterData, topologyName, clusterKind, mapRead)?.nodes ?? []
+    : []), [clusterData, topologyName, clusterKind, mapRead]);
+  const runner = useTopologyActions({
+    topologyName,
+    members: actionMembers,
+    busy: disabled,
+    buildConnection: (profileId) => memberConnection?.(profileId) ?? null,
+    basisScope: recoveryKey,
+  });
+  // Links known: only then can a member's missing link be told apart from an unread one.
+  const actionsData = meta ? clusterData : null;
+
+  // The tab on screen: the one chosen, while this topology has it, else the
+  // kind's default (Cluster for a cluster, Map for the rest). The default is
+  // fixed when the topology first comes on screen, so a kind learned later
+  // (from the Map read) never moves the user off the tab they are reading.
+  const tabShown = (t: PlaceTab) => (t === "cluster" ? showCluster : t === "actions" ? showActions : true);
+  // A request for a tab this topology does not show now (Cluster actions on
+  // a topology whose kind is not read yet) is not kept as the choice: a later
+  // read that brings the tab never moves the user off the tab they are on.
+  if (requestedTab && !tabShown(requestedTab)) {
+    setChosenTab(null);
+    chosenTab = null;
+  }
+  const kindDefault: PlaceTab = knownCluster && showCluster ? "cluster" : "map";
+  if (onScreen && isGroup && firstDefault === null) {
+    setFirstDefault(kindDefault);
+    firstDefault = kindDefault;
+  }
+  const defaultTab: PlaceTab = firstDefault && tabShown(firstDefault) ? firstDefault : kindDefault;
+  const tab: PlaceTab = chosenTab && tabShown(chosenTab) ? chosenTab : defaultTab;
+  // A request that keeps the tab already shown (Back to the Map a card left
+  // from, or a request for a tab this topology does not show) keeps the
+  // selection; another tab starts with none, as a tab click does, except Back
+  // to the Map from the Cluster tab a card opened: that card is selected
+  // again, as Back from another place keeps it.
+  if (requestedTab && tab !== shownTab.current) {
+    setSelectedKey(tab === "map" && focusCard ? focusCard : "");
+    setInspectorOpen(false);
+  }
+  const reportedTab = isGroup ? tab : null;
+  const placeKey = connectionKey(connection);
+  useEffect(() => { onTabChange?.(reportedTab, answered, placeKey); }, [reportedTab, answered, placeKey, onTabChange]);
+  useEffect(() => { shownTab.current = isGroup ? tab : null; }, [isGroup, tab]);
+
   const currentId = `${key}:${tab}`;
   // A tab reads when it first comes on screen on a Group connection, once per
   // group connection and tab. Refresh is the only other read.
   useEffect(() => {
-    if (!onScreen || !isGroup || disabled) return;
+    if (!onScreen || !isGroup || disabled || !isReadTab(tab)) return;
     if (reports[currentId] || errors[currentId] || tried.current.has(currentId)) return;
     tried.current.add(currentId);
     void readTab(tab);
@@ -349,7 +572,7 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
             Open in {MEMBER_PLACE_LABEL[openPlace]}</ToolbarButton>
         )}
         {!onOpenMember && member.role && CLUSTER_ROLES.has(member.role) && (
-          <ToolbarButton className="small" onClick={onOpenCluster}>Open in Cluster</ToolbarButton>
+          <ToolbarButton className="small" onClick={onOpenCluster}>Open in the Cluster tab</ToolbarButton>
         )}
         {!onOpenMember && member.role && REPLICATION_ROLES.has(member.role) && (
           <ToolbarButton className="small" onClick={onOpenReplication}>Open in Replication</ToolbarButton>
@@ -381,6 +604,10 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
             ["Message", member.message],
           ]} />
         </InspectorSection>
+        {actionsData && topologyName && (
+          <MemberActionsSection data={actionsData} topologyName={topologyName} profileId={member.profile_id} runner={runner}
+            kind={clusterKind} map={mapRead} />
+        )}
         {member.duplicate_of && (
           <InspectorSection title="Alias">
             <p>
@@ -408,7 +635,7 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
         {tab === "map" && <MapNodeLinks report={report} nodeId={report.map?.nodes.find((node) => node.profile_id === member.profile_id)?.id || member.profile_id} />}
       </>,
     };
-  }, [tab, report, selection.key, onUseInServer, onOpenCluster, onOpenReplication, onOpenMember]);
+  }, [tab, report, selection.key, onUseInServer, onOpenCluster, onOpenReplication, onOpenMember, actionsData, topologyName, runner, clusterKind, mapRead]);
 
   const peerContent: InspectorContent | null = useMemo(() => {
     if (tab !== "map" || !report?.map || !selection.key) return null;
@@ -518,54 +745,148 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
   const content = membersContent || peerContent || accountsContent || parametersContent;
 
   const groupTabs = (
-    <Segmented<TopologySection>
+    <Segmented<PlaceTab>
       label="Topology sections"
       value={tab}
-      onChange={(next) => { setTab(next); setSelectedKey(""); setInspectorOpen(false); }}
-      options={TABS.map((t) => ({ value: t.value, label: t.label, title: t.title }))}
+      onChange={(next) => { setChosenTab(next); setSelectedKey(""); setInspectorOpen(false); }}
+      // A known cluster leads with Cluster (its default); a topology of
+      // unknown kind keeps Cluster after Members, behind its Map default.
+      options={(knownCluster ? TABS : [...TABS.slice(1, 3), TABS[0], ...TABS.slice(3)]).filter((t) => tabShown(t.value)).map((t) => ({
+        value: t.value, label: t.label,
+        title: t.value === "cluster" && clusterKind ? `${CLUSTER_LABEL[clusterKind]}: ${t.title.charAt(0).toLowerCase()}${t.title.slice(1)}` : t.title,
+      }))}
     />
   );
 
   const summary = report ? summaryText(report) : "";
-  const drift = report ? driftSection(report, tab) : null;
+  const drift = report && isReadTab(tab) ? driftSection(report, tab) : null;
+
+  // A rolling change outlives its sheet: this banner reopens it (Show, with
+  // Stop) on every layout of the place, the Cluster tab and a single server
+  // included.
+  const runBanner = rollingRun && !rollingSheetRun ? (ownPlaceRun ? (
+    <p className="rolling-run-banner" role="status">
+      {runTerminal(ownPlaceRun)
+        ? `Rolling change finished: ${ownPlaceRun.plan.name}.`
+        : `Rolling change running: ${ownPlaceRun.plan.name}, server ${runMemberSpot(ownPlaceRun).at} of ${runMemberSpot(ownPlaceRun).of}.`}
+      {" "}
+      <button type="button" className="text-button" onClick={() => setChangeRow(ownPlaceRun.row)}>Show</button>
+    </p>
+  ) : !runTerminal(rollingRun) ? (
+    <p className="rolling-run-banner" role="status">
+      {`Rolling change running in topology ${rollingRun.plan.group_name || rollingRun.connection.group_name}.`}
+    </p>
+  ) : null) : null;
+
+  const sheets = (
+    <>
+      {changeRow && (rollingSheetRun || report?.parameters) && (
+        <RollingChangeSheet
+          connection={rollingSheetRun ? rollingSheetRun.connection : connection}
+          report={rollingSheetRun ? rollingSheetRun.report : report!}
+          row={changeRow}
+          onClose={() => setChangeRow(null)}
+          onChanged={() => setChangeDone(true)}
+        />
+      )}
+      {runner.sheet}
+      {isGroup && recoveryFor === recoveryKey && (
+        <ClusterRecovery key={recoveryKey} connection={connection} groupName={topologyName} onClose={() => setRecoveryFor("")} />
+      )}
+    </>
+  );
+
+  // The cluster view keeps the Cluster place's view id ("cluster") and its
+  // column layouts, under this place's title. It mounts the first time the
+  // Cluster tab shows for this topology and then stays mounted, hidden and
+  // reading nothing, while another tab is on screen (as the Cluster place
+  // stayed mounted once opened): its peers, health window, selection and
+  // running actions survive a trip to Map.
+  /** The cluster view's pointers to service commands land here, as a tab click does. */
+  const openActionsTab = () => { setChosenTab("actions"); setSelectedKey(""); setInspectorOpen(false); };
+  const clusterTab = isGroup && tab === "cluster" && showCluster && !!renderCluster;
+  // Mounted only once it comes on screen, never while Topology is hidden.
+  const clusterActive = clusterTab && onScreen;
+  if (clusterActive && clusterKept !== key) {
+    setClusterKept(key);
+    clusterKept = key;
+  }
+  const clusterFrame = isGroup && showCluster && (clusterKept === key || clusterActive) ? (
+    <div className="topology-place is-cluster" hidden={!clusterTab}>
+      <ViewOnScreenContext.Provider value={clusterActive}>
+        {/* One "Topology sections" control on the page at a time: hidden, the frame drops it. */}
+        {renderCluster?.({
+          id: "cluster",
+          title: "Topology",
+          tabs: clusterTab ? groupTabs : null,
+          lead: clusterTab ? runBanner : null,
+          // Service commands and Recovery live on the Cluster actions tab; the
+          // cluster view only points there (ClusterFrame in ClusterPlace.tsx).
+          onClusterActions: showActions ? openActionsTab : undefined,
+          // Galera and PXC, and a topology whose kind is not read yet (a stopped
+          // cluster never read): the advisor opens over whichever tab is shown.
+          onRecover: galeraKind || (!knownCluster && !knownNotCluster) ? () => {
+            // Paused (the buttons are disabled too): neither the tab nor the
+            // advisor changes.
+            if (disabled) return;
+            if (showActions) openActionsTab();
+            setRecoveryFor(recoveryKey);
+          } : undefined,
+        })}
+      </ViewOnScreenContext.Provider>
+    </div>
+  ) : null;
+  // A single server: the cluster it belongs to, as this server sees it,
+  // under a line naming its topology or offering one.
+  if (!isGroup && renderCluster && (connection.host || connection.profile_id)) {
+    return (
+      <>
+        <div className="topology-place is-cluster is-single" ref={rootRef}>
+          {renderCluster({
+            id: "cluster",
+            title: "Topology",
+            tabs: null,
+            lead: <>{runBanner}<SingleServerLead connection={connection} savedGroup={savedGroup} disabled={disabled} onOpenGroup={onOpenGroup} /></>,
+          })}
+        </div>
+        {sheets}
+      </>
+    );
+  }
 
   return (
+    <>
+    {clusterFrame}
     <InspectorContext.Provider value={inspector}>
-      <div className="topology-place" ref={rootRef}>
+      <div className="topology-place" ref={rootRef} hidden={clusterTab}>
         <ViewLayout
           id="topology"
           title="Topology"
-          controls={isGroup ? groupTabs : undefined}
-          onRefresh={isGroup ? () => { setChangeDone(false); void readTab(tab); } : undefined}
+          controls={isGroup && !clusterTab ? groupTabs : undefined}
+          onRefresh={isGroup ? () => {
+            if (!isReadTab(tab)) { void loadMeta(); return; }
+            setChangeDone(false);
+            void readTab(tab);
+          } : undefined}
           refreshDisabled={disabled}
           loading={!!busyText}
           inspector={content}
           inspectorEmpty={<p>Select a row to see its details.</p>}
           info={<>
             <p>The whole topology of the connection in use: its members, their roles and state, and how parameters, accounts and plugins differ across them.</p>
+            <p>The tabs follow what the topology is. A cluster (MariaDB Galera Cluster, Galera Cluster for MySQL, Percona XtraDB Cluster, InnoDB Cluster, Group Replication, InnoDB ClusterSet) opens on Cluster: its health, nodes, findings and changes. Its Cluster actions restart, stop and start members over SSH, and on Galera recover a stopped cluster. A replication topology, or servers with ProxySQL or Readyset, opens on Map.</p>
             <p>A tab reads once when it first comes on screen, and again on Refresh. Reading changes nothing: the read logs in to each saved member of the topology, one bounded read each, and draws links only from verified identity matches.</p>
+            <p>Cluster actions need Remote management on each node: its database connection linked to an SSH connection. Every command opens a plan to review first.</p>
           </>}
           status={<ViewStatus
             loading={busyText || undefined}
             error={error || undefined}
             startedAt={startedAt[currentId]}
             doneAt={doneAt[currentId]}
-            onRetry={error ? () => { void readTab(tab); } : undefined}
+            onRetry={error && isReadTab(tab) ? () => { void readTab(tab); } : undefined}
           />}
         >
-          {rollingRun && !rollingSheetRun && (ownPlaceRun ? (
-            <p className="rolling-run-banner" role="status">
-              {runTerminal(ownPlaceRun)
-                ? `Rolling change finished: ${ownPlaceRun.plan.name}.`
-                : `Rolling change running: ${ownPlaceRun.plan.name}, server ${runMemberSpot(ownPlaceRun).at} of ${runMemberSpot(ownPlaceRun).of}.`}
-              {" "}
-              <button type="button" className="text-button" onClick={() => setChangeRow(ownPlaceRun.row)}>Show</button>
-            </p>
-          ) : !runTerminal(rollingRun) ? (
-            <p className="rolling-run-banner" role="status">
-              {`Rolling change running in topology ${rollingRun.plan.group_name || rollingRun.connection.group_name}.`}
-            </p>
-          ) : null)}
+          {!clusterTab && runBanner}
           {!isGroup ? (
             <NonGroupState
               connection={connection}
@@ -573,6 +894,20 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
               savedGroup={savedGroup}
               onOpenGroup={onOpenGroup}
               onNewGroup={onNewGroup}
+            />
+          ) : !isReadTab(tab) ? (tab === "cluster" ? null :
+            <TopologyClusterActions
+              topologyName={topologyName}
+              data={actionsData}
+              fallbackKind={clusterKind}
+              map={mapRead}
+              onOpenMap={() => { setChosenTab("map"); setSelectedKey(""); setInspectorOpen(false); }}
+              loadError={metaError}
+              activeMemberId={group?.active_member_profile_id || ""}
+              runner={runner}
+              onRetry={() => { void loadMeta(); }}
+              onOpenConnections={onOpenConnections}
+              onRecover={galeraKind && !disabled ? () => setRecoveryFor(recoveryKey) : undefined}
             />
           ) : report ? (
             tab === "members" ? (
@@ -597,17 +932,10 @@ export function TopologyPlace({ connection, group = null, profiles, disabled = f
             </EmptyState>
           )}
         </ViewLayout>
-        {changeRow && (rollingSheetRun || report?.parameters) && (
-          <RollingChangeSheet
-            connection={rollingSheetRun ? rollingSheetRun.connection : connection}
-            report={rollingSheetRun ? rollingSheetRun.report : report!}
-            row={changeRow}
-            onClose={() => setChangeRow(null)}
-            onChanged={() => setChangeDone(true)}
-          />
-        )}
       </div>
     </InspectorContext.Provider>
+    {sheets}
+    </>
   );
 }
 
@@ -625,6 +953,34 @@ function driftSection(report: TopologyGroupReport, tab: TopologySection) {
   if (tab === "parameters") return report.parameters || null;
   if (tab === "accounts") return report.accounts || null;
   if (tab === "plugins") return report.plugins || null;
+  return null;
+}
+
+/** Above the cluster view on a single server: the topology it is saved in,
+ * or that it is not saved. Nothing here reads a server. */
+function SingleServerLead({ connection, savedGroup, disabled, onOpenGroup }: {
+  connection: Connection;
+  savedGroup: string;
+  disabled: boolean;
+  onOpenGroup: (name: string) => void;
+}) {
+  if (!connection.profile_id) {
+    return (
+      <p className="topology-lead" data-testid="topology-lead">
+        <span>A single server that is not saved. Save it to add it to a topology.</span>
+      </p>
+    );
+  }
+  if (savedGroup) {
+    return (
+      <p className="topology-lead" data-testid="topology-lead">
+        <span>A single server, saved in topology <strong><bdi>{savedGroup}</bdi></strong>. Use the topology to read every member, compare them and run cluster actions.</span>
+        <ToolbarButton className="small" primary disabled={disabled} onClick={() => onOpenGroup(savedGroup)}>Use topology {savedGroup}</ToolbarButton>
+      </p>
+    );
+  }
+  // In no topology: the cluster view's own topology bar offers to create one
+  // (with the saved connections it found for this cluster), so nothing here.
   return null;
 }
 

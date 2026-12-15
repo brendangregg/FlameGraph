@@ -285,7 +285,7 @@ async function sweepAll() {
   await place("replication", '.server-view[data-view="replication"]');
   await h.idle('.server-view[data-view="replication"]').catch(() => {});
   await sweep("replication");
-  await place("cluster", '.server-view[data-view="cluster"] .cluster-tiles');
+  await place("topology", '.server-view[data-view="cluster"] .cluster-tiles');
   await sweep("cluster");
   await place("proxysql", '.server-view[data-view="proxysql"]');
   await h.idle('.server-view[data-view="proxysql"]').catch(() => {});

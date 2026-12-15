@@ -7,6 +7,7 @@ import { api, clientMissingCode, profileGroups, type Connection, type Connection
 import type { ConnectionsHost, ListFilter } from "./ConnectionsHub";
 import type { ClusterSuggestion } from "./connectionsIdentity";
 import type { ConnRef } from "./connectionsModel";
+import type { ConnView } from "./connectionsFilter";
 import { ClientMissingNotice } from "./ClientMissing";
 import { Icon } from "./components";
 import { groupConnectionLabel } from "./binding";
@@ -26,8 +27,9 @@ import { usePrivileges } from "./privileges";
 import { lazyComponent } from "./lazy";
 import { defaultConnection, relativeTime, type SessionConnection } from "./session";
 
-// The Map and List views of the four kinds of connection (and their reads,
-// selection and sheets) load beside the first render, like the readiness strip.
+// The Grid, Stack and List views of the four kinds of connection (and their
+// reads, selection and sheets) load beside the first render, like the
+// readiness strip.
 const loadHub = () => import("./ConnectionsHub");
 const ConnectionsHub = lazy(loadHub);
 void loadHub().catch(() => {});
@@ -425,6 +427,8 @@ export function Connections({
   onGroupSaved,
   onGroupDeleted,
   onOpenGroup,
+  onUseGroup,
+  onGroupClusterActions,
   activeGroup = null,
   loading = false,
   loadError = "",
@@ -454,6 +458,10 @@ export function Connections({
   onGroupDeleted?: (name: string) => void | Promise<unknown>;
   /** Open a connection group as one Group connection (an explicit open). */
   onOpenGroup?: (name: string) => void;
+  /** Use a connection group as one Group connection and stay on Home (Use topology). */
+  onUseGroup?: (name: string) => void;
+  /** Open the Topology place's Cluster actions tab for a group, using the group first when it is not in use. */
+  onGroupClusterActions?: (name: string) => void;
   /** The Group connection in use, or null for a plain connection. */
   activeGroup?: { name: string; count: number } | null;
   /** Above zero: New connection… was chosen elsewhere (picker, palette); open
@@ -553,9 +561,9 @@ export function Connections({
   const [creatingName, setCreatingName] = useState("");
   const [creatingSuggestion, setCreatingSuggestion] = useState<ClusterSuggestion | null>(null);
   const [groupDeleting, setGroupDeleting] = useState(false);
-  // Map or List; the Map is the default. The hub (ConnectionsHub) owns the reads and the selection.
-  const [view, setViewState] = useState<"map" | "list">(() => { try { return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "map"; } catch { return "map"; } });
-  const setView = (v: "map" | "list") => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* not remembered */ } };
+  // Grid (the default), Stack (one topology by role) or List. A stored "map" from earlier versions opens the Grid.
+  const [view, setViewState] = useState<ConnView>(() => { try { const v = localStorage.getItem(VIEW_KEY); return v === "list" || v === "stack" ? v : "grid"; } catch { return "grid"; } });
+  const setView = (v: ConnView) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* not remembered */ } };
   const [hubInspector, setHubInspector] = useState<InspectorContent | null>(null);
   const hubApi = useRef<{ reload(): void; clear(): void; select(ref: ConnRef): void; reveal(ref: ConnRef): void } | null>(null);
   const registerHub = useCallback((api: typeof hubApi.current) => { hubApi.current = api; }, []);
@@ -564,8 +572,14 @@ export function Connections({
   const [inspectorWidth, setInspectorWidth] = useState(340);
   const tableRef = useRef<HTMLDivElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
-  // The Database connections area's Add button: in the List it is ours, in the Map the tier's.
-  const focusAdd = () => (addButtonRef.current || document.getElementById("cmap-databases")?.closest("section")?.querySelector<HTMLElement>("button.cmap-add"))?.focus();
+  // The Database connections area's Add button (the List view's; deleting from the table happens there).
+  // List has its own Add connection; Grid and Stack have the empty screen's
+  // Add connection or the hub's Add menu, so focus never drops to the page.
+  const focusAdd = () => {
+    if (addButtonRef.current) { addButtonRef.current.focus(); return; }
+    (document.querySelector<HTMLElement>(".conn-empty-actions button:not(:disabled)")
+      ?? document.querySelector<HTMLElement>(".connections-add button:not(:disabled)"))?.focus();
+  };
   useEffect(() => {
     const media = window.matchMedia("(max-width: 1039px)");
     const change = () => setSheet(media.matches);
@@ -662,7 +676,7 @@ export function Connections({
     setEditingId(null);
     setSavePrompt(null);
     setOfferSave(false);
-    // A link saved or removed in the form shows in the Map and the lists.
+    // A link saved or removed in the form shows in the Grid, the Stack and the lists.
     hubApi.current?.reload();
   }
   // New connection… from the picker or the palette.
@@ -1481,8 +1495,10 @@ export function Connections({
     profiles: hubProfiles,
     activeProfileId: active.id || null,
     activeTopology: activeGroup?.name || null,
+    unsavedInUse: !active.id && active.fields.host ? { name: active.fields.name || connectionTarget(active.fields), target: connectionTarget(active.fields) } : null,
     busy: deleting || saving,
     view,
+    setView,
     topologiesList: topologiesNodeFor,
     databasesList: databasesNodeFor,
     use: id => { const row = rows.find(r => r.key === id); if (row) activate(row); },
@@ -1490,6 +1506,8 @@ export function Connections({
     deleteDatabase: id => { const row = rows.find(r => r.key === id); if (row) askDelete([row]); },
     addDatabase: () => openForm(),
     openTopology: name => onOpenGroup?.(name),
+    useTopology: name => (onUseGroup ?? onOpenGroup)?.(name),
+    openClusterActions: name => (onGroupClusterActions ?? onOpenGroup)?.(name),
     editTopology: name => { setGroupDeleting(false); setEditingGroup(name); },
     deleteTopology: name => { setGroupDeleting(true); setEditingGroup(name); },
     newTopology: (ids, sshIds, name, suggestion) => openNewGroup(ids.length || sshIds.length ? ids : activeSavedId, sshIds, name || "", suggestion ?? null),
@@ -1506,11 +1524,11 @@ export function Connections({
       else openForm(rows.find(row => row.key === cursor)?.profile, rows.find(row => row.key === cursor)?.fields);
     }, sheet, width: inspectorWidth, setWidth: setInspectorWidth }}>
       <ViewLayout id="connections" title="Connections" className="home-pane connections"
-        // The edit form is a full view with Back; a selected item is a side panel beside the Map or the lists.
+        // The edit form is a full view with Back; a selected item is a side panel beside the Grid, the Stack or the lists.
         detailBackLabel={editingId === null ? "" : undefined}
         info={<p>Double click or press Enter to use a connection. Select rows to delete them together. Last used covers this window only.</p>}
-        controls={<span className="connections-header-actions"><Segmented<"map" | "list"> label="Connections view" className="connections-view-switch" value={view} onChange={setView}
-          options={[{ value: "map", label: "Map", title: "The hierarchy of topologies, server, database and SSH connections" }, { value: "list", label: "List", title: "Four lists: topologies, server, database and SSH connections" }]} /><Popover menu label="Connections menu" buttonClassName="icon-button" trigger={<Icon name="more" />}>
+        controls={<span className="connections-header-actions"><Segmented<ConnView> label="Connections view" className="connections-view-switch" value={view} onChange={setView}
+          options={[{ value: "grid", label: "Grid", title: "Every topology as a group of tiles" }, { value: "stack", label: "Stack", title: "One topology by role: routers, primary, secondaries and their hosts" }, { value: "list", label: "List", title: "Four lists: topologies, server, database and SSH connections" }]} /><Popover menu label="Connections menu" buttonClassName="icon-button" trigger={<Icon name="more" />}>
           <div className="connection-menu"><button role="menuitem" onClick={() => { closePopovers(); setImportingConnections(true); }}>
             Import from MySQL Workbench or DBeaver…
           </button></div>

@@ -247,12 +247,6 @@
       "timeout": 120,
       "reason": "no npm script; node-only: scope and search of the Connections area (src/connectionsFilter.ts), pure functions, no browser, no build."
     },
-    "connections-map-layout.mjs": {
-      "kind": "suite",
-      "script": null,
-      "timeout": 120,
-      "reason": "no npm script; node-only: pure layout of the Connections map (src/connectionsMapLayout.ts), no browser, no build."
-    },
     "connections-hub.mjs": {
       "kind": "suite",
       "script": null,
@@ -1336,6 +1330,13 @@
       "script": "test:themes",
       "timeout": 300,
       "reason": "Every registry theme rendered in the real workspace across window widths via theme-browser-harness; long full-theme tour."
+    },
+    "topology-membership-unit.mjs": {
+      "kind": "suite",
+      "script": null,
+      "timeout": 180,
+      "safety": "Membership decides which members whole-cluster commands may plan on; it sends no request, and the server plans, re-checks and binds every action itself.",
+      "reason": "no npm script; clusterMembership bundled with esbuild and run on saved identities and Map reads, no browser, network or database."
     },
     "topology-place.mjs": {
       "kind": "suite",

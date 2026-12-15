@@ -29,6 +29,8 @@ function history() {
   let actualQuery = { tabId: "q1", reveal: null }, requestedQuery;
   const ctx = {
     ready: true, mode: "server", serverViewNow: "health", navKey: "A", navStop: 0,
+    // Topology's tab (a history stop, "Topology · Cluster"): none outside Topology.
+    topologyTabNav: null, topologyNavigation: undefined, topologyShown: { tab: null, n: 0, connection: "" },
     activeId: "p1", beforeId: "p1", afterId: "p2", plans: [{ id: "p1" }, { id: "p2" }],
     pendingObjectLink: { current: null }, pendingServerView: { current: null }, observedNav: { current: "" }, traversing: { current: null },
     nextNavStop: { current: 0 }, navHistory: { current: { entries: [], index: -1 } },

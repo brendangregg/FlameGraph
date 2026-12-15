@@ -14,6 +14,7 @@ import {
   remoteActionCancel,
   remoteActionErrorInfo,
   remoteActionRun,
+  trimTrailingPeriods,
   type RemoteActionAcknowledgeResponse,
   type RemoteActionBootstrapNode,
   type RemoteActionClusterImpact,
@@ -364,7 +365,7 @@ export function unknownRemoteActionResult(
   progressPhase?: string,
 ): RemoteActionResult {
   const info = remoteActionErrorInfo(err);
-  const rawMessage = (info.message || "No answer arrived from the workspace server.").replace(/\.+$/, "");
+  const rawMessage = trimTrailingPeriods(info.message || "No answer arrived from the workspace server.");
   const detail = /may have run/i.test(rawMessage)
     ? info.message
     : `Outcome unknown: the command may have run on the host (${rawMessage}).`;

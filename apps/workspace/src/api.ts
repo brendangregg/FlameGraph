@@ -539,9 +539,10 @@ export type GroupConnection = {
   primary_profile_id: string | null;
   members: GroupConnectionMember[];
 };
-/** POST /api/connect: the active member's discovery plus group_connection. */
+/** POST /api/connect: the active member's discovery plus group_connection.
+ * With allowUnreachable and no member answering, only group_connection. */
 export type GroupConnectResult = {
-  version: string;
+  version?: string;
   engine?: string;
   flavor?: string;
   product?: string;
@@ -554,16 +555,20 @@ export type GroupConnectResult = {
 };
 /** Open a connection group as one Group connection. probe (an explicit open
  * or Refresh) logs in to the other members; without it only the active
- * member is read. */
+ * member is read. allowUnreachable (Topology's Cluster actions) opens the
+ * topology even when the active member does not answer: the first member
+ * that answered the probe becomes active, and when none answered every
+ * member reports reachable false. */
 export function openConnectionGroup(
   name: string,
-  options: { activeMember?: string; probe?: boolean } = {},
+  options: { activeMember?: string; probe?: boolean; allowUnreachable?: boolean } = {},
   signal?: AbortSignal,
 ) {
   return api<GroupConnectResult>("connect", {
     group_name: name,
     ...(options.activeMember ? { active_member_profile_id: options.activeMember } : {}),
     ...(options.probe ? { probe_members: true } : {}),
+    ...(options.allowUnreachable ? { allow_unreachable: true } : {}),
   }, signal);
 }
 /** One connection group, as connection_groups.list_groups reports it. */

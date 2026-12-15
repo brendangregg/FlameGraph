@@ -265,7 +265,7 @@ export function ServerConnectionsSection({
                 </span>
               </span>
               {row.fromGalera && (
-                <Pill tone="neutral" title="From Cluster place Galera node SSH settings">
+                <Pill tone="neutral" title="From the Galera node SSH settings in Topology's Cluster tab">
                   Galera node SSH
                 </Pill>
               )}

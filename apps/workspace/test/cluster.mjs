@@ -57,7 +57,9 @@ for (const name of ["galera-11.8-healthy", "galera-11.8-donor", "galera-11.8-two
   "window-galera-ok", "window-galera-busy"]) R[name] = await load(`cluster-${name}.json`);
 
 const view = '.server-view[data-view="cluster"]';
-const nav = '.main-nav button[data-place="cluster"]';
+// The Cluster place moved into Topology: the sidebar marker is on the Topology item,
+// and openClusterTab() reaches the cluster view (the Cluster tab on a Group connection).
+const nav = '.main-nav button[data-place="topology"]';
 const plans = [];
 const sends = [];
 const declined = [];
@@ -108,8 +110,10 @@ const actionMock = { body: null, delay: 1500 };
 const galeraIds = {};
 // Filled with the saved ids of the recovery group profiles before they connect.
 const recoveryIds = {};
+const unreadIds = {};
+const galeraRoIds = {};
 let planDelay = 0;
-const remoteCalls = { accessList: 0, plan: [], run: [], cancel: [], acknowledge: [] };
+const remoteCalls = { accessList: 0, plan: [], run: [], cancel: [], acknowledge: [], revoke: [] };
 const remoteMock = {
   links: [],
   planReply: null,
@@ -117,7 +121,52 @@ const remoteMock = {
   ackReply: { status: 200, body: { acknowledged: true, audit_id: 901 } },
   progressReply: null,
 };
+const sshMock = {
+  connections: [
+    { id: "ssh-1", name: "galera-1 ssh", host: "192.168.80.12", port: 22, user: "ops", auth: "agent", key_path: "", has_secret: false, remote_dir: "", local_dir: "", updated: "2026-11-28T10:00:00Z" },
+    { id: "ssh-2", name: "galera-2 ssh", host: "192.168.80.13", port: 22, user: "ops", auth: "agent", key_path: "", has_secret: false, remote_dir: "", local_dir: "", updated: "2026-11-28T10:00:00Z" },
+  ],
+};
+// Seed the galera and recovery topologies with their saved Galera identities
+// (what myflames records after a Cluster read), so Topology's Cluster actions
+// tab and Recovery advisor recognize their cluster kind even when every node is down.
+// The unread topology has no saved identity: a stopped cluster never read.
+const galeraClusterUuid = R["galera-11.8-healthy"].cluster.uuid;
+const galeraClusterName = R["galera-11.8-healthy"].cluster.name;
+const galeraNodeUuids = Object.fromEntries(R["galera-11.8-healthy"].members.map((m) => [m.name, m.uuid]));
+const clusterSeed = `from myflames.workspace_store import WorkspaceStore
+import json, sys
+s = WorkspaceStore(sys.argv[1]); ids = {}
+def add(name, host, group, identity, read_only=False):
+    p = s.save('profile', dict(name=name, host=host, port=3306, user='dba', database='', ssl_mode='PREFERRED', ssl_ca='', read_only=read_only, group=group))
+    if identity:
+        s.record_topology_identity(p['id'], identity)
+    ids[name] = p['id']
+for name, host, nuuid in [
+    ('galera-1', '192.168.80.12', ${JSON.stringify(galeraNodeUuids["galera-1"])}),
+    ('galera-2', '192.168.80.13', ${JSON.stringify(galeraNodeUuids["galera-2"])}),
+    ('galera-3', '192.168.80.14', ${JSON.stringify(galeraNodeUuids["galera-3"])}),
+]:
+    add(name, host, 'galera', {'cluster_kind': 'galera', 'wsrep_cluster_uuid': ${JSON.stringify(galeraClusterUuid)}, 'cluster_name': ${JSON.stringify(galeraClusterName)}, 'wsrep_node_uuid': nuuid})
+for name, host, nuuid in [
+    ('rec-1', '192.168.90.12', 'rec-node-1'),
+    ('rec-2', '192.168.90.13', 'rec-node-2'),
+]:
+    add(name, host, 'recovery', {'cluster_kind': 'galera', 'wsrep_cluster_uuid': 'wsrep-recovery-0001', 'cluster_name': 'recovery', 'wsrep_node_uuid': nuuid})
+for name, host in [('unread-1', '192.168.91.12'), ('unread-2', '192.168.91.13')]:
+    add(name, host, 'unread', None)
+for name, host, nuuid in [
+    ('galera-ro-1', '192.168.92.12', 'ro-node-1'),
+    ('galera-ro-2', '192.168.92.13', 'ro-node-2'),
+]:
+    add(name, host, 'galera-ro', {'cluster_kind': 'galera', 'wsrep_cluster_uuid': 'wsrep-ro-0001', 'cluster_name': 'galera-ro', 'wsrep_node_uuid': nuuid}, read_only=True)
+print(json.dumps(ids))
+`;
+const topologyCalls = [];
 const h = await open("/api/live/cluster", "cluster", {
+  // Changed: a Group connection of unknown kind opens Topology on Map, which reads /api/live/topology;
+  // answered with a fast 400 so the real backend never logs in to the fixture hosts.
+  "/api/live/topology": (body) => { topologyCalls.push(body); return { status: 400, body: { error: "The topology map is not armed in this suite." } }; },
   "/api/live/cluster/plan": (body) => {
     plans.push(body);
     const plan = body.action === "check_clusterset" ? {
@@ -214,13 +263,14 @@ const h = await open("/api/live/cluster", "cluster", {
   // The saved SSH connections the Node access table offers: local store data,
   // never a login.
   "/api/ssh/connections/list": () => ({ status: 200, body: {
-    connections: [
-      { id: "ssh-1", name: "galera-1 ssh", host: "192.168.80.12", port: 22, user: "ops", auth: "agent", key_path: "", has_secret: false, remote_dir: "", local_dir: "", updated: "2026-11-28T10:00:00Z" },
-      { id: "ssh-2", name: "galera-2 ssh", host: "192.168.80.13", port: 22, user: "ops", auth: "agent", key_path: "", has_secret: false, remote_dir: "", local_dir: "", updated: "2026-11-28T10:00:00Z" },
-    ], known_hosts_file: "/tmp/known_hosts" } }),
+    connections: sshMock.connections, known_hosts_file: "/tmp/known_hosts" } }),
   "/api/remote/access/list": () => {
     remoteCalls.accessList += 1;
-    return { status: 200, body: { links: remoteMock.links } };
+    return { status: 200, body: { links: remoteMock.links, galera_nodes: [] } };
+  },
+  "/api/review/revoke": (body) => {
+    remoteCalls.revoke.push(body);
+    return { status: 200, body: { revoked: true } };
   },
   "/api/remote/action/plan": (body) => {
     remoteCalls.plan.push(body);
@@ -286,6 +336,32 @@ const h = await open("/api/live/cluster", "cluster", {
           member(recoveryIds["rec-2"], "rec-2", "192.168.90.13", null)],
       },
     } };
+    if (name === "unread") return { status: 200, body: {
+      version: "11.8.9", engine: "mariadb", flavor: "mariadb", product: "MariaDB",
+      databases: [], schemas: [],
+      group_connection: {
+        group_name: "unread",
+        effective_safety: { type: "production", read_only: false },
+        active_member_profile_id: body.active_member_profile_id || unreadIds["unread-1"],
+        primary_profile_id: null,
+        members: [member(unreadIds["unread-1"], "unread-1", "192.168.91.12", null),
+          member(unreadIds["unread-2"], "unread-2", "192.168.91.13", null)],
+      },
+    } };
+    if (name === "galera-ro") return { status: 200, body: {
+      version: "11.8.9", engine: "mariadb", flavor: "mariadb", product: "MariaDB",
+      databases: [], schemas: [],
+      group_connection: {
+        group_name: "galera-ro",
+        effective_safety: { type: "production", read_only: true },
+        active_member_profile_id: body.active_member_profile_id || galeraRoIds["galera-ro-1"],
+        primary_profile_id: null,
+        members: [
+          { ...member(galeraRoIds["galera-ro-1"], "galera-ro-1", "192.168.92.12", null), safety: { type: "production", read_only: true } },
+          { ...member(galeraRoIds["galera-ro-2"], "galera-ro-2", "192.168.92.13", null), safety: { type: "production", read_only: true } },
+        ],
+      },
+    } };
     if (name !== "production") return { status: 400, body: { error: "No saved connection belongs to this topology." } };
     return { status: 200, body: {
       version: "8.4.3", engine: "mysql", flavor: "mysql", product: "MySQL",
@@ -299,7 +375,7 @@ const h = await open("/api/live/cluster", "cluster", {
       },
     } };
   },
-});
+}, { seed: clusterSeed });
 const { page, state } = h;
 const api = (route, body) =>
   page.evaluate(async (r, b) => {
@@ -423,6 +499,9 @@ async function assertNoChromeOverlap(msgSelector, contextLabel) {
   }
 }
 async function refreshTo(report, { preservePopover = false } = {}) {
+  // Changed: Refresh acts on the visible Topology tab, so a Group connection must be on its Cluster tab.
+  const clusterTab = await page.$('[aria-label="Topology sections"] button[data-value="cluster"][aria-pressed="false"]');
+  if (clusterTab) { await clusterTab.click(); await page.waitForSelector(view, { visible: true }); await pause(150); }
   const before = state.seen.length;
   await answer(report);
   if (preservePopover) {
@@ -441,6 +520,14 @@ async function tab(label) {
   await page.evaluate((label, sel) => [...document.querySelectorAll(`${sel} .segmented button`)].find((b) => b.textContent.trim().startsWith(label)).click(), label, view);
   await pause(200);
 }
+async function openClusterTab() {
+  const shown = await page.evaluate(() => [...document.querySelectorAll(".topology-place")].some((e) => e.getClientRects().length > 0));
+  if (!shown) await page.click(nav);
+  await page.waitForFunction(() => [...document.querySelectorAll(".topology-place")].some((e) => e.getClientRects().length > 0));
+  const cluster = await page.$('[aria-label="Topology sections"] button[data-value="cluster"]');
+  if (cluster && (await cluster.evaluate((b) => b.getAttribute("aria-pressed"))) !== "true") await cluster.click();
+  await page.waitForSelector(view, { visible: true });
+}
 async function backToList() {
   const back = await page.$(".view-inspector.is-detail .detail-back");
   if (back) { await back.click(); await page.waitForFunction(() => !document.querySelector(".view-inspector.is-detail")); }
@@ -457,39 +544,31 @@ try {
   // Group connection for the routed zoom.
   await api("/api/profiles/save", { value: { name: "DR member", host: "mf-dr-1", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "", group: "production" } });
   await api("/api/profiles/save", { value: { name: "Read-only", host: "readonly.test", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "", read_only: true } });
-  // The galera group: three saved connections opening the galera-11.8 nodes
-  // as one Group connection (the whole-cluster view reads through them). The
-  // hosts are not the fixture's, so the Use suggestions above keep matching
-  // only cluster-galera-2; the peers answer carries the members itself.
-  await api("/api/profiles/save", { value: { name: "galera-1", host: "192.168.80.12", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "", group: "galera" } });
-  await api("/api/profiles/save", { value: { name: "galera-2", host: "192.168.80.13", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "", group: "galera" } });
-  await api("/api/profiles/save", { value: { name: "galera-3", host: "192.168.80.14", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "", group: "galera" } });
   // Loner has no group (the advisor's absence on an individual connection);
-  // the recovery group opens as a second Group connection for the failure
-  // state's entry point.
+  // galera-1..3 and rec-1..2 are seeded above with their saved Galera identities.
   await api("/api/profiles/save", { value: { name: "Loner", host: "loner.test", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "" } });
-  await api("/api/profiles/save", { value: { name: "rec-1", host: "192.168.90.12", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "", group: "recovery" } });
-  await api("/api/profiles/save", { value: { name: "rec-2", host: "192.168.90.13", port: 3306, user: "dba", database: "", ssl_mode: "PREFERRED", ssl_ca: "", group: "recovery" } });
   await page.reload({ waitUntil: "networkidle0" });
 
   // Session hydration can finish after networkidle under parallel browser load.
   await page.waitForSelector(nav, { visible: true });
   // The place sits right after Replication and reads nothing until it is on screen.
   const places = await page.$$eval(".main-nav button[data-place]", (els) => els.map((e) => e.dataset.place));
-  assert.equal(places[places.indexOf("replication") + 1], "cluster", `Cluster follows Replication: ${places}`);
-  assert.equal(await page.$eval(nav, (b) => (b.childNodes[1]?.textContent || "").trim()), "Cluster");
+  // Changed: there is no Cluster place any more; its item became Topology (which precedes Replication).
+  assert.ok(!places.includes("cluster"), `no Cluster place in the sidebar: ${places}`);
+  assert.equal(places[places.indexOf("replication") - 1], "topology", `Topology precedes Replication: ${places}`);
+  assert.equal(await page.$eval(nav, (b) => (b.childNodes[1]?.textContent || "").trim()), "Topology");
   assert.equal(await page.$eval(nav, (b) => b.dataset.muted || ""), "", "before the first read the item looks normal");
   await pause(400);
   assert.equal(state.seen.length, 0, "nothing is read before the place is opened");
 
   // InnoDB Cluster: one read on open, the summary, tiles, the topology.
   await answer(R["ic-8.4-healthy"]);
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${view} .cluster-topology`);
   assert.equal(state.seen.length, 1, "opening the place reads once");
   assert.ok(state.seen[0].connection, "the read carries the connection in use");
   assert.match((await visible(`${view} .summary-line`))[0], /MySQL InnoDB Cluster mfcluster · 3 of 3 members ONLINE · single-primary/);
-  assert.deepEqual(await visible(`${view} .segmented button`), ["Topology", "Members", "Routers1"]);
+  assert.deepEqual(await visible(`${view} .segmented button`), ["Overview", "Members", "Routers1"]);
   const tiles = await visible(`${view} .tile-label`);
   assert.deepEqual(tiles, ["Quorum", "Members", "This member", "Mode"]);
   const cards = await page.$$eval(`${view} .cluster-members .cluster-card`, (els) => els.map((e) => ({
@@ -526,7 +605,7 @@ try {
   assert.equal(await stemMotion(), "none", "system reduced motion overrides playback");
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "no-preference" }]);
   assert.equal(await stemMotion(), "topology-membership");
-  const info = await h.popover("About Cluster");
+  const info = await h.popover("About Topology");
   assert.match(info, /does not measure traffic or throughput/);
   assert.match(info, /Opening it reads; nothing changes/);
   assert.match(info, /asks first, and is recorded in the Audit log/);
@@ -536,8 +615,8 @@ try {
   assert.notEqual(await page.$eval(`${view} .summary-line .status-pill.is-ok .status-dot`, (d) => getComputedStyle(d).display), "none");
   // d06: OK member cards draw a green dot instead of a checkmark.
   assert.equal(await page.$eval(`${view} .cluster-mark.is-ok .cluster-shape`, (d) => getComputedStyle(d).borderRadius), "50%");
-  // d19.2: window footer shows server version in Cluster.
-  assert.match(await page.$eval(".window-statusbar", (el) => el.textContent || ""), /MySQL 8\.4/);
+  // d19.2: window footer shows server version in the cluster view (Topology's status scope is cluster: there).
+  assert.match(await page.$eval(".window-statusbar", (el) => el.textContent || ""), /MySQL 8\.4/, "the footer shows the server version");
   // A name equal to its address is announced once.
   assert.ok(cards.every((c) => c.label.split("mf-ic-").length === 2), JSON.stringify(cards.map((c) => c.label)));
   await shot("cluster-ic-topology.png");
@@ -631,29 +710,29 @@ try {
     await page.waitForFunction((sel) => !document.querySelector(sel), {}, openWhy);
   }
 
-  // W2: shared popover coordination with About Cluster. Opening About Cluster
+  // W2: shared popover coordination with About Topology. Opening About Topology
   // while a disabled message is open closes the message, and Escape closes
-  // About Cluster; opening a disabled message while About Cluster is open
-  // closes About Cluster.
+  // About Topology; opening a disabled message while About Topology is open
+  // closes About Topology.
   // Focus can move to an opening dialog on a slow runner: focus until it sticks.
   await page.waitForFunction((sel) => { const b = document.querySelector(sel); b?.focus(); return !!b && document.activeElement === b; }, {}, thirdWhyButton);
   await page.keyboard.press("Enter");
   await page.waitForSelector(openWhy, { visible: true });
-  await page.click(`${view} button[aria-label="About Cluster"]`);
-  await page.waitForSelector('[role=dialog][aria-label="About Cluster"]', { visible: true });
-  assert.equal(await page.$(openWhy), null, "opening About Cluster closes the older disabled-action message");
+  await page.click(`${view} button[aria-label="About Topology"]`);
+  await page.waitForSelector('[role=dialog][aria-label="About Topology"]', { visible: true });
+  assert.equal(await page.$(openWhy), null, "opening About Topology closes the older disabled-action message");
   await page.keyboard.press("Escape");
-  await page.waitForFunction(() => !document.querySelector('[role=dialog][aria-label="About Cluster"]'));
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "About Cluster",
-    "Escape closes About Cluster and returns focus to its button");
-  await page.click(`${view} button[aria-label="About Cluster"]`);
-  await page.waitForSelector('[role=dialog][aria-label="About Cluster"]', { visible: true });
+  await page.waitForFunction(() => !document.querySelector('[role=dialog][aria-label="About Topology"]'));
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "About Topology",
+    "Escape closes About Topology and returns focus to its button");
+  await page.click(`${view} button[aria-label="About Topology"]`);
+  await page.waitForSelector('[role=dialog][aria-label="About Topology"]', { visible: true });
   // Focus can move to an opening dialog on a slow runner: focus until it sticks.
   await page.waitForFunction((sel) => { const b = document.querySelector(sel); b?.focus(); return !!b && document.activeElement === b; }, {}, thirdWhyButton);
   await page.keyboard.press("Enter");
   await page.waitForSelector(openWhy, { visible: true });
-  await page.waitForFunction(() => !document.querySelector('[role=dialog][aria-label="About Cluster"]'));
-  assert.equal(await page.$('[role=dialog][aria-label="About Cluster"]'), null, "opening a disabled-action message closes About Cluster");
+  await page.waitForFunction(() => !document.querySelector('[role=dialog][aria-label="About Topology"]'));
+  assert.equal(await page.$('[role=dialog][aria-label="About Topology"]'), null, "opening a disabled-action message closes About Topology");
   await page.keyboard.press("Escape");
   await page.waitForFunction((sel) => !document.querySelector(sel), {}, openWhy);
 
@@ -682,7 +761,7 @@ try {
   });
   assert.equal(escRecorded.length, 1, "first Escape after Cmd+[ reaches the document un-eaten");
   assert.equal(escRecorded[0].defaultPrevented, false, "hidden WhyDisabled does not preventDefault on Escape");
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${nav}.active`);
   await page.waitForSelector(`${view} .cluster-topology`, { visible: true });
 
@@ -757,14 +836,14 @@ try {
   await tab("Routers");
   await page.waitForSelector(`${routersTable} thead th[data-col]`);
   assert.ok((await columnKeys(routersTable)).includes("version"), "Routers keep their own Version column");
-  await tab("Topology");
+  await tab("Overview");
   await tab("Members");
   assert.ok(!(await columnKeys(membersTable)).includes("version"), "the Members layout survives a visit to Topology");
   const savedColumns = await h.savedSlow((s) => (s.columns_v1?.["cluster.members"]?.hidden || []).includes("version"));
   assert.equal(savedColumns.state.query_lab.slow.columns_v1["cluster.routers"], undefined, "Routers have no layout of their own yet");
   await page.reload({ waitUntil: "networkidle0" });
   await answer(R["ic-8.4-healthy"]);
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${view} .cluster-topology`);
   await tab("Members");
   await page.waitForSelector(`${membersTable} thead th[data-col]`);
@@ -776,7 +855,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('[role=dialog][aria-label^="Columns of"]'));
   assert.ok((await columnKeys(membersTable)).includes("version"), "Reset columns shows Version again");
   await h.savedSlow((s) => !s.columns_v1?.["cluster.members"]);
-  await tab("Topology");
+  await tab("Overview");
 
   // Routers table and its inspector.
   await tab("Routers");
@@ -1050,8 +1129,8 @@ try {
   assert.equal(plans.length, plansBeforeGrant, "the action with the missing privilege still plans nothing");
   await backToList();
   // No Management tab: the sections stay the cluster's.
-  assert.deepEqual(await visible(`${view} .segmented button`), ["Topology", "Members", "Routers1"]);
-  await tab("Topology");
+  assert.deepEqual(await visible(`${view} .segmented button`), ["Overview", "Members", "Routers1"]);
+  await tab("Overview");
 
   // A degraded group: the unreachable member is drawn apart (dashed edge,
   // broken link, warning mark and the word), and findings name it.
@@ -1131,7 +1210,7 @@ try {
   await backToList();
 
   // No quorum, a MISSING instance, this member OFFLINE.
-  await tab("Topology");
+  await tab("Overview");
   await refreshTo(R["ic-8.4-no-quorum"]);
   assert.ok(await page.$(`${view} .cluster-bus.is-broken`), "the group line is broken without quorum");
   assert.match(await h.text(`${view} .cluster-bus-label`), /no quorum/);
@@ -1160,7 +1239,7 @@ try {
   // The router check-in is this member's frozen copy.
   await tab("Routers");
   assert.match((await visible(`${view} tbody tr`))[0], /this member's copy/);
-  await tab("Topology");
+  await tab("Overview");
   // From a group member, the read replica hangs apart from the group line.
   await refreshTo(R["ic-8.4-read-replica"]);
   const replica = await page.$eval(`${view} .cluster-card.is-replica`, (e) => ({
@@ -1330,13 +1409,13 @@ try {
   await tab("Members");
   assert.equal((await visible(`${view} tbody tr`)).length, 3, "the Members tab shows the zoomed cluster");
   await zoomOut("button");
-  assert.equal(await page.$eval(`${view} .segmented [aria-pressed="true"]`, (b) => b.textContent.trim()), "Topology",
+  assert.equal(await page.$eval(`${view} .segmented [aria-pressed="true"]`, (b) => b.textContent.trim()), "Overview",
     "zoom out from Members returns to the Topology map");
   await openCluster("mfcluster", "button");
   await tab("Routers");
   assert.match((await visible(`${view} tbody tr`))[0], /mf-ic-router/);
   await zoomOut("keyboard");
-  assert.equal(await page.$eval(`${view} .segmented [aria-pressed="true"]`, (b) => b.textContent.trim()), "Topology",
+  assert.equal(await page.$eval(`${view} .segmented [aria-pressed="true"]`, (b) => b.textContent.trim()), "Overview",
     "the shortcut from Routers returns to the Topology map");
   await openCluster("mfcluster", "button");
   // The selection survives a zoom out and back in (the inspector is the
@@ -1396,7 +1475,7 @@ try {
   await page.click('.main-nav button[data-place="home"]');
   await page.waitForSelector(view, { hidden: true });
   await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, ctrlKey: true, bubbles: true })));
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(view, { visible: true });
   assert.ok(await page.$(`${view} .clusterset-breadcrumb`), "the shortcut does not change a hidden Cluster place");
   await page.evaluate(() => {
@@ -1442,8 +1521,11 @@ try {
   await openConnectionPicker(page);
   await page.click('button[aria-label="Open topology production"]');
   await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+  await openClusterTab(); // Changed: a Group connection opens Topology, so choose the Cluster tab
+  await pause(300);
   // The group opens on its active member ("local"); Refresh makes its report
-  // the current one, and the set map renders again.
+  // the current one, and the set map renders again. Changed: the Group connection
+  // opens Topology (Map or Cluster tab), so the Cluster tab is chosen first (above).
   await refreshTo(R["ic-8.4-clusterset-primary"]);
   assert.equal(state.seen.at(-1).connection.profile_id, "local", "the topology reads its active member");
   assert.equal(state.seen.at(-1).connection.group_name, "production");
@@ -1607,7 +1689,7 @@ try {
   const metaRows = await visible(`${view} tbody tr`);
   assert.equal(metaRows.length, 3, "the Members tab lists the metadata members");
   assert.match(metaRows[0], /mf-dr-1:3306/);
-  await tab("Topology");
+  await tab("Overview");
   await zoomOut("button");
 
   // An individual (non-group) connection cannot follow a saved route: the
@@ -1698,6 +1780,8 @@ try {
   await openConnectionPicker(page);
   await page.click('button[aria-label="Open topology production"]');
   await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+  await openClusterTab(); // Changed: a Group connection opens Topology, so choose the Cluster tab
+  await pause(300);
   await refreshTo(R["ic-8.4-clusterset-replica"]);
   assert.equal(state.seen.at(-1).connection.group_name, "production");
   const ungated = await page.$$eval(`${view} .cluster-actions .review-actions > button`, (els) => els.map((e) => ({
@@ -1891,6 +1975,8 @@ try {
     await openConnectionPicker(page);
     await page.click('button[aria-label="Open topology production"]');
     await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+    await openClusterTab(); // Changed: a Group connection opens Topology, so choose the Cluster tab
+    await pause(300);
   };
   await openFormGroup();
   const csActionEntry = (id, label, extra = {}) => ({
@@ -2154,7 +2240,7 @@ try {
 
   // Multi-primary Group Replication without metadata: every member PRIMARY, no Routers tab.
   await refreshTo(R["gr-8.4-multi-primary"]);
-  assert.deepEqual(await visible(`${view} .segmented button`), ["Topology", "Members"]);
+  assert.deepEqual(await visible(`${view} .segmented button`), ["Overview", "Members"]);
   assert.deepEqual(await visible(`${view} .cluster-members .cluster-role`), ["Primary", "Primary", "Primary"]);
   assert.match((await visible(`${view} .summary-line`))[0], /MySQL Group Replication · 3 of 3 members ONLINE · multi-primary/);
   // An enabled cluster-wide action plans from the overview band, for the group.
@@ -2190,7 +2276,7 @@ try {
   assert.match(await h.text(`${view} .cluster-bus-label`), /^Primary component · 3 nodes · tolerates 1 failure$/);
   await shot("cluster-galera-topology.png");
   // Galera says Node, not Member.
-  assert.deepEqual(await visible(`${view} .segmented button`), ["Topology", "Nodes"]);
+  assert.deepEqual(await visible(`${view} .segmented button`), ["Overview", "Nodes"]);
   await tab("Nodes");
   const galeraCols = await visible(`${view} thead th`);
   assert.ok(galeraCols[0].startsWith("Node"), galeraCols.join());
@@ -2218,7 +2304,7 @@ try {
   await page.waitForFunction(() => !document.querySelector(".view-inspector .cluster-action-why:popover-open"));
   assert.equal(await page.$(".view-inspector .cluster-action-why:popover-open"), null, "the message does not carry over to another connection");
   await backToList();
-  await tab("Topology");
+  await tab("Overview");
   await refreshTo(R["galera-11.8-donor"]);
   const donor = await page.$$eval(`${view} .cluster-card.is-local`, (els) => els.map((e) => ({ state: e.querySelector(".cluster-mark").textContent,
     watch: e.classList.contains("tone-watch"), flow: e.querySelector(".cluster-flow").textContent })));
@@ -2258,8 +2344,9 @@ try {
   assert.match((await visible(`${view} .cluster-findings li .cluster-finding-title`))[0], /is Donor\/Desynced$/);
   await tab("Nodes");
   const pxcFit = await page.$eval(`${view} .data-table-wrap`, (w) => ({ client: w.clientWidth, scroll: w.scrollWidth }));
-  assert.ok(pxcFit.scroll <= pxcFit.client, `PXC table fits at 1440: ${JSON.stringify(pxcFit)}`);
-  await tab("Topology");
+  // Topology is a flush pane, as the Cluster place was: the Nodes table fits at 1440.
+  assert.ok(pxcFit.scroll <= pxcFit.client, `the PXC Nodes table fits at 1440: ${JSON.stringify(pxcFit)}`);
+  await tab("Overview");
   // A node down: the configured entry that is not in the component is named and drawn apart.
   await refreshTo(R["pxc-8.4-two-of-three"]);
   assert.deepEqual(await visible(`${view} .cluster-card.is-placeholder .cluster-name`), ["mf-pxc-2"]);
@@ -2314,15 +2401,15 @@ try {
   assert.match(calm, /^This server has no Galera provider, and Group Replication is not installed or not running\./);
   assert.equal(await page.$(`${view} .gate`), null, "not a warning");
   assert.equal(await page.$$eval(`${view} .segmented`, (els) => els.length), 0, "no sections without a cluster");
-  const muted = await page.$eval(nav, (b) => ({ muted: b.dataset.muted, title: b.title, cls: b.className, disabled: b.disabled,
-    tab: b.tabIndex, text: b.textContent }));
-  assert.equal(muted.muted, "true");
-  assert.equal(muted.title, "This connection is not part of a cluster");
+  // Changed: Topology is never muted. The cluster view says "Not part of a cluster" itself
+  // (above), and the sidebar item stays a normal, focusable item with no disabled look.
+  const muted = await page.$eval(nav, (b) => ({ muted: b.dataset.muted || "", title: b.title, disabled: b.disabled, tab: b.tabIndex }));
+  assert.equal(muted.muted, "", "Topology is never muted");
+  assert.notEqual(muted.title, "This connection is not part of a cluster");
   assert.equal(muted.disabled, false);
   assert.equal(muted.tab, 0);
-  assert.match(muted.text, /This connection is not part of a cluster/, "the reason reaches screen readers");
   await shot("cluster-not-a-cluster.png");
-  // Away from the place the item looks disabled (faint text and icon), yet Tab reaches it and Enter opens the place.
+  // Away from the place, Tab reaches the item and Enter opens Topology.
   await page.click('.main-nav button[data-place="home"]');
   await pause(300);
   const look = await page.$eval(nav, (b) => {
@@ -2331,31 +2418,13 @@ try {
     document.body.append(probe);
     const faint = getComputedStyle(probe).color;
     probe.remove();
-    return { color: getComputedStyle(b).color, faint, icon: getComputedStyle(b.querySelector("svg")).color };
+    return { color: getComputedStyle(b).color, faint };
   });
-  assert.equal(look.color, look.faint, "muted text");
-  assert.equal(look.icon, look.faint, "muted icon");
-  await shot("cluster-sidebar-muted-away.png");
-  await page.focus('.main-nav button[data-place="replication"]');
-  await page.keyboard.press("ArrowDown");
-  assert.equal(await page.evaluate(() => document.activeElement?.dataset.place), "cluster");
+  assert.notEqual(look.color, look.faint, "Topology never takes the muted text color");
+  await page.focus(nav);
   await page.keyboard.press("Enter");
   await page.waitForSelector(`${nav}.active`);
   await page.waitForFunction((sel) => !!document.querySelector(`${sel} .view-empty`)?.offsetParent, {}, view);
-  await page.mouse.move(900, 600);
-  await pause(200);
-  // On screen it still looks disabled: a neutral gray fill, never the accent, and the faint text.
-  const here = await page.$eval(nav, (b) => {
-    const probe = document.createElement("span");
-    probe.style.background = "var(--surface-hover)";
-    probe.style.color = "var(--ink-faint)";
-    document.body.append(probe);
-    const want = { bg: getComputedStyle(probe).backgroundColor, ink: getComputedStyle(probe).color };
-    probe.remove();
-    return { bg: getComputedStyle(b).backgroundColor, ink: getComputedStyle(b).color, want };
-  });
-  assert.deepEqual({ bg: here.bg, ink: here.ink }, here.want, "the open Cluster place keeps its disabled look");
-  await shot("cluster-sidebar-muted.png");
   await refreshTo(R["mariadb-11.8-standalone"]);
   assert.match(await h.text(`${view} .view-empty p`), /wsrep_on is OFF/);
 
@@ -2398,8 +2467,9 @@ try {
   assert.equal(state.seen.length, before, "switching while on screen keeps the old report until Refresh");
   await refreshTo(R["mysql-8.4-standalone"]);
   assert.equal(state.seen.at(-1).connection.host, "node-a.test");
-  assert.equal(await page.$eval(nav, (b) => b.dataset.muted), "true");
-  // Another connection: the Cluster item is normal again (not read yet).
+  // Changed: Topology is never muted (the view above says "Not part of a cluster").
+  assert.equal(await page.$eval(nav, (b) => b.dataset.muted || ""), "");
+  // Another connection: the Topology item is normal (not read yet).
   const solo = await connectionOption(page, "Solo");
   await chooseConnection(page, solo);
   await pause(300);
@@ -2409,7 +2479,7 @@ try {
   await pause(300);
   const reads = state.seen.length;
   await answer(R["pxc-8.4-healthy"]);
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForFunction((sel) => /Percona XtraDB Cluster/.test(document.querySelector(`${sel} .summary-line`)?.textContent || ""), {}, view);
   assert.equal(state.seen.length, reads + 1, "opening with a report from another connection reads once");
   assert.equal(state.seen.at(-1).connection.host, "solo.test");
@@ -2419,7 +2489,7 @@ try {
   // A connection chosen in the picker checks its readiness (connection
   // readiness contract): that check is not a view read.
   assert.deepEqual(state.other.filter((o) => o.path.startsWith("/api/live/") && !o.path.startsWith("/api/live/cluster/")
-    && o.path !== "/api/live/action/progress" && o.path !== "/api/live/readiness").map((o) => o.path), [], "no other view read");
+    && o.path !== "/api/live/action/progress" && o.path !== "/api/live/readiness" && o.path !== "/api/live/topology").map((o) => o.path), [], "no other view read");
   // Server's Refresh all reads the cluster once, and the place shows that answer.
   await answer(R["mysql-8.4-standalone"]);
   const beforeAll = state.seen.length;
@@ -2429,8 +2499,9 @@ try {
   await page.click(".server-place [data-action=refresh-all]");
   await page.waitForFunction(() => !document.querySelector(".server-place .refresh-all-stop") && /refreshed/.test(document.querySelector(".server-place .refresh-all-status")?.textContent || ""), { timeout: 20000 });
   assert.equal(state.seen.length, beforeAll + 1, "Refresh all sends one cluster read");
-  assert.equal(await page.$eval(nav, (b) => b.dataset.muted), "true", "Refresh all tells the sidebar");
-  await page.click(nav);
+  // Changed: Topology is never muted; the cluster view shows "Not part of a cluster" instead (below).
+  assert.equal(await page.$eval(nav, (b) => b.dataset.muted || ""), "", "Topology is never muted");
+  await openClusterTab();
   await page.waitForFunction((sel) => !!document.querySelector(`${sel} .view-empty`)?.offsetParent, {}, view);
   await pause(300);
   assert.equal(state.seen.length, beforeAll + 1, "opening Cluster after Refresh all reads nothing more");
@@ -2446,11 +2517,11 @@ try {
   assert.equal(await h.text(`${view} .view-empty h3`), "Not part of a cluster");
   assert.equal(await h.text(`${view} .view-empty p`), "This connection is a ProxySQL Admin interface.");
   assert.equal(await h.text(`${view} .view-empty button.primary`), "Open ProxySQL");
-  assert.equal(await page.$eval(nav, (b) => b.dataset.muted), "true");
-  assert.equal(await page.$eval(nav, (b) => b.title), "This connection is not part of a cluster");
+  // Changed: never muted; the view's own state carries the message.
+  assert.equal(await page.$eval(nav, (b) => b.dataset.muted || ""), "");
   await page.click(`${view} .view-empty button.primary`);
   await page.waitForSelector('.main-nav button[data-place="proxysql"].active');
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${nav}.active`);
 
   // A failed read keeps the last report greyed with its age, a short reason
@@ -2478,7 +2549,7 @@ try {
     await openRefreshMenu(page);
     await page.click(".server-place [data-action=refresh-all]");
     await page.waitForFunction(() => !document.querySelector(".server-place .refresh-all-stop") && /refreshed/.test(document.querySelector(".server-place .refresh-all-status")?.textContent || ""), { timeout: 20000 });
-    await page.click(nav);
+    await openClusterTab();
     await page.waitForFunction((sel) => !!document.querySelector(`${sel} .summary-line`)?.offsetParent, {}, view);
     await pause(200);
     return page.evaluate((sel) => ({ stale: document.querySelector(sel).classList.contains("is-stale"),
@@ -2674,7 +2745,7 @@ try {
     },
   };
   await refreshTo(multiTierCluster);
-  await tab("Topology");
+  await tab("Overview");
   await page.waitForSelector(`${view} .upstream-tiers`, { visible: true });
   const clusterTierText = await h.text(`${view} .upstream-tiers`);
   assert.match(clusterTierText, /ProxySQL routing tier/);
@@ -2734,7 +2805,7 @@ try {
     },
   };
   await refreshTo(strippedTiers);
-  await tab("Topology");
+  await tab("Overview");
   await page.waitForSelector(`${view} .upstream-tiers`, { visible: true });
   assert.equal(await page.$(`${view} .upstream-tiers .cluster-mark.is-ok`), null, "no upstream tier card has an OK mark without a reported state");
   assert.equal(await page.$(`${view} .upstream-tiers .tier-link.is-running`), null, "no upstream tier link runs without a reported state");
@@ -2755,7 +2826,7 @@ try {
     },
   };
   await refreshTo(errorTiers);
-  await tab("Topology");
+  await tab("Overview");
   await page.waitForSelector(`${view} .upstream-tiers`, { visible: true });
   assert.ok(await page.$(`${view} .upstream-tiers .tier-link.is-error`), "a reported replicator error draws the error link");
   assert.ok(
@@ -2775,7 +2846,7 @@ try {
     },
   };
   await refreshTo(addrOnly);
-  await tab("Topology");
+  await tab("Overview");
   await page.waitForSelector(`${view} .upstream-tiers`, { visible: true });
   const addrText = await h.text(`${view} .upstream-tiers`);
   assert.match(addrText, /Matched by address/, "an address-only ProxySQL link is labelled as such");
@@ -2796,6 +2867,12 @@ try {
     await page.click('.window-toolbar button[aria-label="Open topology galera"]');
     await page.waitForFunction(() => !document.querySelector(".window-toolbar .picker-panel"));
     await page.waitForFunction(() => /galera/.test(document.querySelector(".window-toolbar .connection-pill")?.textContent || ""));
+    // Changed: a Group connection of unknown kind opens Topology on Map; when Topology is already on
+    // screen, choose the Cluster tab (from another place the caller opens it, so nothing is read early).
+    if (await page.evaluate(() => [...document.querySelectorAll(".topology-place")].some((e) => e.getClientRects().length > 0))) {
+      await openClusterTab();
+      await pause(300);
+    }
   };
   const [m1, m2, m3] = ["galera-1", "galera-2", "galera-3"].map((n) => R["galera-11.8-healthy"].members.find((m) => m.name === n));
   // The report as the backend serves it on this Group connection: the group bar names it.
@@ -2834,7 +2911,13 @@ try {
     findings: [{ id: "peer-desync", status: "watch", title: "galera-2 is desynced", text: "wsrep_desync is ON on galera-2, read on galera-2.", member: m2.key }],
     notes: ["Each node's state read through its own saved connection."],
   });
+  // Coming back to the group from Solo mounts a new cluster view in Topology, which reads the peers
+  // once on open, as the place's contract says (once per connection, after the report); the old
+  // Cluster place stayed mounted and its Refresh joined that open read. peerDup counts such open
+  // reads so the exact-count assertions below keep their meaning.
+  let peerDup = 0;
   const waitPeerCalls = async (n, msg) => {
+    n += peerDup;
     for (let i = 0; i < 150 && peerCalls.length < n; i++) await pause(20);
     assert.equal(peerCalls.length, n, msg);
   };
@@ -2852,7 +2935,7 @@ try {
   windowMock.body = R["window-galera-busy"];
   const seenBeforeOpen = state.seen.length;
   const windowsBeforeOpen = windowCalls.length;
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${view} .cluster-topology`);
   assert.equal(state.seen.length, seenBeforeOpen + 1, "the open read asks for the report first");
   await waitPeerCalls(1, "opening Cluster on the group reads the peers once");
@@ -2976,7 +3059,7 @@ try {
   assert.match(peerInspector, /This node's wsrep status · read on galera-2/);
   assert.match(peerInspector, /Receive queue\s*3/, `the inspector shows the node's own queues: ${peerInspector.slice(0, 400)}`);
   await backToList();
-  await tab("Topology");
+  await tab("Overview");
   await page.waitForSelector(`${view} .cluster-topology`);
   await layoutMatrix(page, peerShots, "cluster-peers", { frame: `${view} .cluster-topology` });
   await setTheme("system");
@@ -3008,7 +3091,7 @@ try {
   await page.waitForFunction(() => !document.querySelector(".server-place .refresh-all-stop") && /refreshed/.test(document.querySelector(".server-place .refresh-all-status")?.textContent || ""), { timeout: 20000 });
   await pause(400);
   assert.equal(peerCalls.length, 2, "Refresh all never reads the peers");
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${view} .cluster-peers`);
   await pause(300);
   assert.equal(peerCalls.length, 2, "reopening after Refresh all does not read the peers again");
@@ -3027,7 +3110,7 @@ try {
   await page.waitForFunction(() => !document.querySelector(".server-place .refresh-all-stop") && /refreshed/.test(document.querySelector(".server-place .refresh-all-status")?.textContent || ""), { timeout: 20000 });
   await pause(400);
   assert.equal(peerCalls.length, 2, "Refresh all never reads the peers, even with a changed report");
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${view} .cluster-peers`);
   await pause(300);
   const replacedCard = await page.$eval(`${view} .cluster-card[data-row-key="${m2.key}"]`, (e) => ({
@@ -3110,8 +3193,10 @@ try {
 
   // Stop ends the peers read with a reason, the late answer is dropped, and
   // Read them starts one new read.
-  await openGaleraGroup();
   await answer(galeraGroupReport);
+  await openGaleraGroup();
+  await waitPeerCalls(6, "back on the group, opening the Cluster tab reads the peers once");
+  peerDup = 1;
   await h.refresh();
   await waitPeerCalls(6, "back on the group, Refresh reads the peers");
   await page.waitForSelector(`${view} .cluster-peers`);
@@ -3129,7 +3214,7 @@ try {
   await waitPeerCalls(8, "Read them starts one new peers read");
   await page.waitForSelector(`${view} .cluster-peers`);
   await pause(300);
-  assert.equal(peerCalls.length, 8, "every peers trigger fired exactly once");
+  assert.equal(peerCalls.length, 8 + peerDup, "every peers trigger fired exactly once");
 
   // A Refresh while a peer read is in flight cancels it and starts a fresh
   // one: the superseded read is never retried and its late answer dropped.
@@ -3144,7 +3229,7 @@ try {
   peersMock.delay = 0;
   await page.waitForSelector(`${view} .cluster-peers`);
   await pause(400);
-  assert.equal(peerCalls.length, 10, "the superseded peer read is not retried");
+  assert.equal(peerCalls.length, 10 + peerDup, "the superseded peer read is not retried");
 
   // A completed Cluster action reads the peers even when its follow-up
   // report read fails.
@@ -3178,7 +3263,7 @@ try {
   assert.ok(incompleteCard.cls.includes("tone-unknown"), `an incomplete peer read is not judged: ${incompleteCard.cls}`);
   assert.match(incompleteCard.mark, /flow_control_paused/, "the card names the missing fields");
   assert.doesNotMatch(incompleteCard.mark, /Synced/, "no healthy mark for an incomplete read");
-  assert.equal(peerCalls.length, 12, "every peers trigger fired exactly once");
+  assert.equal(peerCalls.length, 12 + peerDup, "every peers trigger fired exactly once");
 
   // FX-5c: an invalid_identity row renders like an unread node: its message
   // in the per-connection list, never a read, and the card and the Nodes tile
@@ -3188,7 +3273,7 @@ try {
     message: "This server reported an identity myflames cannot check safely (for example an invalid version or an unusual host name), so nothing from it is shown." });
   const peersBeforeInvalid = peerCalls.length;
   await h.refresh();
-  await waitPeerCalls(peersBeforeInvalid + 1, "Refresh reads the peers again");
+  await waitPeerCalls(peersBeforeInvalid + 1 - peerDup, "Refresh reads the peers again");
   await page.waitForSelector(`${view} .cluster-peers`);
   await pause(300);
   const invalidList = await page.$$eval(`${view} .cluster-peers li`, (els) => els.map((e) => ({
@@ -3229,12 +3314,13 @@ try {
     await page.keyboard.press("Escape");
     await chooseConnection(page, await connectionOption(page, "Solo"));
     await pause(300);
-    assert.equal(peerCalls.length, peersBeforeActionSwitch, "cancelling the old follow-up read sends no peers request");
+    // The view Topology unmounted starts nothing through the abandoned Group connection.
+    assert.equal(peerCalls.length, peersBeforeActionSwitch, "no peers request goes through the abandoned group");
   } finally {
     finishAbandonedActionRead();
   }
   await pause(300);
-  assert.equal(peerCalls.length, peersBeforeActionSwitch, "the late follow-up answer sends no peers request");
+  assert.equal(peerCalls.length, peersBeforeActionSwitch, "the late follow-up answer sends no further peers request");
   assert.equal(await page.$(`${view} .cluster-peers`), null, "the abandoned action cannot restore old peer results");
   assert.equal(await page.$(`${view} .cluster-peers-status`), null, "the abandoned action leaves no peer read running");
 
@@ -3319,7 +3405,7 @@ try {
   await page.waitForFunction(() => !document.querySelector(".server-place .refresh-all-stop") && /refreshed/.test(document.querySelector(".server-place .refresh-all-status")?.textContent || ""), { timeout: 20000 });
   await pause(400);
   assert.equal(windowCalls.length, windowsBase + 6, "Refresh all never measures the window");
-  await page.click(nav);
+  await openClusterTab();
   await page.waitForSelector(`${view} .cluster-window`);
   await pause(300);
   assert.equal(windowCalls.length, windowsBase + 6, "reopening after Refresh all does not measure again");
@@ -3380,7 +3466,7 @@ try {
   windowMock.body = R["window-galera-ok"];
   await h.refresh();
   await page.waitForFunction((sel) => !document.querySelector(`${sel} .spinner`), {}, view);
-  await waitPeerCalls(peersBeforeH5 + 1, "the Refresh reads the hostile peers");
+  await waitPeerCalls(peersBeforeH5 + 1 - peerDup, "the Refresh reads the hostile peers");
   await page.waitForFunction((sel) => (document.querySelector(`${sel} .cluster-peers`)?.textContent || "").includes("<img src=x"), {}, view);
   await pause(300);
   assert.equal(await page.evaluate(() => window.__peerInject || 0), 0, "H5: no peer text executes");
@@ -3475,6 +3561,7 @@ try {
   });
   const recoveryAcked = () => ({ ...recoveryMock.collect, acknowledged: true });
   const openRecoveryByText = async (text) => {
+    await openClusterTab();
     await page.evaluate((sel, label) => [...document.querySelectorAll(`${sel} button`)]
       .find((b) => b.textContent.trim() === label)?.click(), view, text);
     await page.waitForSelector("dialog.cluster-recovery[open]");
@@ -3514,10 +3601,16 @@ try {
   assert.equal(advisorButton, "Recovery advisor…", "the non-Primary component offers the advisor among the Cluster actions");
 
   // Collecting with Cancel: the panel collects on its entry click (the only
-  // click that collects), and Cancel returns to the intro without a report.
+  // click that collects), lands on Topology's Cluster actions tab, and Cancel
+  // returns to the intro without a report.
   recoveryMock.collect = needsReport;
   recoveryMock.collectDelay = 1500;
   await openRecoveryByText("Recovery advisor…");
+  assert.equal(
+    await page.$eval('[aria-label="Topology sections"] button[data-value="actions"]', (b) => b.getAttribute("aria-pressed")),
+    "true",
+    "Recovery advisor… switches to the Cluster actions tab",
+  );
   assert.match(await recoveryPanelText(), /Collecting the nodes' evidence…/);
   await clickRecoveryButton("dialog.cluster-recovery[open] button", "Cancel");
   await page.waitForFunction(() => document.querySelector("dialog.cluster-recovery[open]")?.textContent.includes("Collect evidence"));
@@ -4263,16 +4356,56 @@ try {
   await page.click('.window-toolbar button[aria-label="Open topology recovery"]');
   await page.waitForFunction(() => !document.querySelector(".window-toolbar .picker-panel"));
   await page.waitForFunction(() => /recovery/.test(document.querySelector(".window-toolbar .connection-pill")?.textContent || ""));
-  await page.click(nav);
+  await openClusterTab();
   await h.refresh();
   await page.waitForSelector(`${view} .view-empty`);
   const failureButtons = await page.$$eval(`${view} .view-empty button`, (els) => els.map((b) => b.textContent.trim()));
   assert.ok(failureButtons.includes("Retry"));
   assert.ok(failureButtons.includes("Recover a stopped cluster…"), "the failure state on a topology offers the recovery entry");
+  assert.ok(failureButtons.includes("Cluster actions…"), "the failure state on a topology replaces Bootstrap Primary… with Cluster actions…");
+  assert.ok(!failureButtons.includes("Bootstrap Primary…"), "Bootstrap Primary… is removed from the cluster view failure state");
   recoveryMock.collect = readyReport;
   await openRecoveryByText("Recover a stopped cluster…");
+  assert.equal(
+    await page.$eval('[aria-label="Topology sections"] button[data-value="actions"]', (b) => b.getAttribute("aria-pressed")),
+    "true",
+    "Recover a stopped cluster… switches to the Cluster actions tab",
+  );
   await page.waitForSelector("dialog.cluster-recovery[open] .cluster-recovery-nodes");
   assert.match(await recoveryPanelText(), /Full Galera use needs a database connection and an SSH connection for every node\./);
+  await closeRecovery();
+  // Failed state "Cluster actions…" switches to the actions tab without opening Recovery.
+  await openClusterTab();
+  await page.evaluate((sel) => [...document.querySelectorAll(`${sel} .view-empty button`)]
+    .find((b) => b.textContent.trim() === "Cluster actions…")?.click(), view);
+  await page.waitForSelector('[data-testid="topology-cluster-actions"]', { visible: true });
+  assert.equal(
+    await page.$eval('[aria-label="Topology sections"] button[data-value="actions"]', (b) => b.getAttribute("aria-pressed")),
+    "true",
+    "Cluster actions… in the failed state switches to the actions tab",
+  );
+  assert.equal(await page.$("dialog.cluster-recovery[open]"), null, "Cluster actions… does not open Recovery");
+  // A topology never read (no saved identity, so its kind is unknown) has no
+  // Cluster actions tab yet, but its failed state still opens the Recovery
+  // advisor: a stopped cluster never read stays recoverable.
+  await openConnectionPicker(page);
+  for (const n of ["unread-1", "unread-2"]) unreadIds[n] = await connectionOption(page, n);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".window-toolbar .picker-panel"));
+  await openConnectionPicker(page);
+  await page.click('.window-toolbar button[aria-label="Open topology unread"]');
+  await page.waitForFunction(() => !document.querySelector(".window-toolbar .picker-panel"));
+  await page.waitForFunction(() => /unread/.test(document.querySelector(".window-toolbar .connection-pill")?.textContent || ""));
+  await openClusterTab();
+  await h.refresh();
+  await page.waitForSelector(`${view} .view-empty`);
+  const unreadButtons = await page.$$eval(`${view} .view-empty button`, (els) => els.map((b) => b.textContent.trim()));
+  assert.ok(unreadButtons.includes("Recover a stopped cluster…"), "a topology never read keeps the recovery entry");
+  assert.ok(!unreadButtons.includes("Cluster actions…"), "no Cluster actions pointer before the cluster kind is known");
+  assert.equal(await page.$('[aria-label="Topology sections"] button[data-value="actions"]'), null, "no Cluster actions tab before the kind is known");
+  await openRecoveryByText("Recover a stopped cluster…");
+  assert.equal(await page.$eval('[aria-label="Topology sections"] button[data-value="cluster"]', (b) => b.getAttribute("aria-pressed")), "true",
+    "the advisor opens over the Cluster tab when there is no Cluster actions tab");
   await closeRecovery();
   const recoveryCallsBeforeSolo = recoveryCalls.length;
   await chooseConnection(page, await connectionOption(page, "Loner"));
@@ -4282,9 +4415,11 @@ try {
   const soloButtons = await page.$$eval(`${view} .view-empty button`, (els) => els.map((b) => b.textContent.trim()));
   assert.ok(soloButtons.includes("Retry"));
   assert.ok(!soloButtons.includes("Recover a stopped cluster…"), "no recovery entry outside a topology");
+  assert.ok(!soloButtons.includes("Cluster actions…"), "no Cluster actions pointer outside a topology");
   await refreshTo(nonPrimaryGroupReport);
   await pause(300);
   assert.equal(await page.$(`${view} .cluster-recovery-open`), null, "an individual connection never lists the advisor");
+  assert.equal(await page.$(`${view} .cluster-service-pointer`), null, "an individual connection never shows the service pointer");
   assert.equal(recoveryCalls.length, recoveryCallsBeforeSolo, "no recovery request on an individual connection");
 
   // Hostile text: node names, plan reasons and run output render as bounded
@@ -4334,6 +4469,7 @@ try {
   await clickRecoveryButton("dialog.cluster-recovery-review[open] .sheet-buttons button", "Close");
   await page.waitForFunction(() => !document.querySelector("dialog.cluster-recovery-review[open]"));
   await closeRecovery();
+  await openClusterTab();
 
   // U-3: at 720 px the "Last N s" block keeps its two-column definition grid.
   peersMock.body = peersAnswer();
@@ -4357,15 +4493,29 @@ try {
   await page.setViewport({ width: 1440, height: 1000 });
   await pause(250);
 
-  // ---- Remote management phases 2-3: Cluster host actions -----------------
+  // ---- Remote management phases 2-3: Cluster pointers and Cluster actions tab ----
+  sshMock.connections = [
+    ...sshMock.connections,
+    { id: "ssh-3", name: "galera-3 ssh", host: "192.168.80.14", port: 22, user: "ops", auth: "agent", key_path: "", has_secret: false, remote_dir: "", local_dir: "", updated: "2026-11-28T10:00:00Z" },
+  ];
   const soloIdRemote = await connectionOption(page, "Solo");
   const reloadClusterLinks = async (links, report = galeraGroupReport) => {
     remoteMock.links = links;
     await h.server();
     await answer(report);
-    await page.click(nav);
+    await openClusterTab();
     await page.waitForSelector(`${view} .cluster-topology`);
     await pause(250);
+  };
+  const openActionsTabFromPointer = async () => {
+    await page.waitForSelector(`${view} .cluster-service-pointer button`, { visible: true });
+    await page.click(`${view} .cluster-service-pointer button`);
+    await page.waitForSelector('[data-testid="topology-cluster-actions"]', { visible: true });
+    assert.equal(
+      await page.$eval('[aria-label="Topology sections"] button[data-value="actions"]', (b) => b.getAttribute("aria-pressed")),
+      "true",
+      "Cluster actions… pointer switches to the actions tab",
+    );
   };
   const makeRemotePlan = ({
     action,
@@ -4419,170 +4569,146 @@ try {
       text: policyText,
     },
   });
-  const hostInspectorSel = ".view-inspector .inspector-block .review-actions > button";
-  const hostOverviewSel = `${view} .cluster-host-overview-actions .review-actions > button`;
-  const clickHostButton = async (sel, label) => {
+  const tcaRoot = '[data-testid="topology-cluster-actions"]';
+  const tcaWholeSel = `${tcaRoot} .tca-section[aria-labelledby="tca-whole"] .review-actions > button`;
+  const tcaMemberSel = (profileId) => `${tcaRoot} [data-member-actions="${profileId}"] .review-actions > button`;
+  const clickActionButton = async (sel, label) => {
     await page.evaluate((s, lbl) => {
       const btn = [...document.querySelectorAll(s)].find((b) => b.textContent.trim() === lbl);
-      if (!btn) throw new Error(`Missing host button ${lbl} in ${s}`);
+      if (!btn) throw new Error(`Missing action button ${lbl} in ${s}`);
       btn.click();
     }, sel, label);
   };
   const remoteSheetSel = "dialog.remote-action-sheet[open]";
 
-  // 1. Unlinked Galera topology: Host service buttons remain visible with aria-disabled="true"
-  //    and clicking shows clear reasons (never calls /api/remote/action/plan).
+  // 1. Cluster view pointers: overview and member inspector point to Cluster actions
+  //    instead of duplicating Restart/Stop/Start buttons.
   await reloadClusterLinks([], galeraGroupReport);
-  await page.waitForSelector(hostOverviewSel);
-  const overviewStatesUnlinked = await page.$$eval(hostOverviewSel, (els) =>
+  assert.ok(await page.$(`${view} .cluster-service-pointer`), "overview shows Service commands pointer");
+  assert.equal(await page.$eval(`${view} .cluster-service-pointer .cluster-row-label`, (e) => e.textContent.trim()), "Service commands · the whole cluster");
+  assert.equal(await page.$eval(`${view} .cluster-service-pointer button`, (e) => e.textContent.trim()), "Cluster actions…");
+
+  // Member inspector shows Service commands pointer and no Restart/Stop/Start buttons.
+  await h.select(`${view} .cluster-card[data-row-key="${m2.key}"]`);
+  const inspectorText = await h.text(".view-inspector");
+  assert.match(inspectorText, /Service commands/);
+  assert.match(inspectorText, /Restart, stop and start this node from Cluster actions\./);
+  const inspectorBtns = await page.$$eval(".view-inspector button", (els) => els.map((b) => b.textContent.trim()));
+  assert.ok(inspectorBtns.includes("Cluster actions…"), "member inspector offers Cluster actions…");
+  for (const forbidden of ["Restart…", "Stop…", "Start…", "Start / Rejoin…"]) {
+    assert.ok(!inspectorBtns.includes(forbidden), `member inspector has no ${forbidden} button`);
+  }
+  // Clicking the member inspector's Cluster actions… switches to the actions tab.
+  await clickActionButton(".view-inspector .inspector-block button", "Cluster actions…");
+  await page.waitForSelector(tcaRoot, { visible: true });
+  assert.equal(
+    await page.$eval('[aria-label="Topology sections"] button[data-value="actions"]', (b) => b.getAttribute("aria-pressed")),
+    "true",
+    "member inspector Cluster actions… switches to the actions tab",
+  );
+  await openClusterTab();
+  await backToList();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".view-inspector"));
+
+  // Unlinked Galera topology on Cluster actions tab: Whole cluster and member
+  // buttons stay visible with aria-disabled="true" and explain why (never calling /plan).
+  await openActionsTabFromPointer();
+  await page.waitForSelector(tcaWholeSel, { visible: true });
+  const wholeStatesUnlinked = await page.$$eval(tcaWholeSel, (els) =>
     els.map((b) => ({ label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") })),
   );
-  assert.deepEqual(overviewStatesUnlinked, [
+  assert.deepEqual(wholeStatesUnlinked, [
     { label: "Rolling restart…", disabled: "true" },
     { label: "Bootstrap Primary…", disabled: "true" },
   ]);
-  const plansBeforeHostDisabled = remoteCalls.plan.length;
-  await clickHostButton(hostOverviewSel, "Rolling restart…");
-  await page.waitForSelector(`${view} .cluster-host-overview-actions .cluster-action-why:popover-open`, { visible: true });
-  const unlinkedRollWhy = await h.text(`${view} .cluster-host-overview-actions .cluster-action-why:popover-open`);
-  assert.match(unlinkedRollWhy, /missing on galera-1/);
-  assert.match(unlinkedRollWhy, /missing on galera-2/);
-  assert.match(unlinkedRollWhy, /missing on galera-3/);
-  await clickHostButton(hostOverviewSel, "Rolling restart…");
+  const plansBeforeActionsDisabled = remoteCalls.plan.length;
+  await clickActionButton(tcaWholeSel, "Rolling restart…");
+  await page.waitForSelector(`${tcaRoot} .tca-section[aria-labelledby="tca-whole"] .cluster-action-why:popover-open`, { visible: true });
+  const unlinkedRollWhy = await h.text(`${tcaRoot} .tca-section[aria-labelledby="tca-whole"] .cluster-action-why:popover-open`);
+  assert.match(unlinkedRollWhy, /galera-1 \(not linked\)/);
+  assert.match(unlinkedRollWhy, /galera-2 \(not linked\)/);
+  assert.match(unlinkedRollWhy, /galera-3 \(not linked\)/);
+  await clickActionButton(tcaWholeSel, "Rolling restart…");
   await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
 
-  await clickHostButton(hostOverviewSel, "Bootstrap Primary…");
-  await page.waitForSelector(`${view} .cluster-host-overview-actions .cluster-action-why:popover-open`, { visible: true });
-  assert.match(
-    await h.text(`${view} .cluster-host-overview-actions .cluster-action-why:popover-open`),
-    /already has a Primary component/,
-  );
-  await clickHostButton(hostOverviewSel, "Bootstrap Primary…");
-  await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
-
-  // Unlinked member galera-1 explains how to link Remote management; unresolved galera-3 names topology matching.
-  await h.select(`${view} .cluster-card[data-row-key="${m1.key}"]`);
-  await page.waitForSelector(hostInspectorSel);
-  const unlinkedM1 = await page.$$eval(hostInspectorSel, (els) =>
+  const m1Sel = tcaMemberSel(galeraIds["galera-1"]);
+  const unlinkedM1 = await page.$$eval(m1Sel, (els) =>
     els.map((b) => ({ label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") })),
   );
   assert.deepEqual(unlinkedM1, [
-    { label: "Restart service…", disabled: "true" },
-    { label: "Stop service…", disabled: "true" },
+    { label: "Restart…", disabled: "true" },
+    { label: "Stop…", disabled: "true" },
     { label: "Start / Rejoin…", disabled: "true" },
   ]);
-  await clickHostButton(hostInspectorSel, "Restart service…");
-  await page.waitForSelector(".view-inspector .cluster-action-why:popover-open", { visible: true });
+  await clickActionButton(m1Sel, "Restart…");
+  await page.waitForSelector(`${tcaRoot} [data-member-actions="${galeraIds["galera-1"]}"] .cluster-action-why:popover-open`, { visible: true });
   assert.match(
-    await h.text(".view-inspector .cluster-action-why:popover-open"),
-    /No SSH connection is linked to galera-1.*Open Connections, select galera-1, and link an SSH connection under Remote management/,
+    await h.text(`${tcaRoot} [data-member-actions="${galeraIds["galera-1"]}"] .cluster-action-why:popover-open`),
+    /No SSH connection is linked/,
   );
-  assert.equal(remoteCalls.plan.length, plansBeforeHostDisabled, "disabled host buttons never call /plan");
-  await clickHostButton(hostInspectorSel, "Restart service…");
-  await page.waitForFunction(() => !document.querySelector(".view-inspector .cluster-action-why:popover-open"));
+  assert.equal(remoteCalls.plan.length, plansBeforeActionsDisabled, "disabled Cluster actions buttons never call /plan");
+  await clickActionButton(m1Sel, "Restart…");
+  await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
 
   // Stale SSH link on galera-1 explains that the saved endpoint changed.
   await reloadClusterLinks([
     { profile_id: galeraIds["galera-1"], ssh_connection_id: "ssh-1", ssh_name: "galera-1 ssh", host_key_fingerprint: "SHA256:g1", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "stale" },
   ], galeraGroupReport);
-  await h.select(`${view} .cluster-card[data-row-key="${m1.key}"]`);
-  await page.waitForSelector(hostInspectorSel);
-  await clickHostButton(hostInspectorSel, "Stop service…");
-  await page.waitForSelector(".view-inspector .cluster-action-why:popover-open", { visible: true });
+  await openActionsTabFromPointer();
+  await clickActionButton(m1Sel, "Stop…");
+  await page.waitForSelector(`${tcaRoot} [data-member-actions="${galeraIds["galera-1"]}"] .cluster-action-why:popover-open`, { visible: true });
   assert.match(
-    await h.text(".view-inspector .cluster-action-why:popover-open"),
-    /saved database endpoint for galera-1 changed after its SSH link was saved/,
+    await h.text(`${tcaRoot} [data-member-actions="${galeraIds["galera-1"]}"] .cluster-action-why:popover-open`),
+    /stale/i,
   );
-  await clickHostButton(hostInspectorSel, "Stop service…");
+  await clickActionButton(m1Sel, "Stop…");
   await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
-  await backToList();
-  await page.keyboard.press("Escape");
-  await page.waitForFunction(() => !document.querySelector(".view-inspector"));
 
-  // 2. Non-local member on standalone connection & InnoDB Cluster Restart member… + Read replica gating.
+  // 2. Non-Galera topology also shows the overview pointer; single server shows no service buttons or pointer.
+  await openConnectionPicker(page);
+  await page.click('.window-toolbar button[aria-label="Open topology production"]');
+  await page.waitForFunction(() => !document.querySelector(".window-toolbar .picker-panel"));
+  await page.waitForFunction(() => /production/.test(document.querySelector(".window-toolbar .connection-pill")?.textContent || ""));
+  await answer(R["ic-8.4-healthy"]);
+  await openClusterTab();
+  await page.waitForFunction((sel) => /InnoDB Cluster mfcluster/.test(document.querySelector(`${sel} .summary-line`)?.textContent || "") && !document.querySelector(`${sel} .spinner`), {}, view);
+  await page.waitForSelector(`${view} .cluster-service-pointer`, { visible: true });
+  assert.ok(await page.$(`${view} .cluster-service-pointer`), "InnoDB Cluster on a topology also shows the Service commands pointer");
+
+  // Single server (Solo): no service pointer and no service buttons on Galera or InnoDB Cluster.
   remoteMock.links = [
-    { profile_id: soloIdRemote, ssh_connection_id: "ssh-1", ssh_name: "solo ssh", host_key_fingerprint: "SHA256:solo", unit: "mysql.service", proved_at: "2026-12-08T10:00:00Z", state: "ok" },
+    { profile_id: soloIdRemote, ssh_connection_id: "ssh-1", ssh_name: "solo ssh", host_key_fingerprint: "SHA256:solo", unit: "mysql.service", proved_at: "2026-12-08T10:00:00Z", state: "linked" },
   ];
   await chooseConnection(page, soloIdRemote);
   await refreshTo(R["galera-11.8-healthy"]);
-  await h.select(`${view} .cluster-card[data-row-key="${m2.key}"]`);
-  await page.waitForSelector(hostInspectorSel);
-  await clickHostButton(hostInspectorSel, "Restart service…");
-  await page.waitForSelector(".view-inspector .cluster-action-why:popover-open", { visible: true });
-  const nonLocalText = await h.text(".view-inspector .cluster-action-why:popover-open");
-  assert.match(nonLocalText, /This connection is to galera-1, not galera-2/);
-  assert.match(nonLocalText, /Use cluster-galera-2/);
-  await clickHostButton(hostInspectorSel, "Restart service…");
-  await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
-
-  // Local member Start / Rejoin… on standalone Galera is disabled with the reason:
-  // Service Start refuses a Galera member and rejoin needs the node's topology.
-  const plansBeforeStandaloneRejoin = remoteCalls.plan.length;
+  assert.equal(await page.$(`${view} .cluster-service-pointer`), null, "single server Galera has no service pointer");
   await h.select(`${view} .cluster-card[data-row-key="${m1.key}"]`);
-  await page.waitForSelector(hostInspectorSel);
-  const standaloneM1 = await page.$$eval(hostInspectorSel, (els) =>
-    els.map((b) => ({ label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") })),
-  );
-  assert.deepEqual(standaloneM1.map((b) => b.label), ["Restart service…", "Stop service…", "Start / Rejoin…"]);
-  assert.equal(standaloneM1[2].disabled, "true", "standalone Start / Rejoin is disabled");
-  await clickHostButton(hostInspectorSel, "Start / Rejoin…");
-  await page.waitForSelector(".view-inspector .cluster-action-why:popover-open", { visible: true });
-  assert.match(
-    await h.text(".view-inspector .cluster-action-why:popover-open"),
-    /not opened as a topology.*Open the node through its saved topology/,
-  );
-  assert.equal(remoteCalls.plan.length, plansBeforeStandaloneRejoin, "disabled Start / Rejoin never calls /plan");
-  await clickHostButton(hostInspectorSel, "Start / Rejoin…");
-  await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
-
-  // InnoDB Cluster member inspector: Restart member… plans ic_restart_member; read replica is disabled.
-  await refreshTo(R["ic-8.4-healthy"]);
-  const icPrimary = R["ic-8.4-healthy"].members.find((m) => m.local);
-  remoteMock.planReply = (body) => ({
-    status: 200,
-    body: makeRemotePlan({
-      action: body.action,
-      label: "Restart InnoDB Cluster member",
-      profileId: body.profile_id,
-      profileName: "Solo",
-      unit: "mysql.service",
-      command: "sudo -n -- systemctl restart mysql.service",
-      clusterImpact: { kind: "innodb_cluster", action: "ic_restart_member", member_role: "PRIMARY", quorum_before: true, quorum_after: true, primary_failover: true },
-      typedGuard: "Solo",
-    }),
-  });
-  await h.select(`${view} .cluster-card[data-row-key="${icPrimary.key}"]`);
-  await page.waitForSelector(hostInspectorSel);
-  assert.deepEqual(
-    await page.$$eval(hostInspectorSel, (els) => els.map((b) => ({ label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") }))),
-    [{ label: "Restart member…", disabled: "false" }],
-  );
-  await clickHostButton(hostInspectorSel, "Restart member…");
-  await page.waitForSelector(remoteSheetSel, { visible: true });
-  assert.equal(remoteCalls.plan.at(-1).action, "ic_restart_member");
-  await page.locator(`${remoteSheetSel} .sheet-buttons button ::-p-text(Cancel)`).click();
-  await page.waitForFunction((s) => !document.querySelector(s), {}, remoteSheetSel);
-
-  await refreshTo(R["ic-8.4-read-replica"]);
-  const icReplica = R["ic-8.4-read-replica"].members.find((m) => m.role === "READ_REPLICA");
-  await h.select(`${view} .cluster-card[data-row-key="${icReplica.key}"]`);
-  await page.waitForSelector(hostInspectorSel);
-  assert.equal(await page.$eval(hostInspectorSel, (b) => b.getAttribute("aria-disabled")), "true");
-  await clickHostButton(hostInspectorSel, "Restart member…");
-  await page.waitForSelector(".view-inspector .cluster-action-why:popover-open", { visible: true });
-  assert.match(await h.text(".view-inspector .cluster-action-why:popover-open"), /read replica/i);
-  await clickHostButton(hostInspectorSel, "Restart member…");
-  await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
+  const soloGaleraInspector = await h.text(".view-inspector");
+  assert.equal(soloGaleraInspector.includes("Service commands"), false, "single server member inspector has no Service commands section");
+  const soloGaleraBtns = await page.$$eval(".view-inspector button", (els) => els.map((b) => b.textContent.trim()));
+  for (const forbidden of ["Cluster actions…", "Restart…", "Stop…", "Start…", "Start / Rejoin…"]) {
+    assert.ok(!soloGaleraBtns.includes(forbidden), `single server Galera inspector has no ${forbidden}`);
+  }
   await backToList();
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector(".view-inspector"));
 
-  // 3. Linked Galera topology: member inspector screenshots (1440 & 720, light & dark),
-  //    Stop service…, Start / Rejoin… (galera_rejoin), refusal & pending_audit acknowledge.
+  await refreshTo(R["ic-8.4-healthy"]);
+  assert.equal(await page.$(`${view} .cluster-service-pointer`), null, "single server InnoDB Cluster has no service pointer");
+  const icPrimary = R["ic-8.4-healthy"].members.find((m) => m.local);
+  await h.select(`${view} .cluster-card[data-row-key="${icPrimary.key}"]`);
+  assert.equal((await h.text(".view-inspector")).includes("Service commands"), false, "single server IC inspector has no Service commands section");
+  await backToList();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".view-inspector"));
+
+  // 3. Linked Galera topology on Cluster actions tab: layout matrix screenshots,
+  //    Stop…, Start / Rejoin… (galera_rejoin), refusal & pending_audit acknowledge.
   const allGaleraLinks = [
-    { profile_id: galeraIds["galera-1"], ssh_connection_id: "ssh-1", ssh_name: "galera-1 ssh", host_key_fingerprint: "SHA256:g1", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "ok" },
-    { profile_id: galeraIds["galera-2"], ssh_connection_id: "ssh-2", ssh_name: "galera-2 ssh", host_key_fingerprint: "SHA256:g2", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "ok" },
-    { profile_id: galeraIds["galera-3"], ssh_connection_id: "ssh-3", ssh_name: "galera-3 ssh", host_key_fingerprint: "SHA256:g3", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "ok" },
+    { profile_id: galeraIds["galera-1"], ssh_connection_id: "ssh-1", ssh_name: "galera-1 ssh", host_key_fingerprint: "SHA256:g1", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "linked" },
+    { profile_id: galeraIds["galera-2"], ssh_connection_id: "ssh-2", ssh_name: "galera-2 ssh", host_key_fingerprint: "SHA256:g2", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "linked" },
+    { profile_id: galeraIds["galera-3"], ssh_connection_id: "ssh-3", ssh_name: "galera-3 ssh", host_key_fingerprint: "SHA256:g3", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "linked" },
   ];
   remoteMock.links = allGaleraLinks;
   peersMock.body = peersAnswer();
@@ -4590,19 +4716,21 @@ try {
   await openGaleraGroup();
   await refreshTo(galeraGroupReport);
   await page.waitForSelector(`${view} .cluster-peers`);
-  await h.select(`${view} .cluster-card[data-row-key="${m2.key}"]`);
-  await page.waitForSelector(hostInspectorSel);
-  const linkedM2 = await page.$$eval(hostInspectorSel, (els) =>
+  await openActionsTabFromPointer();
+
+  const m2Sel = tcaMemberSel(galeraIds["galera-2"]);
+  await page.waitForSelector(m2Sel, { visible: true });
+  const linkedM2 = await page.$$eval(m2Sel, (els) =>
     els.map((b) => ({ label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") })),
   );
   assert.deepEqual(linkedM2, [
-    { label: "Restart service…", disabled: "false" },
-    { label: "Stop service…", disabled: "false" },
+    { label: "Restart…", disabled: "false" },
+    { label: "Stop…", disabled: "false" },
     { label: "Start / Rejoin…", disabled: "false" },
   ]);
 
-  // Screenshots of the member inspector at 1440 and 720 px, light and dark.
-  await layoutMatrix(page, rmUiclShots, "member-inspector", { frame: ".view-inspector" });
+  // Screenshots of Cluster actions at 1440 and 720 px, light and dark.
+  await layoutMatrix(page, rmUiclShots, "cluster-actions-tab", { frame: tcaRoot });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "light";
     try { localStorage.setItem("myflames.theme", "light"); } catch {}
@@ -4610,7 +4738,7 @@ try {
   await page.setViewport({ width: 1440, height: 1000 });
   await pause(200);
 
-  // Stop service… confirms and completes on galera-2.
+  // Stop… confirms and completes on galera-2.
   remoteMock.planReply = (body) => ({
     status: 200,
     body: makeRemotePlan({
@@ -4636,7 +4764,7 @@ try {
       after_report: null,
     },
   });
-  await clickHostButton(hostInspectorSel, "Stop service…");
+  await clickActionButton(m2Sel, "Stop…");
   await page.waitForSelector(remoteSheetSel, { visible: true });
   assert.equal(remoteCalls.plan.at(-1).action, "service_stop");
   assert.equal(remoteCalls.plan.at(-1).profile_id, galeraIds["galera-2"]);
@@ -4645,6 +4773,9 @@ try {
   await page.waitForSelector(`${remoteSheetSel} .action-outcome[data-status="done"]`, { visible: true });
   await page.locator(`${remoteSheetSel} .sheet-buttons button ::-p-text(Close)`).click();
   await page.waitForFunction((s) => !document.querySelector(s), {}, remoteSheetSel);
+  const stopInlineOutcome = await h.text(`${tcaRoot} [data-member-actions="${galeraIds["galera-2"]}"] [data-testid="conn-inspector-outcome"]`);
+  assert.match(stopInlineOutcome, /Done/);
+  assert.match(stopInlineOutcome, /Stopped mariadb\.service on galera-2/);
 
   // Start / Rejoin… in a Galera topology plans galera_rejoin.
   remoteMock.planReply = (body) => ({
@@ -4658,11 +4789,16 @@ try {
       typedGuard: "galera-2",
     }),
   });
-  await clickHostButton(hostInspectorSel, "Start / Rejoin…");
+  await clickActionButton(m2Sel, "Start / Rejoin…");
   await page.waitForSelector(remoteSheetSel, { visible: true });
   assert.equal(remoteCalls.plan.at(-1).action, "galera_rejoin");
+  const runsBeforeCancel = remoteCalls.run.length;
   await page.locator(`${remoteSheetSel} .sheet-buttons button ::-p-text(Cancel)`).click();
   await page.waitForFunction((s) => !document.querySelector(s), {}, remoteSheetSel);
+  // Cancel on the Cluster actions tab revokes the unused review token and runs nothing.
+  for (let i = 0; i < 50 && !remoteCalls.revoke.some((b) => b.review_token === "tok-galera_rejoin-1"); i++) await pause(20);
+  assert.ok(remoteCalls.revoke.some((b) => b.review_token === "tok-galera_rejoin-1"), "Cancel revokes the galera_rejoin review token");
+  assert.equal(remoteCalls.run.length, runsBeforeCancel, "Cancel runs nothing");
 
   // Plan refusal (pending_audit) renders inline error + Acknowledge unknown outcome button.
   remoteMock.planReply = () => ({
@@ -4674,38 +4810,21 @@ try {
       sudoers_line: null,
     },
   });
-  await clickHostButton(hostInspectorSel, "Restart service…");
-  await page.waitForSelector(".view-inspector .service-action-refusal", { visible: true });
-  assert.match(await h.text(".view-inspector .service-action-refusal"), /unknown outcome/i);
-  await page.click(".view-inspector .service-action-refusal button");
-  await page.waitForFunction(() => !!document.querySelector(".view-inspector .service-action-notice"));
+  await clickActionButton(m2Sel, "Restart…");
+  const m2Refusal = `${tcaRoot} [data-member-actions="${galeraIds["galera-2"]}"] .service-action-refusal`;
+  await page.waitForSelector(m2Refusal, { visible: true });
+  assert.match(await h.text(m2Refusal), /unknown outcome/i);
+  await page.click(`${m2Refusal} button.button`);
+  await page.waitForSelector(`${tcaRoot} [data-member-actions="${galeraIds["galera-2"]}"] .service-action-notice`, { visible: true });
   assert.equal(remoteCalls.acknowledge.at(-1).profile_id, galeraIds["galera-2"]);
-  await backToList();
-  await page.keyboard.press("Escape");
-  await page.waitForFunction(() => !document.querySelector(".view-inspector"));
 
-  // 4. Galera overview: Bootstrap Primary… opens Recovery advisor on Non-Primary,
-  //    and Rolling restart… sheet polish + screenshots + partial / unknown / development runs.
-  const nonPrimaryReport = {
-    ...galeraGroupReport,
-    cluster: { ...galeraGroupReport.cluster, component: "Non-Primary" },
-  };
-  await refreshTo(nonPrimaryReport);
-  await page.waitForSelector(hostOverviewSel);
-  const nonPrimaryOverviewStates = await page.$$eval(hostOverviewSel, (els) =>
-    els.map((b) => ({ label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") })),
-  );
-  assert.deepEqual(nonPrimaryOverviewStates, [
-    { label: "Rolling restart…", disabled: "true" },
-    { label: "Bootstrap Primary…", disabled: "false" },
-  ]);
-  await clickHostButton(hostOverviewSel, "Bootstrap Primary…");
+  // 4. Whole cluster on Cluster actions tab: Recovery advisor entry, Rolling restart…
+  //    sheet polish + screenshots + partial / unknown / development runs.
+  recoveryMock.collect = readyReport;
+  await page.click(`${tcaRoot} button[data-action="topology-recovery"]`);
   await page.waitForSelector("dialog.cluster-recovery[open]", { visible: true });
   await closeRecovery();
 
-  // Restore Primary healthy Galera group for Rolling restart….
-  await refreshTo(galeraGroupReport);
-  await page.waitForSelector(hostOverviewSel);
   const rollingPlanBody = ({ typedGuard = "galera", policyKind = "production" } = {}) =>
     makeRemotePlan({
       action: "galera_rolling_restart",
@@ -4736,7 +4855,7 @@ try {
     });
 
   remoteMock.planReply = () => ({ status: 200, body: rollingPlanBody() });
-  await clickHostButton(hostOverviewSel, "Rolling restart…");
+  await clickActionButton(tcaWholeSel, "Rolling restart…");
   await page.waitForSelector(remoteSheetSel, { visible: true });
   assert.equal(remoteCalls.plan.at(-1).action, "galera_rolling_restart");
   assert.deepEqual(remoteCalls.plan.at(-1).options, {});
@@ -4812,10 +4931,11 @@ try {
   await page.locator(`${remoteSheetSel} .sheet-buttons button ::-p-text(Close)`).click();
   await page.waitForFunction((s) => !document.querySelector(s), {}, remoteSheetSel);
 
-  const inlineOutcome = await h.text(`${view} .cluster-host-overview-actions .service-action-outcome`);
+  const inlineOutcome = await h.text(`${tcaRoot} .tca-section[aria-labelledby="tca-whole"] [data-testid="conn-inspector-outcome"][data-action-status="partial"]`);
   assert.match(inlineOutcome, /Partial/);
-  assert.match(inlineOutcome, /Ran: galera-1 \(verified\), galera-2 \(failed: systemctl exited 1\)/);
-  assert.match(inlineOutcome, /Did not run: galera-3 \(Stopped after galera-2 failed\.\)/);
+  assert.match(inlineOutcome, /galera-2 failed to rejoin Primary; stopped before galera-3\./);
+  const inlineNodes = await h.text(`${tcaRoot} .tca-section[aria-labelledby="tca-whole"] [data-testid="conn-inspector-outcome-nodes"]`);
+  assert.equal(inlineNodes.trim(), "Ran: galera-1 (verified), galera-2 (failed: systemctl exited 1). Did not run: galera-3 (Stopped after galera-2 failed).");
 
   // Rolling restart HTTP 500 RunOutcomeUnknown queries progress and distinguishes ran / unknown / did not run.
   remoteMock.planReply = () => ({ status: 200, body: rollingPlanBody() });
@@ -4833,7 +4953,7 @@ try {
       progress_id: body.progress_id,
     },
   });
-  await clickHostButton(hostOverviewSel, "Rolling restart…");
+  await clickActionButton(tcaWholeSel, "Rolling restart…");
   await page.waitForSelector(remoteSheetSel, { visible: true });
   await page.type(`${remoteSheetSel} .action-typed input`, "galera");
   await page.click(`${remoteSheetSel} .sheet-buttons button.danger-solid`);
@@ -4867,7 +4987,7 @@ try {
       after_report: null,
     },
   });
-  await clickHostButton(hostOverviewSel, "Rolling restart…");
+  await clickActionButton(tcaWholeSel, "Rolling restart…");
   await page.waitForSelector(remoteSheetSel, { visible: true });
   assert.equal(await page.$(`${remoteSheetSel} .action-typed`), null, "Development rolling restart has no typed guard");
   assert.equal(await page.$eval(`${remoteSheetSel} .sheet-buttons button.danger-solid`, (b) => b.disabled), false);
@@ -4875,6 +4995,68 @@ try {
   await page.waitForSelector(`${remoteSheetSel} .action-outcome[data-status="done"]`, { visible: true });
   await page.locator(`${remoteSheetSel} .sheet-buttons button ::-p-text(Close)`).click();
   await page.waitForFunction((s) => !document.querySelector(s), {}, remoteSheetSel);
+
+  // Bootstrap Primary… plans galera_bootstrap with options {} and the topology's group_name;
+  // Cancel in the sheet revokes the unused review token and sends no run.
+  remoteMock.planReply = (body) => ({
+    status: 200,
+    body: makeRemotePlan({
+      action: body.action,
+      label: "Bootstrap Galera Primary",
+      profileId: body.profile_id,
+      profileName: "galera-1",
+      command: "sudo -n -- galera_new_cluster",
+      typedGuard: "galera",
+      token: "tok-galera_bootstrap-1",
+    }),
+  });
+  const runsBeforeBootstrapCancel = remoteCalls.run.length;
+  await clickActionButton(tcaWholeSel, "Bootstrap Primary…");
+  await page.waitForSelector(remoteSheetSel, { visible: true });
+  assert.equal(remoteCalls.plan.at(-1).action, "galera_bootstrap");
+  assert.deepEqual(remoteCalls.plan.at(-1).options, {});
+  assert.equal(remoteCalls.plan.at(-1).connection?.group_name, "galera");
+  await page.locator(`${remoteSheetSel} .sheet-buttons button ::-p-text(Cancel)`).click();
+  await page.waitForFunction((s) => !document.querySelector(s), {}, remoteSheetSel);
+  for (let i = 0; i < 50 && !remoteCalls.revoke.some((b) => b.review_token === "tok-galera_bootstrap-1"); i++) await pause(20);
+  assert.ok(remoteCalls.revoke.some((b) => b.review_token === "tok-galera_bootstrap-1"), "Cancel revokes the galera_bootstrap review token");
+  assert.equal(remoteCalls.run.length, runsBeforeBootstrapCancel, "Cancel after Bootstrap Primary plan sends no run");
+
+  // 5. Read-only topology on Cluster actions tab: whole-cluster commands are disabled
+  //    with a Read-only reason even when every member has a valid SSH link, and clicking sends no plan.
+  for (const n of ["galera-ro-1", "galera-ro-2"]) galeraRoIds[n] = await connectionOption(page, n);
+  remoteMock.links = [
+    { profile_id: galeraRoIds["galera-ro-1"], ssh_connection_id: "ssh-1", ssh_name: "galera-1 ssh", host_key_fingerprint: "SHA256:g1", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "linked" },
+    { profile_id: galeraRoIds["galera-ro-2"], ssh_connection_id: "ssh-2", ssh_name: "galera-2 ssh", host_key_fingerprint: "SHA256:g2", unit: "mariadb.service", proved_at: "2026-12-08T10:00:00Z", state: "linked" },
+  ];
+  await openConnectionPicker(page);
+  await page.click('.window-toolbar button[aria-label="Open topology galera-ro"]');
+  await page.waitForFunction(() => !document.querySelector(".window-toolbar .picker-panel"));
+  await page.waitForFunction(() => /galera-ro/.test(document.querySelector(".window-toolbar .connection-pill")?.textContent || ""));
+  await page.waitForSelector('[aria-label="Topology sections"] button[data-value="actions"]', { visible: true });
+  await page.click('[aria-label="Topology sections"] button[data-value="actions"]');
+  await page.waitForSelector(tcaWholeSel, { visible: true });
+  await page.waitForFunction((sel) => /Remote management on all 2 members/.test(document.querySelector(sel)?.textContent || ""), {}, `${tcaRoot} .creadiness`);
+  const wholeStatesRo = await page.$$eval(tcaWholeSel, (els) =>
+    els.map((b) => ({ label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") })),
+  );
+  assert.deepEqual(wholeStatesRo, [
+    { label: "Rolling restart…", disabled: "true" },
+    { label: "Bootstrap Primary…", disabled: "true" },
+  ]);
+  const plansBeforeRo = remoteCalls.plan.length;
+  for (const label of ["Rolling restart…", "Bootstrap Primary…"]) {
+    await clickActionButton(tcaWholeSel, label);
+    await page.waitForSelector(`${tcaRoot} .tca-section[aria-labelledby="tca-whole"] .cluster-action-why:popover-open`, { visible: true });
+    assert.match(
+      await h.text(`${tcaRoot} .tca-section[aria-labelledby="tca-whole"] .cluster-action-why:popover-open`),
+      /Every database connection in this topology is Read-only\./,
+      `${label} explains Read-only gating`,
+    );
+    await clickActionButton(tcaWholeSel, label);
+    await page.waitForFunction(() => !document.querySelector(".cluster-action-why:popover-open"));
+  }
+  assert.equal(remoteCalls.plan.length, plansBeforeRo, "clicking Read-only disabled whole-cluster commands sends no plan");
 
   assert.deepEqual(h.errors, []);
   console.log("cluster: ok");

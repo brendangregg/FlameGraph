@@ -195,10 +195,10 @@ export const SCENARIOS_B = [
   },
   // ---- Cluster and ProxySQL (ActionReview) ---------------------------------------
   {
-    name: "cluster-make-primary-review", label: "Make primary… (plans from a fresh read)", owner: "ClusterPlace.tsx / ActionReview.tsx", place: "cluster",
+    name: "cluster-make-primary-review", label: "Make primary… (plans from a fresh read)", owner: "ClusterPlace.tsx / ActionReview.tsx", place: "topology",
     paths: ["/api/live/cluster/plan"], mocks: { "/api/live/cluster/plan": () => FIX.clusterPlan },
     setup: async ({ page }) => {
-      await goPlace(page, "cluster"); await pause(1200);
+      await goPlace(page, "topology"); await pause(1200);
       await click(page, "Members"); await pause(400);
       await page.locator('.server-view tr[data-row-key="member:10db71e2-cc92-11f1-aaa1-eec8cb922a3b"] td:nth-child(1)').click();
       await pause(500);
@@ -206,12 +206,12 @@ export const SCENARIOS_B = [
     target: named("Make primary…"),
   },
   {
-    name: "cluster-make-primary-confirm", label: "Make <member> primary (confirm)", owner: "ClusterPlace.tsx / ActionReview.tsx", place: "cluster", sheet: true,
+    name: "cluster-make-primary-confirm", label: "Make <member> primary (confirm)", owner: "ClusterPlace.tsx / ActionReview.tsx", place: "topology", sheet: true,
     paths: ["/api/live/cluster/action"], mocks: { "/api/live/cluster/plan": () => ({ ...FIX.clusterPlan, typed_guard: null, review_token: "t" }),
       "/api/live/cluster/action": () => ({ schema_version: "cluster-action-1.0", action: "switchover", status: "done", message: "mf-ic-3:3306 is now the primary.",
         statements: FIX.clusterPlan.statements, sent: FIX.clusterPlan.statements, not_sent: [], error: null, after: null, undo: null, next: null, audit_id: "a1" }) },
     setup: async ({ page }) => {
-      await goPlace(page, "cluster"); await pause(1200);
+      await goPlace(page, "topology"); await pause(1200);
       await click(page, "Members"); await pause(400);
       await page.locator('.server-view tr[data-row-key="member:10db71e2-cc92-11f1-aaa1-eec8cb922a3b"] td:nth-child(1)').click();
       await pause(500);

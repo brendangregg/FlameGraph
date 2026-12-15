@@ -2277,8 +2277,18 @@ def _connect_response(payload, workspace):
     store, re-read on every request). The active member is the request's
     ``active_member_profile_id`` when it is a current member, else the member
     the stored topology identity marks primary or source, else the first
-    member. The reply is the usual connection discovery for the active member
-    plus ``group_connection``: the effective safety (the strictest member
+    member. With ``allow_unreachable: true`` (Topology's Cluster actions, which
+    work from saved connections and must reach a cluster whose nodes are
+    stopped), an active member the client cannot reach or log in to (a
+    ConnectorError or OSError) does not fail the request; a missing saved
+    password, a consent refusal or a member outside the topology (ValueError)
+    still raises. With ``probe_members`` the first member (in saved order) that
+    answered becomes the active member; when none answered the topology opens
+    with no discovery fields and the probed members ``reachable: false``,
+    after the original active member's consent is checked once more (a member
+    that left the topology meanwhile fails the request). The
+    reply is the usual connection discovery for the active member plus
+    ``group_connection``: the effective safety (the strictest member
     type; read-only stays each member's own), the primary member, and one
     entry per member with its store name and endpoint. Live facts
     (server_uuid, role, state, reachable) are separate fields, always read
@@ -2297,6 +2307,7 @@ def _connect_response(payload, workspace):
     if not group_name:
         raise ValueError("Name the topology to open.")
     probe = payload.get("probe_members") is True
+    allow_unreachable = payload.get("allow_unreachable") is True
     requested = payload.get("active_member_profile_id")
     if requested is not None and (not isinstance(requested, str) or not 0 < len(requested) <= 200):
         raise ValueError("Invalid active_member_profile_id.")
@@ -2325,9 +2336,17 @@ def _connect_response(payload, workspace):
             return _connection_test_report(conn, options, options.get("password")), \
                 _member_live_facts(conn) if with_facts else None
 
-    discovery, active_facts = open_member(active, True)
+    try:
+        discovery, active_facts = open_member(active, True)
+    except (ConnectorError, OSError):
+        if not allow_unreachable:
+            raise
+        # Cluster actions on a stopped cluster: the members' saved connections
+        # are what its commands use, so the topology opens without this member.
+        discovery, active_facts = None, None
     facts_by_id = {active["id"]: active_facts}
-    reachable = {active["id"]: True}
+    reachable = {active["id"]: discovery is not None}
+    reports = {}
     others = [p for p in members if p["id"] != active["id"]]
     if probe and others:
         from concurrent.futures import ThreadPoolExecutor
@@ -2336,7 +2355,8 @@ def _connect_response(payload, workspace):
         def probe_one(profile):
             with request_secrets.scope(registry):
                 try:
-                    _report, facts = open_member(profile, True)
+                    report, facts = open_member(profile, True)
+                    reports[profile["id"]] = report
                     return profile["id"], facts, True
                 except Exception as exc:
                     if not isinstance(exc, (ConnectorError, ValueError, OSError)):
@@ -2349,6 +2369,18 @@ def _connect_response(payload, workspace):
             for pid, facts, ok in pool.map(probe_one, others[:max(0, _CONNECT_PROBE_BUDGET - 1)]):
                 facts_by_id[pid] = facts
                 reachable[pid] = ok
+    if discovery is None:
+        # The first member (in saved order) that answered the probe becomes the
+        # active member; its probe login already holds the discovery report.
+        fallback = next((p for p in others if reachable.get(p["id"]) and p["id"] in reports), None)
+        if fallback is not None:
+            active, discovery = fallback, reports[fallback["id"]]
+        else:
+            # No member answered: the reply still names the original active
+            # member, so its consent must hold now (a member that left the
+            # topology while every login failed is never reported active).
+            active_guard()
+            discovery = {}
     entries = []
     for profile in members:
         identity = profile.get("topology_identity") or {}

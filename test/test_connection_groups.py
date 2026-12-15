@@ -4,8 +4,10 @@ No test here opens a network socket or reads real saved credentials. Engine
 reports use the existing captured/synthetic fixtures; new identity and client
 attribute cases are explicitly synthetic.
 """
+import contextlib
 import copy
 import inspect
+import io
 import json
 import os
 from pathlib import Path
@@ -1860,6 +1862,75 @@ class TestGroupConnect(GroupCase):
         self.connect({'group_name': 'G'}, self.workspace)
         self.assertEqual(len(_FakeMemberConn.logins), 1)
 
+    def test_allow_unreachable_falls_over_to_a_member_that_answered(self):
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        self.save('replica-c', group='G', type='development')
+        _FakeMemberConn.reset(uuids=self.UUIDS, fail=('dev-a.example',))
+        # Without the flag a down active member still fails the open.
+        base = {'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True}
+        with self.assertRaises(ConnectorError):
+            self.connect(base, self.workspace)
+        _FakeMemberConn.reset(uuids=self.UUIDS, fail=('dev-a.example',))
+        reply = self.connect(dict(base, allow_unreachable=True), self.workspace)
+        group = reply['group_connection']
+        first_up = next(m['profile_id'] for m in group['members'] if m['profile_id'] != 'dev-a')
+        self.assertEqual(group['active_member_profile_id'], first_up,
+                         'the first member in saved order that answered becomes active')
+        by_id = {m['profile_id']: m for m in group['members']}
+        self.assertIs(by_id['dev-a']['reachable'], False)
+        self.assertIs(by_id['prod-b']['reachable'], True)
+        self.assertIs(by_id['replica-c']['reachable'], True)
+        # The discovery is the new active member's own probe report.
+        self.assertEqual(reply['engine'], 'mysql')
+        self.assertEqual(group['effective_safety'], {'type': 'production', 'read_only': False})
+        self.assertEqual(sorted(_FakeMemberConn.logins),
+                         ['dev-a.example', 'prod-b.example', 'replica-c.example'],
+                         'the fallback reuses the probe login: no extra login')
+        self.assertNotIn('test-password', json.dumps(reply))
+
+    def test_allow_unreachable_opens_a_stopped_topology(self):
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        down = ('dev-a.example', 'prod-b.example')
+        _FakeMemberConn.reset(uuids=self.UUIDS, fail=down)
+        reply = self.connect({'group_name': 'G', 'active_member_profile_id': 'dev-a', 'probe_members': True,
+                              'allow_unreachable': True}, self.workspace)
+        group = reply['group_connection']
+        self.assertEqual(set(reply), {'group_connection'}, 'no discovery fields when no member answered')
+        self.assertEqual(group['active_member_profile_id'], 'dev-a')
+        self.assertEqual([m['reachable'] for m in group['members']], [False, False])
+        self.assertEqual(group['effective_safety']['type'], 'production')
+        # Without probe_members only the active member is tried.
+        _FakeMemberConn.reset(uuids=self.UUIDS, fail=down)
+        reply = self.connect({'group_name': 'G', 'active_member_profile_id': 'dev-a', 'allow_unreachable': True},
+                             self.workspace)
+        by_id = {m['profile_id']: m for m in reply['group_connection']['members']}
+        self.assertIs(by_id['dev-a']['reachable'], False)
+        self.assertIsNone(by_id['prod-b']['reachable'])
+        self.assertEqual(_FakeMemberConn.logins, ['dev-a.example'])
+        # Only a literal true opts in.
+        for flag in ('true', 1, None):
+            with self.subTest(flag=flag):
+                _FakeMemberConn.reset(uuids=self.UUIDS, fail=down)
+                with self.assertRaises(ConnectorError):
+                    self.connect({'group_name': 'G', 'allow_unreachable': flag}, self.workspace)
+
+    def test_allow_unreachable_still_refuses_app_errors(self):
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        payload = {'group_name': 'G', 'probe_members': True, 'allow_unreachable': True}
+        # A refusal the app builds (here: no saved password) is not a down server.
+        with mock.patch.object(self.store, 'connection_with_saved_password',
+                               side_effect=ValueError('No saved password for this connection.')):
+            with self.assertRaises(ValueError):
+                self.connect(payload, self.workspace)
+        self.assertEqual(_FakeMemberConn.logins, [])
+        # An unexpected error is never swallowed either.
+        with mock.patch.object(_FakeMemberConn, '__enter__', side_effect=RuntimeError('bug')):
+            with self.assertRaises(RuntimeError):
+                self.connect(payload, self.workspace)
+
     def test_member_removed_during_discovery_gets_no_later_login(self):
         self.save('dev-a', group='G', type='development')
         self.save('prod-b', group='G')
@@ -1930,6 +2001,211 @@ class TestGroupConnect(GroupCase):
                 self.assertEqual(reply['group_connection']['active_member_profile_id'], first['profile_id'],
                                  'with no primary evidence the active member is the first member')
 
+
+
+class TestGroupConnectUnreachableAbuse(GroupCase):
+    """Abuse cases for POST /api/connect allow_unreachable: no consent bypass,
+    no login outside the group, no error text or secret in the reply, and
+    the reply's safety follows the member it names active."""
+
+    FLAG = {'group_name': 'G', 'probe_members': True, 'allow_unreachable': True}
+
+    def setUp(self):
+        super(TestGroupConnectUnreachableAbuse, self).setUp()
+        _FakeMemberConn.reset(uuids=TestGroupConnect.UUIDS)
+        self.workspace = types.SimpleNamespace(store=self.store)
+
+    def save_pw(self, pid, password, group='G', **fields):
+        value = dict(name=pid, host=pid + '.example', port=3306, user='dba', group=group)
+        value.update(fields)
+        return self.store.save('profile', value, pid, password=password, remember=True)
+
+    def call(self, payload, cls):
+        err = io.StringIO()
+        with mock.patch.object(connector, 'MySQLConnection', cls), contextlib.redirect_stderr(err):
+            try:
+                return ui.api_response('/api/connect', payload, self.workspace), None, err.getvalue()
+            except Exception as exc:
+                return None, exc, err.getvalue()
+
+    def guarded(self, contacts, enter=None, before_contact=None):
+        class Guarded(_FakeMemberConn):
+            def _contact(self):
+                if before_contact:
+                    before_contact(self)
+                guard = getattr(self, '_login_guard', None)
+                if guard is not None:
+                    guard()
+                contacts.append(self.host)
+
+            def __enter__(self):
+                if enter:
+                    enter(self)
+                return super(Guarded, self).__enter__()
+
+            def server_version(self):
+                self._contact()
+                return super(Guarded, self).server_version()
+
+            def server_version_comment(self):
+                self._contact()
+                return super(Guarded, self).server_version_comment()
+
+            def query_rows(self, sql):
+                self._contact()
+                return super(Guarded, self).query_rows(sql)
+        return Guarded
+
+    def test_active_consent_refusal_is_not_unreachable(self):
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        store, contacts = self.store, []
+
+        def leave(conn):
+            if conn.host == 'dev-a.example':
+                store.assign_profile_group(['dev-a'], '')
+        reply, exc, _ = self.call(dict(self.FLAG, active_member_profile_id='dev-a'),
+                                  self.guarded(contacts, before_contact=leave))
+        self.assertIsNone(reply)
+        self.assertIsInstance(exc, ValueError)
+        self.assertNotIsInstance(exc, ConnectorError)
+        self.assertEqual(contacts, [])
+
+    def test_fallback_skips_a_member_without_consent(self):
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        self.save('replica-c', group='G', type='development')
+        store, contacts = self.store, []
+
+        def enter(conn):
+            if conn.host == 'dev-a.example':
+                store.assign_profile_group(['prod-b'], '')
+                raise ConnectorError('Access denied for user')
+        reply, exc, _ = self.call(dict(self.FLAG, active_member_profile_id='dev-a'), self.guarded(contacts, enter=enter))
+        self.assertIsNone(exc, exc)
+        group = reply['group_connection']
+        by_id = {m['profile_id']: m for m in group['members']}
+        self.assertNotIn('prod-b.example', contacts)
+        self.assertIsNot(by_id['prod-b']['reachable'], True)
+        self.assertNotEqual(group['active_member_profile_id'], 'prod-b')
+
+    def test_active_member_that_left_is_never_reported_active(self):
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        self.save('replica-c', group='G', type='development')
+        store, contacts = self.store, []
+
+        def enter(conn):
+            if conn.host == 'dev-a.example':
+                store.assign_profile_group(['dev-a'], '')
+                raise ConnectorError('Access denied for user')
+        reply, exc, _ = self.call(dict(self.FLAG, active_member_profile_id='dev-a'), self.guarded(contacts, enter=enter))
+        self.assertEqual(contacts, [], 'no client invocation after the active member lost consent')
+        self.assertIsNone(reply, 'a reply would name a member outside the topology as active')
+        self.assertIsInstance(exc, ValueError)
+
+    def test_outsider_is_never_logged_in(self):
+        self.save('dev-a', group='G', type='development')
+        self.save('prod-b', group='G')
+        self.save('outsider', group='H')
+        self.save('loner', group='')
+        for pid in ('outsider', 'loner', 'missing'):
+            with self.subTest(pid=pid):
+                _FakeMemberConn.reset(uuids=TestGroupConnect.UUIDS)
+                reply, exc, _ = self.call(dict(self.FLAG, active_member_profile_id=pid), _FakeMemberConn)
+                self.assertIsNone(reply)
+                self.assertIsInstance(exc, ValueError)
+                self.assertEqual(_FakeMemberConn.logins, [])
+        _FakeMemberConn.reset(uuids=TestGroupConnect.UUIDS, fail=('dev-a.example', 'prod-b.example'))
+        reply, exc, _ = self.call(dict(self.FLAG), _FakeMemberConn)
+        self.assertIsNone(exc, exc)
+        self.assertEqual(sorted(_FakeMemberConn.logins), ['dev-a.example', 'prod-b.example'],
+                         'one login per member, no retry')
+        self.assertEqual(sorted(m['profile_id'] for m in reply['group_connection']['members']), ['dev-a', 'prod-b'])
+
+    def test_no_error_text_or_secret_in_reply(self):
+        self.save_pw('dev-a', 'pw-A-SECRET-1', type='development')
+        self.save_pw('prod-b', 'pw-B-SECRET-2')
+        self.save_pw('replica-c', 'pw-C-SECRET-3', type='development')
+        secrets = ('pw-A-SECRET-1', 'pw-B-SECRET-2', 'pw-C-SECRET-3')
+
+        class Leaky(_FakeMemberConn):
+            def __init__(self, **options):
+                super(Leaky, self).__init__(**options)
+                self.seen_password = options.get('password')
+
+            def __enter__(self):
+                if self.host == 'dev-a.example':
+                    raise ConnectorError("mysql client exited 1: ERROR 1045 (28000): Access denied MARKER-ACTIVE "
+                                         "(using password: %s)" % self.seen_password)
+                if self.host == 'replica-c.example':
+                    raise OSError('MARKER-OS /private/secret/path %s' % self.seen_password)
+                return super(Leaky, self).__enter__()
+
+            def query_rows(self, sql):
+                if sql == 'SHOW DATABASES':
+                    raise ConnectorError('ERROR 1227 MARKER-DBLIST password=%s' % self.seen_password)
+                return super(Leaky, self).query_rows(sql)
+
+        reply, exc, err = self.call(dict(self.FLAG, active_member_profile_id='dev-a'), Leaky)
+        self.assertIsNone(exc, exc)
+        text = json.dumps(reply)
+        for secret in secrets:
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, err)
+        for marker in ('MARKER-ACTIVE', 'MARKER-OS', 'Access denied'):
+            self.assertNotIn(marker, text)
+        self.assertEqual(reply['group_connection']['active_member_profile_id'], 'prod-b')
+
+        class AllDown(Leaky):
+            def __enter__(self):
+                raise ConnectorError('Access denied MARKER-DOWN (using password: %s)' % self.seen_password)
+        reply, exc, err = self.call(dict(self.FLAG, active_member_profile_id='dev-a'), AllDown)
+        self.assertIsNone(exc, exc)
+        text = json.dumps(reply)
+        self.assertEqual(set(reply), {'group_connection'})
+        self.assertNotIn('MARKER', text)
+        for secret in secrets:
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, err)
+
+    def test_safety_follows_the_member_in_use(self):
+        for label, active_ro, fallback_ro in (('active rw down, fallback ro', False, True),
+                                              ('active ro down, fallback rw', True, False)):
+            with self.subTest(label=label):
+                for pid in ('dev-a', 'dev-c', 'prod-z'):
+                    try:
+                        self.store.delete('profile', pid)
+                    except Exception:
+                        pass
+                self.save('dev-a', group='G', type='development', read_only=active_ro)
+                self.save('dev-c', group='G', type='development', read_only=fallback_ro)
+                self.save('prod-z', group='G', read_only=not fallback_ro)
+                _FakeMemberConn.reset(uuids=TestGroupConnect.UUIDS, fail=('dev-a.example', 'prod-z.example'))
+                reply, exc, _ = self.call(dict(self.FLAG, active_member_profile_id='dev-a'), _FakeMemberConn)
+                self.assertIsNone(exc, exc)
+                group = reply['group_connection']
+                by_id = {m['profile_id']: m for m in group['members']}
+                self.assertEqual(group['active_member_profile_id'], 'dev-c')
+                self.assertEqual(group['effective_safety'], {'type': 'production', 'read_only': fallback_ro})
+                self.assertEqual(by_id['dev-a']['safety']['read_only'], active_ro)
+                # None answered: the original active member's own flag stands.
+                _FakeMemberConn.reset(uuids=TestGroupConnect.UUIDS,
+                                      fail=('dev-a.example', 'dev-c.example', 'prod-z.example'))
+                reply, exc, _ = self.call(dict(self.FLAG, active_member_profile_id='dev-a'), _FakeMemberConn)
+                self.assertIsNone(exc, exc)
+                group = reply['group_connection']
+                self.assertEqual(group['active_member_profile_id'], 'dev-a')
+                self.assertEqual(group['effective_safety'], {'type': 'production', 'read_only': active_ro})
+
+    def test_flag_is_literal_true_only(self):
+        self.save('dev-a', group='G', type='development')
+        for flag in ('true', 1, 1.0, [True], {'a': True}, 'yes', None, False):
+            with self.subTest(flag=flag):
+                _FakeMemberConn.reset(uuids=TestGroupConnect.UUIDS, fail=('dev-a.example',))
+                reply, exc, _ = self.call({'group_name': 'G', 'allow_unreachable': flag}, _FakeMemberConn)
+                self.assertIsNone(reply)
+                self.assertIsInstance(exc, ConnectorError)
 
 
 class TestStrictProfileRead(unittest.TestCase):

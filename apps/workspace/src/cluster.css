@@ -37,6 +37,10 @@
   margin-bottom: var(--space-1);
 }
 
+.cluster-service-pointer-note {
+  margin: 0 0 var(--space-2);
+}
+
 /* The .cluster-action-why rules live in catalog-actions.css beside the
    shared ActionGroup (CatalogActions.tsx). */
 
@@ -576,6 +580,16 @@
   .cluster-view .cluster-place-tiles .tile-grid .metric-tile {
     min-height: 0;
     padding-block: var(--space-1-5);
+    /* The label never gives way to the value and its hint ("F 0% last 5 s"
+       at 720 px): the hint wraps under them, a second line only where the
+       row has no room for it. */
+    flex-wrap: wrap;
+    row-gap: 0;
+    height: auto;
+    max-height: none;
+  }
+  .cluster-view .cluster-place-tiles .tile-grid .tile-label {
+    flex: 0 0 auto;
   }
   .cluster-view .cluster-place-tiles .tile-grid .tile-value {
     font-size: var(--text-lg);
@@ -1449,4 +1463,10 @@ dialog.cluster-recovery-chooser .sheet-buttons {
   font-size: var(--text-xs);
   color: var(--ink-muted);
   overflow-wrap: anywhere;
+}
+
+/* Shown as the Topology place's Cluster tab: the cluster's own sections open the content. */
+.cluster-view.is-framed .cluster-framed-sections {
+  display: flex;
+  margin: 0 0 var(--space-3);
 }

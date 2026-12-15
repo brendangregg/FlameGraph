@@ -294,11 +294,12 @@ try {
   await h.refresh();
   await page.waitForFunction((v) => /group_replication_applier/.test(document.querySelector(`${v} .view-empty`)?.textContent || ""), {}, view);
   assert.match(await text(`${view} .view-empty`), /^Not a replica.*no asynchronous channel/s);
-  assert.equal(await text(`${view} .view-empty button`), "Open Cluster");
+  assert.equal(await text(`${view} .view-empty button`), "Open in Topology");
   assert.ok(await page.$(`${replicationItem}.is-muted`), "a group member is not a replica in the sidebar");
-  // Open Cluster goes to the Cluster place (its read is refused by this suite's mock).
+  // Open in Topology goes to Topology on its Cluster tab (the Cluster place moved there) (its read is refused by this suite's mock).
   await page.click(`${view} .view-empty button`);
-  await page.waitForSelector('.main-nav button[data-place="cluster"][aria-current=page]');
+  await page.waitForSelector('.main-nav button[data-place="topology"][aria-current=page]');
+  await page.waitForSelector('.server-view[data-view="cluster"]', { visible: true });
   await h.view("replication");
   await page.waitForSelector(`${view} .view-empty`, { visible: true });
 

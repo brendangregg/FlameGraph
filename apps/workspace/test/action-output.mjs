@@ -5,6 +5,16 @@ import assert from "node:assert/strict";
 import { load, open, pause } from "./perf-harness.mjs";
 import { openConnectionPicker } from "./chrome-helpers.mjs";
 
+// The Cluster place moved into Topology: open Topology on its Cluster tab (a single server shows the cluster view directly).
+async function openCluster(page) {
+  await page.waitForSelector('.main-nav button[data-place="topology"]', { visible: true });
+  await page.click('.main-nav button[data-place="topology"]');
+  await page.waitForSelector('.topology-place', { visible: true });
+  const tab = await page.$('[aria-label="Topology sections"] button[data-value="cluster"]');
+  if (tab && (await tab.evaluate((b) => b.getAttribute("aria-pressed"))) !== "true") await tab.click();
+  await page.waitForSelector('.server-view[data-view="cluster"]', { visible: true });
+}
+
 const clusterReport = await load("cluster-ic-8.4-clusterset-primary.json");
 const proxyLab = await load("proxysql-lab.json");
 const proxyPlan = await load("proxysql-plan-offline-soft.json");
@@ -332,12 +342,14 @@ try {
   });
 
   // 1. Open a Group connection, then trigger a ClusterSet switchover action.
-  await page.click('.main-nav button[data-place="cluster"]');
+  await openCluster(page);
   await page.waitForSelector(`${clusterView} .cluster-actions`, { visible: true });
   await page.waitForSelector(".window-toolbar .connection-pill", { visible: true });
   await openConnectionPicker(page);
   await page.click('button[aria-label="Open topology production"]');
   await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+  // A Group connection of unknown kind opens Topology on Map: choose its Cluster tab.
+  await openCluster(page);
   // Loaded views retain the previous connection's report until Refresh.
   await h.refresh();
   await page.waitForFunction((sel) => !document.querySelector(`${sel} .spinner`), {}, clusterView);
@@ -975,12 +987,14 @@ try {
     Object.defineProperty(navigator, "clipboard", { configurable: true,
       value: { writeText: (text) => { window.__copied.push(text); return Promise.resolve(); } } });
   });
-  await page.click('.main-nav button[data-place="cluster"]');
+  await openCluster(page);
   await page.waitForSelector(`${clusterView} .cluster-actions`, { visible: true });
   await page.waitForSelector(".window-toolbar .connection-pill", { visible: true });
   await openConnectionPicker(page);
   await page.click('button[aria-label="Open topology production"]');
   await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+  // A Group connection of unknown kind opens Topology on Map: choose its Cluster tab.
+  await openCluster(page);
   await h2.refresh();
   await page.waitForFunction((sel) => !document.querySelector(`${sel} .spinner`), {}, clusterView);
 

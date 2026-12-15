@@ -1691,13 +1691,28 @@ async function clickText(page, selector, text) {
 }
 /** A place of its own in the sidebar (Replication, Cluster, ProxySQL, Readyset). */
 async function openPlace(h, place) {
-  await h.page.waitForSelector(`.main-nav button[data-place="${place}"]`, { visible: true });
-  await h.page.click(`.main-nav button[data-place="${place}"]`);
+  // The cluster view is Topology's Cluster tab on a topology, and the whole
+  // Topology place on a single server.
+  const nav = place === "cluster" ? "topology" : place;
+  await h.page.waitForSelector(`.main-nav button[data-place="${nav}"]`, { visible: true });
+  await h.page.click(`.main-nav button[data-place="${nav}"]`);
+  if (place === "cluster") {
+    await h.page.waitForFunction(() => {
+      const shown = (e) => e && !e.closest("[hidden]") && e.getClientRects().length > 0;
+      return shown(document.querySelector('.server-view[data-view="cluster"]'))
+        || shown(document.querySelector('[aria-label="Topology sections"] button[data-value="cluster"]'));
+    });
+    const tab = await h.page.$('[aria-label="Topology sections"] button[data-value="cluster"]:not([aria-pressed="true"])');
+    if (tab) await tab.click();
+  }
   await h.page.waitForSelector(`.server-view[data-view="${place}"]`, { visible: true });
 }
 /** A topology place read under the previous connection keeps it ("From …,
  * refresh to load this server"); Refresh reads it for the connection in use. */
 async function refreshForConnection(h, place) {
+  // A topology opened from the picker shows the tab its kind starts on: the
+  // cluster view is its Cluster tab, so bring that tab up first.
+  if (place === "cluster") await openPlace(h, "cluster");
   const before = h.state.seen.length;
   await h.refresh();
   for (let i = 0; i < 150 && h.state.seen.length === before; i++) await pause(20);
@@ -2189,7 +2204,7 @@ GUIDES.push(
       .some((v) => v.offsetParent && v.querySelector(".cluster-topology")), { timeout: 15000 });
     await rec.hold(1400);
     await rec.caption("Members");
-    await clickText(page, `${view} .segmented button`, "Members");
+    await clickText(page, `${view} .segmented[aria-label="Cluster sections"] button`, "Members");
     await page.waitForSelector(`${view} tbody tr[data-row-key^="member:"]`, { visible: true });
     await rec.hold(700);
     await rec.caption("select a secondary");
@@ -2580,14 +2595,14 @@ GUIDES.push(
     await rec.hold(3800);
     await rec.caption("click the db-1 card");
     await page.click('.topology-map-node[data-node="p-ic-1"]');
-    await page.waitForSelector('.main-nav button[data-place="cluster"].active');
+    await page.waitForSelector('.main-nav button[data-place="topology"].active');
     await page.waitForFunction(() => document.querySelector(".nav-member-note")?.textContent.trim() === "Using db-1 from topology mf-ic.");
     await page.waitForFunction(() => [...document.querySelectorAll('.server-view[data-view="cluster"]')]
       .some((v) => v.offsetParent && v.querySelector(".cluster-topology")), { timeout: 15000 });
     await rec.caption("Using db-1 from topology mf-ic.");
     await rec.hold(6200);
     await rec.caption("Back to Topology");
-    await page.click('button.nav-back-chip[aria-label="Back to Topology"]');
+    await page.click('button.nav-back-chip[aria-label^="Back to Topology"]');
     await page.waitForSelector('.main-nav button[data-place="topology"].active');
     await page.waitForSelector('.topology-map-node[data-node="p-ic-1"].is-selected');
     await rec.caption("");
@@ -3050,7 +3065,7 @@ GUIDES.push(
       && document.querySelector(`${sel} .summary-line`)?.textContent.includes("InnoDB Cluster mfcluster"), { timeout: 15000 }, view);
     await rec.hold(2200);
     await rec.caption("Members");
-    await clickText(page, `${view} .segmented button`, "Members");
+    await clickText(page, `${view} .segmented[aria-label="Cluster sections"] button`, "Members");
     await page.waitForSelector(`${view} tbody tr[data-row-key^="member:"]`, { visible: true });
     await rec.hold(1800);
     // Step 3: Zoom out in the breadcrumb returns to the ClusterSet map.
@@ -3269,7 +3284,7 @@ GUIDES.push(
     await page.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: "start" }), `${view} .cluster-findings`);
     await rec.hold(3000);
     await rec.caption("Nodes");
-    await clickText(page, `${view} .segmented button`, "Nodes");
+    await clickText(page, `${view} .segmented[aria-label="Cluster sections"] button`, "Nodes");
     await page.waitForSelector(`${view} tbody tr[data-row-key^="node:"]`, { visible: true });
     await rec.hold(1600);
     await rec.caption("select galera-2");
@@ -3281,8 +3296,8 @@ GUIDES.push(
     await page.waitForFunction(() => ![...document.querySelectorAll(".view-inspector.is-detail")]
       .some((e) => e.getClientRects().length > 0));
     // Step 3: the connected node's health window and its estimate.
-    await rec.caption("Topology");
-    await clickText(page, `${view} .segmented button`, "Topology");
+    await rec.caption("Overview");
+    await clickText(page, `${view} .segmented[aria-label="Cluster sections"] button`, "Overview");
     await page.waitForSelector(`${view} .cluster-topology`, { visible: true });
     await rec.caption("Last 5 s");
     await page.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: "center" }), `${view} .cluster-window`);
@@ -4544,18 +4559,18 @@ GUIDE_MOCKS.set("cluster-host-actions", () => ({
   "/api/remote/action/plan": (body) => ({ ...ok(g10Plan(body)), delay: 600 }),
 }));
 
-/** Home's Connections on the Map, the galera topology shown first (by name). */
+/** Home's Connections on the Grid, the galera topology and its tiles ready. */
 async function g10Map(h) {
   const { page } = h;
   if (!(await page.$('.main-nav button[data-place="home"].active')))
     await page.click('.main-nav button[data-place="home"]');
-  await page.waitForSelector('.connections-view-switch button[data-value="map"]', { visible: true });
-  await page.click('.connections-view-switch button[data-value="map"]');
-  await page.waitForSelector('.connections .cmap [data-ckey="topology:galera"]', { visible: true });
-  await page.waitForSelector('.connections .cmap [data-ckey="server:g4-2"]', { visible: true });
+  await page.waitForSelector('.connections-view-switch button[data-value="grid"]', { visible: true });
+  await page.click('.connections-view-switch button[data-value="grid"]');
+  await page.waitForSelector('.connections .cgrid [data-ckey="topology:galera"]', { visible: true });
+  await page.waitForSelector('.connections .cgrid [data-ckey="database:g4-2"]', { visible: true });
 }
 /** Choose a Show scope by its label (the option text starts with "<label> ("),
- * with the pointer on the Show picker so no hovered card dims the others. */
+ * with the pointer on the Show picker so no hovered tile is highlighted. */
 async function g10Show(page, label) {
   await page.evaluate(() => document.querySelector(".connections-filter")?.scrollIntoView({ block: "nearest" }));
   const box = await (await page.$(".connections-filter select")).boundingBox();
@@ -4577,33 +4592,34 @@ async function g10Cancel(page, rec) {
 }
 
 GUIDES.push(
-  ["connections-overview", ["apps/workspace/src/ConnectionsHub.tsx", "apps/workspace/src/ConnectionsMap.tsx", "apps/workspace/src/ConnectionsSections.tsx",
-    "apps/workspace/src/ConnectionsInspector.tsx", "apps/workspace/src/connectionsFilter.ts", "apps/workspace/src/connections-map.css",
-    "apps/workspace/src/connections-sections.css", "apps/workspace/src/connections-inspector.css"], async (h, rec) => {
+  ["connections-overview", ["apps/workspace/src/ConnectionsHub.tsx", "apps/workspace/src/ConnectionsGrid.tsx",
+    "apps/workspace/src/ConnectionsStack.tsx", "apps/workspace/src/ConnectionsTiles.tsx",
+    "apps/workspace/src/ConnectionsSections.tsx", "apps/workspace/src/ConnectionsInspector.tsx",
+    "apps/workspace/src/connectionsFilter.ts", "apps/workspace/src/connections-grid.css"], async (h, rec) => {
     const { page } = h;
     await g10Map(h);
     await rec.restart();
-    await rec.caption("Home > Connections: Map");
+    await rec.caption("Home > Connections: Grid");
     await rec.hold(3200);
     await rec.caption("select the galera topology");
-    await page.click('.connections .cmap [data-ckey="topology:galera"]');
+    await page.click('.connections .cgrid [data-ckey="topology:galera"]');
     await page.waitForSelector('[data-testid="conn-inspector-cluster-actions"]', { visible: true });
     await rec.hold(3200);
-    await rec.caption("select galera-2's server connection");
-    await page.click('.connections .cmap [data-ckey="server:g4-2"]');
-    await page.waitForSelector('[data-testid="conn-inspector-service-actions"]', { visible: true });
+    await rec.caption("select galera-2");
+    await page.click('.connections .cgrid [data-ckey="database:g4-2"]');
+    await page.waitForSelector(".conn-inspector-actions", { visible: true });
     await rec.hold(3200);
     await rec.caption("Esc");
     await page.keyboard.press("Escape");
-    await page.waitForFunction(() => !document.querySelector('[data-testid="conn-inspector-service-actions"]'));
+    await page.waitForFunction(() => !document.querySelector(".conn-inspector-actions"));
     await rec.hold(800);
     await rec.caption("Show: mf-ic");
     await g10Show(page, "mf-ic");
-    await page.waitForSelector('.connections .cmap [data-ckey="topology:mf-ic"]', { visible: true });
+    await page.waitForSelector('.connections .cgrid [data-ckey="topology:mf-ic"]', { visible: true });
     await rec.hold(2600);
     await rec.caption("Show: Not in a topology");
     await g10Show(page, "Not in a topology");
-    await page.waitForSelector('.connections .cmap [data-ckey="server:p-dev"]', { visible: true });
+    await page.waitForSelector('.connections .cgrid [data-ckey="database:p-dev"]', { visible: true });
     await rec.hold(2600);
     await rec.caption("List");
     await page.click('.connections-view-switch button[data-value="list"]');
@@ -4682,22 +4698,23 @@ GUIDES.push(
     await rec.hold(1800);
     await rec.caption("");
   }],
-  ["cluster-host-actions", ["apps/workspace/src/ClusterPlace.tsx", "apps/workspace/src/RemoteActionSheet.tsx", "apps/workspace/src/cluster.css",
-    "apps/workspace/src/clusterApi.ts", "apps/workspace/src/remoteApi.ts"], async (h, rec) => {
+  ["cluster-host-actions", ["apps/workspace/src/ClusterPlace.tsx", "apps/workspace/src/TopologyPlace.tsx", "apps/workspace/src/TopologyClusterActions.tsx",
+    "apps/workspace/src/RemoteActionSheet.tsx", "apps/workspace/src/cluster.css", "apps/workspace/src/clusterApi.ts", "apps/workspace/src/remoteApi.ts"], async (h, rec) => {
     const { page } = h;
     const view = await g4OpenGaleraCluster(h, rec);
-    const memberHost = ".view-inspector .inspector-block .review-actions > button";
-    const overviewHost = `${view} .cluster-host-overview-actions .review-actions > button`;
-    await rec.caption("select galera-3");
-    await h.select(`${view} .cluster-card[data-row-key="${g4m3.key}"]`);
+    const tcaRoot = '[data-testid="topology-cluster-actions"]';
+    const memberActions = `${tcaRoot} [data-member-actions="g4-3"] .review-actions > button`;
+    const wholeActions = `${tcaRoot} .tca-section[aria-labelledby="tca-whole"] .review-actions > button`;
+    await page.evaluate((s) => document.querySelector(`${s} .cluster-service-pointer`)?.scrollIntoView({ block: "center" }), view);
+    await rec.caption("Cluster actions");
+    await page.click(`${view} .cluster-service-pointer button`);
+    await page.waitForSelector(tcaRoot, { visible: true, timeout: 10000 });
     await page.waitForFunction((s) => [...document.querySelectorAll(s)]
-      .some((b) => b.textContent.trim() === "Restart service…" && b.getAttribute("aria-disabled") !== "true"), {}, memberHost);
-    await page.evaluate((s) => [...document.querySelectorAll(s)].find((b) => b.getClientRects().length)
-      ?.closest(".inspector-block")?.scrollIntoView({ block: "center" }), memberHost);
-    await rec.caption("Host service");
+      .some((b) => b.textContent.trim() === "Restart…" && b.getAttribute("aria-disabled") !== "true"), {}, memberActions);
+    await page.evaluate((s) => document.querySelector(s)?.scrollIntoView({ block: "center" }), `${tcaRoot} [data-member-actions="g4-3"]`);
     await rec.hold(2800);
-    await rec.caption("Restart service…");
-    await clickText(page, memberHost, "Restart service…");
+    await rec.caption("galera-3: Restart…");
+    await clickText(page, memberActions, "Restart…");
     await page.waitForSelector(g10Sheet, { visible: true, timeout: 10000 });
     await page.waitForFunction((s) => /galera-3/.test(document.querySelector(s)?.textContent || ""), {}, g10Sheet);
     await rec.caption("the host command and same-server proof");
@@ -4707,15 +4724,11 @@ GUIDES.push(
     await rec.hold(2800);
     await g10Cancel(page, rec);
     await rec.hold(1000);
-    await page.evaluate(() => [...document.querySelectorAll(".view-inspector.is-detail .detail-back")]
-      .find((b) => b.getClientRects().length > 0)?.click());
-    await page.waitForFunction(() => ![...document.querySelectorAll(".view-inspector.is-detail")]
-      .some((e) => e.getClientRects().length > 0));
-    await page.evaluate((s) => document.querySelector(`${s} .cluster-host-overview-actions`)?.scrollIntoView({ block: "center" }), view);
-    await rec.caption("Host service · the whole cluster");
+    await page.evaluate((s) => document.querySelector(s)?.scrollIntoView({ block: "center" }), `${tcaRoot} .tca-section[aria-labelledby="tca-whole"]`);
+    await rec.caption("Whole cluster");
     await rec.hold(2400);
     await rec.caption("Rolling restart…");
-    await clickText(page, overviewHost, "Rolling restart…");
+    await clickText(page, wholeActions, "Rolling restart…");
     await page.waitForSelector(g10Sheet, { visible: true, timeout: 10000 });
     await page.waitForSelector(`${g10Sheet} .remote-nodes-disclosure`, { visible: true });
     await rec.caption("one node at a time, galera-1 (in use) last");

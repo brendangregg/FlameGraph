@@ -13,14 +13,13 @@ import { updatePhase, updatePhaseLabel, useUpdateStatus } from "./updateStatus";
 import { applySidebarWidth, clampSidebarWidth, setUiPreference, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX, useUiPreferences } from "./uiPreferences";
 import type { SaveStatus } from "./session";
 
-export type Place = "home" | "server" | "workload" | "topology" | "replication" | "cluster" | "proxysql" | "readyset" | "tuning" | "files" | "query" | "digest" | "diagram" | "schema" | "plans" | "investigations" | "learn";
+export type Place = "home" | "server" | "workload" | "topology" | "replication" | "proxysql" | "readyset" | "tuning" | "files" | "query" | "digest" | "diagram" | "schema" | "plans" | "investigations" | "learn";
 export const PLACES: { key: Place; label: string; icon: IconName }[] = [
   { key: "home", label: "Home", icon: "home" },
   { key: "server", label: "Server", icon: "server" },
   { key: "workload", label: "Workload", icon: "statements" },
   { key: "topology", label: "Topology", icon: "topology" },
   { key: "replication", label: "Replication", icon: "replication" },
-  { key: "cluster", label: "Cluster", icon: "cluster" },
   { key: "proxysql", label: "ProxySQL", icon: "proxy" },
   { key: "readyset", label: "Readyset", icon: "readyset" },
   { key: "tuning", label: "Tuning", icon: "tuning" },

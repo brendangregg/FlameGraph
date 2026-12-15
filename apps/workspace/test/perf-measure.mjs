@@ -69,7 +69,8 @@ const log = (...a) => { if (!flag("quiet")) console.error(...a); };
 
 // ---------------------------------------------------------------- data ---
 
-const PLACES = ["home", "server", "workload", "replication", "cluster", "proxysql", "tuning", "query", "plans", "investigations", "learn"];
+// The cluster view lives in Topology (on a single server, the whole place).
+const PLACES = ["home", "server", "workload", "replication", "topology", "proxysql", "tuning", "query", "plans", "investigations", "learn"];
 const SERVER_VIEWS = ["health", "innodb", "errorlog", "locks", "indexes", "tables", "diagram", "config", "instruments", "maintenance", "accounts"];
 const WORKLOAD_VIEWS = ["top", "sessions", "waits", "io"];
 
@@ -575,7 +576,7 @@ const PLACE_READY = {
   server: `__perf.anyView() || !!__perf.vis('.server-layout.show-list .source-list')`,
   workload: `__perf.anyView() || !!__perf.vis('.server-layout.show-list .source-list')`,
   replication: `__perf.view('replication')`,
-  cluster: `__perf.view('cluster')`,
+  topology: `__perf.view('cluster')`,
   proxysql: `__perf.view('proxysql')`,
   tuning: `__perf.view('tuning')`,
   query: `!!__perf.vis('.sql-editor')`,

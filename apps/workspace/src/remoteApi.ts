@@ -270,7 +270,7 @@ export type RemoteLink = {
   state: "linked" | "stale" | "missing";
 };
 
-/** The Cluster place's Galera node SSH settings (Node access) of one database
+/** Topology's Cluster tab Galera node SSH settings (Node access) of one database
  * connection; ssh_connection_id is null when node access has no SSH link. */
 export type GaleraNodeLink = {
   profile_id: string;
@@ -648,6 +648,15 @@ export function remoteActionAcknowledge(
     },
     signal,
   );
+}
+
+/** Text without its trailing periods, for a reason quoted inside a sentence.
+ * A loop, not /\.+$/: that regex retries at every period of a long run, so
+ * text a host sends could take quadratic time. */
+export function trimTrailingPeriods(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 46) end -= 1;
+  return end === text.length ? text : text.slice(0, end);
 }
 
 export function remoteActionErrorInfo(err: unknown): {

@@ -441,6 +441,16 @@ const h = await open("/api/unused-group-connections", "group-connections", {
   } }),
 });
 const { page } = h;
+
+// The Cluster place moved into Topology: open Topology and, on a Group
+// connection, its Cluster tab (a single server shows the cluster view directly).
+async function openCluster(page) {
+  await page.click('.main-nav button[data-place="topology"]');
+  await page.waitForSelector(".topology-place", { visible: true });
+  const tab = await page.$('[aria-label="Topology sections"] button[data-value="cluster"]');
+  if (tab && (await tab.evaluate((b) => b.getAttribute("aria-pressed"))) !== "true") await tab.click();
+  await page.waitForSelector('.server-view[data-view="cluster"]', { visible: true });
+}
 await fs.mkdir(h.shots, { recursive: true });
 // Node-side request logs (healthCalls, editorRuns, ...) are polled on exactly
 // the state each step asserts, with a budget well over the Health view's 5 s
@@ -1019,7 +1029,7 @@ try {
   await openConnectionPicker(page);
   await page.click('button[aria-label="Open topology mf-ic"]');
   await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology mf-ic · 2 servers"));
-  await page.click('.main-nav button[data-place="cluster"]');
+  await openCluster(page);
   const clusterView = '.server-view[data-view="cluster"]';
   const review = "dialog.action-review[open]";
   const db1Key = clusterFixture.members[0].key;
@@ -1176,7 +1186,13 @@ try {
   // Read-only remains the shown member's flag, not the active member's flag.
   const beforeSafetyEdits = profiles.map((p) => ({ ...p }));
   await openGroup("mf-ic");
-  await h.server(); await h.view("health");
+  await h.server();
+  // Changed: Server already shows Health here (the Cluster place no longer
+  // sits between), and opening the list for the view on screen is a no-op.
+  if (!(await page.$eval('.server-view[data-view="health"]', (e) => !e.closest("[hidden]") && e.offsetParent !== null).catch(() => false))) await h.view("health");
+  // The Cluster tab's detail view never scrolls the document (Topology is a
+  // flush pane, as the other places are).
+  assert.equal(await page.evaluate(() => window.scrollY), 0, "the document is not scrolled after the Cluster tab");
   await chooseServer("p-ic-3");
   const opensBeforeSafetyRefresh = connectCalls.length;
   for (const profile of profiles.filter((p) => p.group === "mf-ic")) profile.type = "development";
@@ -1260,13 +1276,13 @@ try {
   await openGroup("mf-ic");
 
   // Refresh all keeps shared topology reports on the window's active db-1.
-  await page.click('.main-nav button[data-place="cluster"]');
+  await openCluster(page);
   await page.waitForSelector(`${clusterView} .cluster-card`, { visible: true });
   await h.refresh();
-  await page.waitForSelector('.main-nav button[data-place="cluster"] .nav-marker');
-  const clusterBadge = () => page.$eval('.main-nav button[data-place="cluster"]', (e) => e.textContent);
+  await page.waitForSelector('.main-nav button[data-place="topology"] .nav-marker');
+  const clusterBadge = () => page.$eval('.main-nav button[data-place="topology"]', (e) => e.textContent);
   const beforeBadge = await clusterBadge();
-  assert.ok(await page.$('.main-nav button[data-place="cluster"] .nav-marker'), "Cluster has a badge before Refresh all");
+  assert.ok(await page.$('.main-nav button[data-place="topology"] .nav-marker'), "Cluster has a badge before Refresh all");
   await h.server();
   await h.view("health");
   const beforeClusterRefresh = clusterCalls.length, beforeReplicationRefresh = replicationCalls.length;
@@ -1279,8 +1295,8 @@ try {
   assert.equal(replicationCalls.at(-1).connection.profile_id, "p-ic-1", "Replication stays on the window connection");
   assert.equal(healthCalls.at(-1).profile, "p-ic-3", "per-view reads stay on Server's chosen member");
   assert.equal(await clusterBadge(), beforeBadge, "Refresh all preserves the shared Cluster badge");
-  assert.ok(await page.$('.main-nav button[data-place="cluster"] .nav-marker'));
-  await page.click('.main-nav button[data-place="cluster"]');
+  assert.ok(await page.$('.main-nav button[data-place="topology"] .nav-marker'));
+  await openCluster(page);
   assert.equal(await page.$('.server-view[data-view="cluster"] .other-connection'), null, "the shared Cluster report is current");
 
   // An ambiguous action reason names its saved route, regardless of address.

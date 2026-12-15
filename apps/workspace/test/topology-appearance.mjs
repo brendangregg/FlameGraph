@@ -115,7 +115,8 @@ try {
   });
   await page.reload({ waitUntil: 'networkidle0' });
   for (const place of ['cluster', 'replication']) {
-    await page.click(`.main-nav button[data-place="${place}"]`);
+    // The cluster view lives in Topology: on this single server, the whole place.
+    await page.click(`.main-nav button[data-place="${place === 'cluster' ? 'topology' : place}"]`);
     const root = place === 'cluster' ? '.cluster-topology' : '.replication-topology-container';
     await page.waitForSelector(root, { visible: true });
     const mark = place === 'cluster' ? '.cluster-stem.is-active' : '.topology-link.is-running .topology-line';

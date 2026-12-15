@@ -18,7 +18,9 @@ import { transformWithEsbuild } from "vite";
 
 const modelSrc = await fs.readFile(new URL("../src/connectionsModel.ts", import.meta.url), "utf8");
 const identitySrc = await fs.readFile(new URL("../src/connectionsIdentity.ts", import.meta.url), "utf8");
+const rolesSrc = await fs.readFile(new URL("../src/connectionsRoles.ts", import.meta.url), "utf8");
 const remoteApiSrc = await fs.readFile(new URL("../src/remoteApi.ts", import.meta.url), "utf8");
+const bindingSrc = await fs.readFile(new URL("../src/binding.ts", import.meta.url), "utf8");
 const inspectorSrc = await fs.readFile(new URL("../src/ConnectionsInspector.tsx", import.meta.url), "utf8");
 const remoteSettingsSrc = await fs.readFile(new URL("../src/RemoteSettings.tsx", import.meta.url), "utf8");
 
@@ -55,7 +57,16 @@ function compileTs(source, filename, mocks = {}) {
 
 const model = compileTs(modelSrc, "connectionsModel.ts");
 const identity = compileTs(identitySrc, "connectionsIdentity.ts");
+const roles = compileTs(rolesSrc, "connectionsRoles.ts", {
+  "./connectionsModel": model,
+  "./connectionsIdentity": identity,
+});
 const remoteApiMod = compileTs(remoteApiSrc, "remoteApi.ts", {
+  "./api": { ApiError, api: async () => ({}) },
+});
+// planBasis (remoteInline.tsx) uses the real connectionKey.
+const bindingMod = compileTs(bindingSrc, "binding.ts", {
+  react: {},
   "./api": { ApiError, api: async () => ({}) },
 });
 
@@ -146,6 +157,47 @@ for (const [label, srv, db, ssh, pattern] of [
   assert.match(gatedByStale[0].why_not, /db3 \(stale link\)/);
   assert.match(gatedByStale[1].why_not, /db3 \(stale link\)/);
 
+  // Unlinked member, missing SSH connection, and Galera-only node SSH disable both cluster actions and name the member.
+  const unlinkedServers = new Map([["p1", srvLinked]]);
+  const gatedByUnlinked = model.topologyRemoteActions(topo, "galera", [dbWritable, dbLinked2], unlinkedServers, sshs);
+  assert.equal(gatedByUnlinked.every((a) => !a.enabled), true);
+  assert.match(gatedByUnlinked[0].why_not, /db3 \(not linked\)/);
+  assert.match(gatedByUnlinked[1].why_not, /db3 \(not linked\)/);
+  assertNoEmDashes(gatedByUnlinked, "topology unlinked member");
+
+  const missingSshServers = new Map([["p1", srvLinked], ["p3", { ...srvMissing, profile_id: "p3" }]]);
+  const gatedByMissingSsh = model.topologyRemoteActions(topo, "galera", [dbWritable, dbLinked2], missingSshServers, sshs);
+  assert.equal(gatedByMissingSsh.every((a) => !a.enabled), true);
+  assert.match(gatedByMissingSsh[0].why_not, /db3 \(missing SSH connection\)/);
+  assertNoEmDashes(gatedByMissingSsh, "topology missing SSH");
+
+  const galeraOnlyServers = new Map([["p1", srvLinked], ["p3", { ...srvGaleraOnly, profile_id: "p3", ssh_connection_id: "s2" }]]);
+  const gatedByGaleraOnly = model.topologyRemoteActions(topo, "galera", [dbWritable, dbLinked2], galeraOnlyServers, sshs);
+  assert.equal(gatedByGaleraOnly.every((a) => !a.enabled), true);
+  assert.match(gatedByGaleraOnly[0].why_not, /db3 \(Galera node SSH only\)/);
+  assertNoEmDashes(gatedByGaleraOnly, "topology galera-only SSH");
+
+  // Single-member Galera topology disables Rolling restart while Bootstrap stays enabled.
+  const singleMember = model.topologyRemoteActions(
+    { ...topo, profile_ids: ["p1"] },
+    "galera",
+    [dbWritable],
+    new Map([["p1", srvLinked]]),
+    sshs,
+  );
+  assert.equal(singleMember[0].enabled, false, "rolling restart requires at least two members");
+  assert.match(singleMember[0].why_not, /at least two members/);
+  assert.equal(singleMember[1].enabled, true, "bootstrap remains enabled for one linked member");
+  assertNoEmDashes(singleMember, "topology single member");
+
+  // Unread members block both whole-cluster actions until the Map identifies them.
+  const unreadMember = { id: "p4", name: "db4", target: "dba@db4:3306", type: "production", read_only: false, topology: "GaleraTopo" };
+  const gatedByUnread = model.topologyRemoteActions(topo, "galera", [dbWritable, dbLinked2], servers, sshs, [unreadMember]);
+  assert.equal(gatedByUnread.every((a) => !a.enabled), true);
+  assert.match(gatedByUnread[0].why_not, /db4/);
+  assert.match(gatedByUnread[1].why_not, /db4/);
+  assertNoEmDashes(gatedByUnread, "topology unread member");
+
   // One Read-only member disables Rolling restart (runs on every member); Bootstrap can still target writable member.
   const mixedRoServers = new Map([["p1", srvLinked], ["p2", { ...srvLinked, profile_id: "p2", ssh_connection_id: "s2" }]]);
   const mixedRo = model.topologyRemoteActions(
@@ -187,6 +239,31 @@ for (const [label, srv, db, ssh, pattern] of [
   ]);
   assertNoEmDashes(galeraMember, "galera member");
 
+  // PXC gets the same 3 Galera member actions.
+  const pxcMember = model.topologyMemberActions("pxc", dbWritable, srvLinked, ssh1);
+  assert.deepEqual(pxcMember.map((a) => [a.id, a.label, a.enabled]), [
+    ["service_restart", "Restart…", true],
+    ["service_stop", "Stop…", true],
+    ["galera_rejoin", "Start / Rejoin…", true],
+  ]);
+  assertNoEmDashes(pxcMember, "pxc member");
+
+  // Galera member link and Read-only blockers match ServerInspector rules.
+  for (const [label, db, srv, ssh, pattern] of [
+    ["galera unlinked", dbWritable, undefined, undefined, /No SSH connection is linked/],
+    ["galera stale", dbWritable, srvStale, ssh1, /stale/i],
+    ["galera missing link", dbWritable, srvMissing, undefined, /deleted/i],
+    ["galera deleted ssh", dbWritable, srvLinked, undefined, /deleted/i],
+    ["galera-only node ssh", dbWritable, srvGaleraOnly, ssh1, /Galera node SSH/],
+    ["galera read-only", dbReadOnly, { ...srvLinked, profile_id: "p2" }, ssh1, /Read-only/],
+  ]) {
+    const gated = model.topologyMemberActions("galera", db, srv, ssh);
+    assert.equal(gated.length, 3, `${label}: all 3 Galera actions stay visible`);
+    assert.equal(gated.every((a) => !a.enabled), true, `${label}: all 3 disabled`);
+    assert.match(gated[0].why_not, pattern, `${label}: why_not`);
+    assertNoEmDashes(gated, label);
+  }
+
   const icMember = model.topologyMemberActions("innodb_cluster", dbWritable, srvLinked, ssh1);
   assert.deepEqual(icMember.map((a) => [a.id, a.label, a.enabled]), [
     ["ic_restart_member", "Restart…", true],
@@ -194,6 +271,17 @@ for (const [label, srv, db, ssh, pattern] of [
     ["service_start", "Start…", true],
   ]);
   assertNoEmDashes(icMember, "ic member");
+
+  // Group Replication and ClusterSet members share InnoDB Cluster member actions.
+  for (const kind of ["group_replication", "clusterset"]) {
+    const grMember = model.topologyMemberActions(kind, dbWritable, srvLinked, ssh1);
+    assert.deepEqual(grMember.map((a) => [a.id, a.label, a.enabled]), [
+      ["ic_restart_member", "Restart…", true],
+      ["service_stop", "Stop…", true],
+      ["service_start", "Start…", true],
+    ]);
+    assertNoEmDashes(grMember, `${kind} member`);
+  }
 
   const icUnlinked = model.topologyMemberActions("innodb_cluster", dbWritable, undefined, undefined);
   assert.equal(icUnlinked.every((a) => !a.enabled), true);
@@ -216,8 +304,8 @@ assert.equal(model.applyRemoteRevision(null, { profile_id: "p1", revision: 4 }, 
 
 // ---- 2. Interactive ConnectionsInspector harness (zero requests on open/select) ----
 
-async function mountComponentHarness(source, filename, exportName, extraMocks) {
-  const jsxSource = (
+async function compileJsx(source, filename) {
+  return (
     await transformWithEsbuild(source, filename, {
       loader: "tsx",
       format: "cjs",
@@ -228,6 +316,19 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
       tsconfigRaw: { compilerOptions: { jsx: "react" } },
     })
   ).code;
+}
+
+/** A module the component imports that has hooks of its own (the shared
+ * topology action runner): compiled once, then run inside each harness, so
+ * its hooks share the harness's slots, as they share React's in the app. */
+async function nestedModule(file) {
+  const source = await fs.readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
+  return { __source: await compileJsx(source, file) };
+}
+
+async function mountComponentHarness(source, filename, exportName, extraMocks) {
+  const jsxSource = await compileJsx(source, filename);
+  const nested = new Map();
 
   const slots = [];
   const effects = [];
@@ -278,7 +379,19 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
           },
         };
       }
-      if (id in extraMocks) return extraMocks[id];
+      if (id in extraMocks) {
+        const mock = extraMocks[id];
+        if (mock && typeof mock.__source === "string") {
+          if (!nested.has(id)) {
+            const sub = { ...ctx, module: { exports: {} } };
+            sub.exports = sub.module.exports;
+            vm.runInNewContext(mock.__source, sub);
+            nested.set(id, sub.module.exports);
+          }
+          return nested.get(id);
+        }
+        return mock;
+      }
       throw new Error(`Unexpected require(${id}) in ${filename}`);
     },
   };
@@ -322,6 +435,8 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
 
 {
   const networkCalls = { check: [], plan: [], ack: [], revoke: [] };
+  // The write policy the mocked Connections context reports (Topology's provider).
+  let mockPolicyBlocked = "";
   const recordedRevs = [];
   let planImpl = async (params) => ({
     schema: "remote-action-plan-1.0",
@@ -386,6 +501,11 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
   };
 
   const inspMocks = {
+    // TopologyClusterActions uses the shared runner (topologyActions.tsx).
+    "./topologyActions": await nestedModule("topologyActions.tsx"),
+    "./TopologyClusterActions": await nestedModule("TopologyClusterActions.tsx"),
+    "./remoteInline": await nestedModule("remoteInline.tsx"),
+    "./binding": bindingMod,
     "./api": {
       revokeReview: (tok) => networkCalls.revoke.push(tok),
     },
@@ -397,14 +517,21 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
       SafetyTags: "SafetyTags",
       TypeDot: "TypeDot",
       useConnectionsRemote: () => remoteCtx,
+      useWritePolicy: () => ({ blocked: mockPolicyBlocked }),
+    },
+    "./ConnectionsTiles": {
+      linkWarning: (s) => (!s ? null : s.state === "stale" ? (s.source === "galera" ? "Needs review" : "Address changed") : s.state === "missing" ? "SSH connection deleted" : null),
     },
     "./components": { Icon: "Icon" },
     "./connectionsModel": model,
     "./connectionsIdentity": identity,
+    "./connectionsRoles": roles,
     "./kit": {
+      EmptyState: "EmptyState",
       Fields: "Fields",
       InspectorSection: "InspectorSection",
       StatusPill: "StatusPill",
+      ToolbarButton: "ToolbarButton",
     },
     "./lazy": {
       lazyComponent: () => "RemoteActionSheet",
@@ -448,7 +575,7 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
     [
       "onUse", "onEditDatabase", "onLinkSsh", "onEditSsh", "onOpenFiles",
       "onDeleteDatabase", "onDeleteSsh", "onRemoveLink", "onOpenTopology",
-      "onEditTopology", "onNewTopology", "onDeleteTopology",
+      "onClusterActions", "onEditTopology", "onNewTopology", "onDeleteTopology",
       "onCreateTopologyFrom", "onSelect",
     ].map((k) => [k, () => {}]),
   );
@@ -531,6 +658,16 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
     assert.equal(networkCalls.plan[0].params.connection.group_name, undefined, "ServerInspector plans standalone connection");
     const sheet = h.findAll(tree, (n) => n.type === "RemoteActionSheet")[0];
     assert.ok(sheet, "RemoteActionSheet opens on successful plan");
+    assert.equal(sheet.props.blocked, undefined, "a fresh plan's sheet offers Confirm");
+    // The saved connection edited while the sheet is open: Confirm waits.
+    const savedBuild = remoteCtx.buildConnection;
+    remoteCtx.buildConnection = (pid, g) => ({ ...savedBuild(pid, g), port: 3307 });
+    tree = h.render({ server: srvLinked, data, isActive: false, busy: false, actions: noopActions });
+    assert.match(h.findAll(tree, (n) => n.type === "RemoteActionSheet")[0].props.blocked || "",
+      /changed after this plan was made/, "an edited saved connection blocks Confirm");
+    remoteCtx.buildConnection = savedBuild;
+    tree = h.render({ server: srvLinked, data, isActive: false, busy: false, actions: noopActions });
+    assert.equal(h.findAll(tree, (n) => n.type === "RemoteActionSheet")[0].props.blocked, undefined);
 
     // onDone with after_report.revision bumps stored revision to 5.
     sheet.props.onDone({
@@ -602,9 +739,12 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
     h.unmount();
   }
 
-  // 2c. TopologyInspector: zero requests on open; Galera Rolling restart & Bootstrap Primary (options: {}); IC member Restart uses ic_restart_member.
+  // 2c. TopologyClusterActions + useTopologyActions: zero requests on mount;
+  // Galera Rolling restart & Bootstrap Primary (options: {}); IC member Restart uses ic_restart_member.
+  // TopologyInspector now renders the Open Cluster actions button and sends no requests.
   {
     const plansBefore = networkCalls.plan.length;
+    const checksBefore = networkCalls.check.length;
     planImpl = async (params) => ({
       schema: "remote-action-plan-1.0",
       action: params.action,
@@ -628,21 +768,99 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
       policy: { action: "confirm", kind: "risky", connection_type: "production", read_only: false },
     });
 
-    const hGal = await runDirect("TopologyInspector", {
-      topology: data.topologies[0],
-      data,
-      isActive: false,
-      busy: false,
-      actions: noopActions,
-    });
-    assert.equal(networkCalls.plan.length, plansBefore, "TopologyInspector makes zero plan calls on mount");
+    const clusterActionsWrapperSrc = `
+      import { useTopologyActions } from "./topologyActions";
+      import { TopologyClusterActions } from "./TopologyClusterActions";
+      import { membersOf } from "./connectionsIdentity";
+      export function MountedClusterActions({ topologyName, data, buildConnection, busy = false, activeMemberId = "", basisScope = "" }: any) {
+        const topo = data.topologies.find((t: any) => t.name === topologyName);
+        const members = topo ? membersOf(topo, data.databases) : [];
+        const runner = useTopologyActions({ topologyName, members, busy, buildConnection, basisScope });
+        return (
+          <>
+            <TopologyClusterActions
+              topologyName={topologyName}
+              data={data}
+              loadError=""
+              activeMemberId={activeMemberId}
+              runner={runner}
+              onRetry={() => {}}
+            />
+            {runner.sheet}
+          </>
+        );
+      }
+    `;
+    const mountClusterActions = async (topologyName) => {
+      const h = await mountComponentHarness(
+        clusterActionsWrapperSrc,
+        "MountedClusterActions.tsx",
+        "MountedClusterActions",
+        inspMocks,
+      );
+      const props = {
+        topologyName,
+        data,
+        buildConnection: (pid) => remoteCtx.buildConnection(pid, topologyName),
+      };
+      const renderExpanded = () => h.expand(h.render(props));
+      return { ...h, renderExpanded, tree: renderExpanded() };
+    };
+
+    const hGal = await mountClusterActions("GaleraTopo");
+    assert.equal(networkCalls.plan.length, plansBefore, "TopologyClusterActions makes zero plan calls on mount");
     const ags = hGal.findAll(hGal.tree, (n) => n.type === "ActionGroup");
-    assert.equal(ags.length, 3, "Galera topology has 1 overview ActionGroup + 2 member ActionGroups");
+    assert.equal(ags.length, 3, "Galera topology has 1 whole-cluster ActionGroup + 2 member ActionGroups");
     assert.deepEqual(ags[0].props.list.map((a) => a.id), ["galera_rolling_restart", "galera_bootstrap"]);
     assert.deepEqual(ags[1].props.list.map((a) => a.id), ["service_restart", "service_stop", "galera_rejoin"]);
 
+    // Click Rolling restart… -> plans galera_rolling_restart with group_name and options: {}.
+    ags[0].props.onStart(ags[0].props.list[0]);
+    await new Promise(setImmediate);
+    const rollCall = networkCalls.plan.at(-1).params;
+    assert.equal(rollCall.action, "galera_rolling_restart");
+    assert.equal(rollCall.connection.group_name, "GaleraTopo");
+    assert.deepEqual(JSON.parse(JSON.stringify(rollCall.options)), {});
+    const afterRoll = hGal.renderExpanded();
+    const rollSheet = hGal.findAll(afterRoll, (n) => n.type === "RemoteActionSheet")[0];
+    assert.ok(rollSheet, "RemoteActionSheet opens for rolling restart");
+    assert.equal(rollSheet.props.blocked, undefined, "a fresh plan's sheet offers Confirm");
+    // The target's saved connection changes while the sheet is open (an
+    // endpoint edit, a read-only flip, a membership move): Confirm waits.
+    const sheetWith = (buildConnection, basisScope = "") => hGal.findAll(
+      hGal.expand(hGal.render({ topologyName: "GaleraTopo", data, buildConnection, basisScope })),
+      (n) => n.type === "RemoteActionSheet",
+    )[0];
+    const savedConn = (pid) => remoteCtx.buildConnection(pid, "GaleraTopo");
+    for (const [label, change] of [
+      ["endpoint", { host: "moved.example" }],
+      ["read-only", { read_only: true }],
+      ["topology", { group_name: "OtherTopo" }],
+      ["safety", { type: "development" }],
+      ["TLS mode", { ssl_mode: "VERIFY_IDENTITY" }],
+      ["CA file", { ssl_ca: "/etc/other-ca.pem" }],
+    ]) {
+      assert.match(sheetWith((pid) => ({ ...savedConn(pid), ...change })).props.blocked || "",
+        /changed after this plan was made/, `${label} change blocks Confirm`);
+    }
+    assert.match(sheetWith(() => null).props.blocked || "", /changed after this plan was made/,
+      "a target no longer saved blocks Confirm");
+    // The topology's endpoint or membership (Topology's recoveryKey, passed
+    // as basisScope) changes while the sheet is open: Confirm waits.
+    assert.match(sheetWith(savedConn, "another-membership").props.blocked || "", /changed after this plan was made/,
+      "a basisScope change blocks Confirm");
+    // Back to the saved connection: Confirm is offered again.
+    assert.equal(sheetWith(savedConn).props.blocked, undefined);
+    // A write policy block (Topology's provider) blocks Confirm with its own reason.
+    mockPolicyBlocked = "Writes are paused while the workspace reconnects.";
+    assert.equal(sheetWith(savedConn).props.blocked, mockPolicyBlocked, "the policy block reaches the sheet");
+    mockPolicyBlocked = "";
+    rollSheet.props.onClose();
+    const afterRollClose = hGal.renderExpanded();
+
     // Click Bootstrap Primary… -> plans galera_bootstrap with options: {} (no ack at plan!) and group_name set.
-    ags[0].props.onStart(ags[0].props.list[1]);
+    const ags2 = hGal.findAll(afterRollClose, (n) => n.type === "ActionGroup");
+    ags2[0].props.onStart(ags2[0].props.list[1]);
     await new Promise(setImmediate);
     const bootCall = networkCalls.plan.at(-1).params;
     assert.equal(bootCall.action, "galera_bootstrap");
@@ -654,16 +872,10 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
     );
     hGal.unmount();
 
-    // InnoDB Cluster topology: no overview Galera buttons; member uses ic_restart_member.
-    const hIc = await runDirect("TopologyInspector", {
-      topology: data.topologies[1],
-      data,
-      isActive: false,
-      busy: false,
-      actions: noopActions,
-    });
+    // InnoDB Cluster topology: no whole-cluster Galera buttons; member uses ic_restart_member.
+    const hIc = await mountClusterActions("IcTopo");
     const icAgs = hIc.findAll(hIc.tree, (n) => n.type === "ActionGroup");
-    assert.equal(icAgs.length, 1, "IC topology has only member ActionGroups (no Galera overview actions)");
+    assert.equal(icAgs.length, 1, "IC topology has only member ActionGroups (no Galera whole-cluster actions)");
     assert.deepEqual(icAgs[0].props.list.map((a) => a.id), ["ic_restart_member", "service_stop", "service_start"]);
     icAgs[0].props.onStart(icAgs[0].props.list[0]);
     await new Promise(setImmediate);
@@ -672,6 +884,50 @@ async function mountComponentHarness(source, filename, exportName, extraMocks) {
     assert.equal(icCall.profile_id, "ic1");
     assert.equal(icCall.connection.group_name, "IcTopo");
     hIc.unmount();
+
+    // TopologyInspector on Home: renders the Open Cluster actions button (no ActionGroup) and sends zero requests.
+    const openedClusterActions = [];
+    const plansAfterClusterActions = networkCalls.plan.length;
+    for (const [topo, isActive] of [[data.topologies[0], false], [data.topologies[1], true]]) {
+      const hInsp = await runDirect("TopologyInspector", {
+        topology: topo,
+        data,
+        isActive,
+        busy: false,
+        actions: { ...noopActions, onClusterActions: (name) => openedClusterActions.push(name) },
+      });
+      assert.equal(hInsp.findAll(hInsp.tree, (n) => n.type === "ActionGroup").length, 0, `${topo.name}: TopologyInspector renders no ActionGroup`);
+      const section = hInsp.findAll(hInsp.tree, (n) => n.props?.["data-testid"] === "conn-inspector-cluster-actions")[0];
+      assert.ok(section, `${topo.name}: TopologyInspector renders cluster actions opener section`);
+      const btn = hInsp.findAll(section, (n) => n.type === "button" && n.props?.["data-action"] === "topology-cluster-actions")[0];
+      assert.ok(btn, `${topo.name}: TopologyInspector renders Open Cluster actions button`);
+      btn.props.onClick();
+      hInsp.unmount();
+    }
+    assert.deepEqual(openedClusterActions, ["GaleraTopo", "IcTopo"], "TopologyInspector button invokes onClusterActions with topology name");
+    assert.equal(networkCalls.plan.length, plansAfterClusterActions, "TopologyInspector sends zero plan requests");
+    assert.equal(networkCalls.check.length, checksBefore, "TopologyInspector sends zero check requests");
+
+    // Non-cluster topology in TopologyInspector: omits the Cluster actions section.
+    const plainTopo = { name: "PlainTopo", type: "production", read_only: false, profile_ids: ["plain1"], ssh_ids: [] };
+    const plainData = {
+      ...data,
+      databases: [...data.databases, { id: "plain1", name: "Plain 1", target: "dba@plain1:3306", type: "production", read_only: false, topology: "PlainTopo" }],
+      topologies: [...data.topologies, plainTopo],
+    };
+    const hPlain = await runDirect("TopologyInspector", {
+      topology: plainTopo,
+      data: plainData,
+      isActive: false,
+      busy: false,
+      actions: noopActions,
+    });
+    assert.equal(
+      hPlain.findAll(hPlain.tree, (n) => n.props?.["data-testid"] === "conn-inspector-cluster-actions").length,
+      0,
+      "Non-cluster TopologyInspector omits Cluster actions section",
+    );
+    hPlain.unmount();
   }
 }
 

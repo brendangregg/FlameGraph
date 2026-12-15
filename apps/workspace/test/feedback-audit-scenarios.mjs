@@ -54,8 +54,8 @@ export const SCENARIOS = [
     paths: ["/api/live/replication"], setup: async ({ page }) => { await goPlace(page, "replication"); await pause(1000); }, target: REFRESH,
   },
   {
-    name: "cluster-refresh", label: "Refresh", owner: "ClusterPlace.tsx", place: "cluster",
-    paths: ["/api/live/cluster"], setup: async ({ page }) => { await goPlace(page, "cluster"); await pause(1000); }, target: REFRESH,
+    name: "cluster-refresh", label: "Refresh", owner: "ClusterPlace.tsx", place: "topology",
+    paths: ["/api/live/cluster"], setup: async ({ page }) => { await goPlace(page, "topology"); await pause(1000); }, target: REFRESH,
   },
   {
     name: "proxysql-refresh", label: "Refresh", owner: "ProxySqlPlace.tsx", place: "proxysql",

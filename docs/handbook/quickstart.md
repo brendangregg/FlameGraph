@@ -71,10 +71,10 @@ To share a plan, open **Export** in **Plans** and choose **HTML report** or **JS
 Choose **Search…** in the top bar or press `⌘K` on macOS (`Ctrl+K` on Windows) to open the **Command palette** (`Search or jump to…`).
 
 - When the search field is empty, **Recent** lists the last places and views you visited.
-- Typing filters every sidebar place (**Places**), **Server** and **Workload** view, **Compare** (**Plans**), **Full analysis** (**Tuning**), **Theme:** option (**Appearance**), workspace action (**Import plan**, **Audit log**, **Account and privileges**, **New connection**, **Settings**), and **Query editor** tab action (**Rename query tab**, **Format SQL**, **Find**, **Find and replace**, **Go to line**, **Save query…**).
+- Typing filters every sidebar place (**Places**, including **Topology · Cluster**), **Server** and **Workload** view, **Compare** (**Plans**), **Full analysis** (**Tuning**), **Theme:** option (**Appearance**), workspace action (**Import plan**, **Audit log**, **Account and privileges**, **New connection**, **Settings**), and **Query editor** tab action (**Rename query tab**, **Format SQL**, **Find**, **Find and replace**, **Go to line**, **Save query…**).
 - When a server is connected, typing two or more characters also searches databases, tables, views, sequences, procedures, functions, triggers and events on the connection in use. Choosing a database, table, view or sequence reveals it in the **Query editor**'s **Schemas** browser; choosing a routine, trigger or event opens its `SHOW CREATE` statement in a new **Query editor** tab without running it.
 
-Use **Back** and **Forward** (`⌘[` and `⌘]` on macOS, `Alt+Left` and `Alt+Right` on Windows) to step through visited places, **Server** and **Workload** views, query tabs and open plans.
+Use **Back** and **Forward** (`⌘[` and `⌘]` on macOS, `Alt+Left` and `Alt+Right` on Windows) to step through visited places, **Server** and **Workload** views, **Topology** tabs, query tabs and open plans.
 
 ### Appearance
 
@@ -98,7 +98,7 @@ Step-by-step how-to guides:
 - [Plans and schemas](howto-plans.md): exploring and comparing execution plans, and comparing or exporting schemas
 - [Server and workload](howto-server.md): inspecting live health, sessions, locks, parameters and query digests
 - [Connections and files](howto-connections.md): managing saved connections, topologies, Remote management and SSH/SFTP file transfer
-- [Replication, clusters and proxies](howto-topology.md): inspecting Replication, Cluster, ProxySQL and Readyset topologies
+- [Replication, clusters and proxies](howto-topology.md): inspecting Topology (clusters, maps and drift), Replication, ProxySQL and Readyset
 
 Workflows and reference:
 

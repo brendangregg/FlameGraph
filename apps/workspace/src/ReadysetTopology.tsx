@@ -270,7 +270,7 @@ export function ReadysetTopologyDiagram({
             <>
               {topo?.cluster && onOpenCluster && (
                 <button type="button" className="text-button" onClick={onOpenCluster}>
-                  Open Cluster
+                  Open in Topology
                 </button>
               )}
               {replicas.length > 0 && onOpenReplication && (

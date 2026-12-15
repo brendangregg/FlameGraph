@@ -14,6 +14,15 @@ import assert from "node:assert/strict";
 import { load, open, pause } from "./perf-harness.mjs";
 import { openConnectionPicker } from "./chrome-helpers.mjs";
 
+// The Cluster place moved into Topology: open Topology on its Cluster tab (a single server shows the cluster view directly).
+async function openCluster(page) {
+  await page.click('.main-nav button[data-place="topology"]');
+  await page.waitForSelector('.topology-place', { visible: true });
+  const tab = await page.$('[aria-label="Topology sections"] button[data-value="cluster"]');
+  if (tab && (await tab.evaluate((b) => b.getAttribute("aria-pressed"))) !== "true") await tab.click();
+  await page.waitForSelector('.server-view[data-view="cluster"]', { visible: true });
+}
+
 const base = await load("cluster-ic-8.4-clusterset-primary.json");
 const DR_UUID = "dddddddd-2222-11f0-8a00-0242ac130002";
 
@@ -122,12 +131,14 @@ const routingState = () => page.$eval(formSelector, (d) => {
 try {
   // These forms need peer reads. Open the Group connection explicitly so
   // their review requests carry the saved route and group consent.
-  await page.click('.main-nav button[data-place="cluster"]');
+  await openCluster(page);
   await page.waitForSelector(`${view} .cluster-actions`, { visible: true });
   await page.waitForSelector(".window-toolbar .connection-pill", { visible: true });
   await openConnectionPicker(page);
   await page.click('button[aria-label="Open topology production"]');
   await page.waitForFunction(() => document.querySelector(".window-toolbar .connection-pill")?.textContent.includes("Topology production"));
+  // A Group connection of unknown kind opens Topology on Map: choose its Cluster tab.
+  await openCluster(page);
   await page.waitForFunction((sel) => !document.querySelector(`${sel} .spinner`), {}, view);
 
   // 1. A stored target_cluster holding the cluster's group UUID (even uppercase)

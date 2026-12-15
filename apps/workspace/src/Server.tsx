@@ -373,7 +373,7 @@ export function Server({
   onToggleNavCollapsed: () => void;
   picker: React.ReactNode;
   connection: Connection;
-  /** The members the Replication and Cluster places read (their own choices
+  /** The members Replication and Topology's Cluster tab read (their own choices
    * on a Group connection): Refresh all reads their reports on those members,
    * and a skip loop running on the replication member stays visible here.
    * Absent, both places read this place's connection. */
@@ -435,7 +435,7 @@ export function Server({
    * replication once and the place shows that answer. */
   replication?: Bound<ReplicationReport> | null;
   onReplication?: (report: Bound<ReplicationReport>) => void;
-  /** The Cluster place's report, owned by the shell like Replication's:
+  /** The cluster view's report (Topology's Cluster tab), owned by the shell like Replication's:
    * Refresh all reads it, and the sidebar learns when the connection in use
    * is not part of a cluster. */
   cluster?: Bound<ClusterReport> | null;
@@ -443,7 +443,7 @@ export function Server({
   /** Refresh all could not read the cluster (the place greys its last report). */
   onClusterFailed?: (key: string, message: string) => void;
   /** Column layouts by table id, owned by the shell when given, so tables
-   * outside Server (the Cluster place) keep theirs in the same saved state;
+   * outside Server (Topology's Cluster tab) keep theirs in the same saved state;
    * otherwise kept here, restored from *initial*. */
   columns?: Record<string, ColumnPrefs>;
   onColumns?: (update: (all: Record<string, ColumnPrefs>) => Record<string, ColumnPrefs>) => void;
@@ -606,7 +606,7 @@ export function Server({
   }, []);
   // Column widths and hidden columns of every Server table, by table id,
   // restored with the workspace (session.ts validates them). The shell owns
-  // them when it passes them (shared with the Cluster place's tables).
+  // them when it passes them (shared with the cluster view's tables).
   const [ownColumns, setOwnColumns] = useState<Record<string, ColumnPrefs>>(initial?.columns_v1 || {});
   const columns = propColumns ?? ownColumns;
   const columnStore = useColumnStore(columns, propOnColumns ?? setOwnColumns);
@@ -1286,7 +1286,7 @@ export function Server({
     // views; loop starts, preflights, jobs and the upgrade check never run in
     // Refresh all.
     add("replication", "replication", "live/replication", (c) => ({ connection: c }), (b) => setReplication(b as Bound<ReplicationReport>));
-    // The Cluster place's status (read-only); it also tells the sidebar when
+    // The cluster view's status (read-only); it also tells the sidebar when
     // the connection in use is not part of a cluster.
     add("cluster", "cluster", "live/cluster", (c) => ({ connection: c }), (b) => setCluster(b as Bound<ClusterReport>));
     add("maintenance", "maintenance-tools", "lifecycle/tools", (c) => ({ connection: c }), (b) =>

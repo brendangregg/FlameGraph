@@ -301,7 +301,7 @@ export function ProxySqlTopologyDiagram({
             <>
               {hasCluster && onOpenCluster && (
                 <button type="button" className="text-button" onClick={onOpenCluster}>
-                  Open Cluster
+                  Open in Topology
                 </button>
               )}
               {onOpenReplication && (

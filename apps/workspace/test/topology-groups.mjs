@@ -429,6 +429,16 @@ const h = await open("/api/live/cluster", "topology-groups", {
 });
 
 const { page, state } = h;
+
+// The Cluster place moved into Topology: open Topology and, on a Group
+// connection, its Cluster tab (a single server shows the cluster view directly).
+async function openCluster(page) {
+  await page.click('.main-nav button[data-place="topology"]');
+  await page.waitForSelector(".topology-place", { visible: true });
+  const tab = await page.$('[aria-label="Topology sections"] button[data-value="cluster"]');
+  if (tab && (await tab.evaluate((b) => b.getAttribute("aria-pressed"))) !== "true") await tab.click();
+  await page.waitForSelector('.server-view[data-view="cluster"]', { visible: true });
+}
 const clusterView = '.server-view[data-view="cluster"]';
 const writtenShots = [];
 
@@ -569,7 +579,7 @@ try {
     },
   };
   state.fallback = { status: 200, body: reportGroupRead };
-  await page.click('.main-nav button[data-place="cluster"]');
+  await openCluster(page);
   await page.waitForSelector(`${clusterView} .connection-group-bar [data-state="group-read"]`, { visible: true });
 
   const barText1 = await page.$eval(
@@ -1077,7 +1087,7 @@ try {
     }
     await page.locator('.connection-panel button ::-p-text(Use without saving)').click();
     state.fallback = { status: 200, body: unsavedJoin };
-    await page.click('.main-nav button[data-place="cluster"]');
+    await openCluster(page);
     // The picker lives in a connection place's toolbar, never on Home: check
     // the cleared identity here, on the Cluster place.
     await openConnectionPicker(page);
@@ -1200,7 +1210,7 @@ try {
   assert.ok(cardA11y.label.startsWith("Open nav-rs in Readyset: "), `the card's name states the navigation: ${cardA11y.label}`);
   assert.match(cardA11y.title, /Opens the Readyset place on this member/, "the card's title states the navigation");
   const clusterCardA11y = await page.$eval('.topology-map-node[data-node="p-nav-1"]', (e) => e.getAttribute("aria-label") || "");
-  assert.ok(clusterCardA11y.startsWith("Open nav-db-1 in Cluster: "), `the cluster card's name states the navigation: ${clusterCardA11y}`);
+  assert.ok(clusterCardA11y.startsWith("Open nav-db-1 in the Cluster tab: "), `the cluster card's name states the navigation: ${clusterCardA11y}`);
   assert.equal(await page.$('.topology-map-node-details[data-details="peer:10.0.0.88:3306"]'), null, "a peer card has no Details button");
 
   // The Details button opens the inspector without navigating.
@@ -1245,18 +1255,18 @@ try {
   // The Readyset report of its own member mutes nothing else: the ProxySQL
   // and Cluster places read other members and stay plain sidebar items.
   assert.equal(await page.$eval('.main-nav button[data-place="proxysql"]', (e) => e.dataset.muted || ""), "", "a Readyset member's report never mutes ProxySQL");
-  assert.equal(await page.$eval('.main-nav button[data-place="cluster"]', (e) => e.dataset.muted || ""), "", "a Readyset member's report never mutes Cluster");
+  assert.equal(await page.$eval('.main-nav button[data-place="topology"]', (e) => e.dataset.muted || ""), "", "a Readyset member's report never mutes Topology");
   // The arrival note in the Readyset place, with the picker intact at 720 px.
   writtenShots.push(...await layoutMatrix(page, h.shots, "topo-arrive-readyset", { frame: ".window-toolbar" }));
   await page.setViewport({ width: 1440, height: 900 });
   await setUiPreferences(page, { theme: "light" });
+  // (Changed: the chip names the Topology tab it returns to, "Topology · Map".)
   // Back to Topology returns with the same selection kept and focus on the card.
-  await page.click('button.nav-back-chip[aria-label="Back to Topology"]');
+  await page.click('button.nav-back-chip[aria-label^="Back to Topology"]');
   await page.waitForSelector('.main-nav button[data-place="topology"].active');
-  assert.ok(await page.$(`${rsCard}.is-selected`), "the clicked card stays selected on return");
-  // Focus returns to the card: the Topology place drives it from its own
-  // layout, so no settle pause is needed.
-  await page.waitForFunction(() => document.activeElement?.getAttribute("data-node") === "p-nav-rs");
+  // Back asks for the tab it left (the Map), which keeps the selection.
+  await page.waitForSelector(`${rsCard}.is-selected`, { timeout: 3000 });
+  await page.waitForFunction(() => document.activeElement?.getAttribute("data-node") === "p-nav-rs", { timeout: 3000 });
 
   // The note is the place's own: from the sidebar, Server and ProxySQL read
   // the active member (no member was chosen for them) and show no note.
@@ -1296,7 +1306,7 @@ try {
   // The ProxySQL report of its own member mutes nothing else either: Readyset
   // still reads nav-rs, and Cluster still reads nav-db-1.
   assert.equal(await page.$eval('.main-nav button[data-place="readyset"]', (e) => e.dataset.muted || ""), "", "a ProxySQL member's report never mutes Readyset");
-  assert.equal(await page.$eval('.main-nav button[data-place="cluster"]', (e) => e.dataset.muted || ""), "", "a ProxySQL member's report never mutes Cluster");
+  assert.equal(await page.$eval('.main-nav button[data-place="topology"]', (e) => e.dataset.muted || ""), "", "a ProxySQL member's report never mutes Topology");
 
   // Switching places through the sidebar keeps each place's own note: Readyset
   // still reads nav-rs, never nav-proxy.
@@ -1306,19 +1316,24 @@ try {
   await page.click('.main-nav button[data-place="topology"]');
   await page.waitForSelector('.main-nav button[data-place="topology"].active');
 
-  // A cluster member opens the Cluster place on that member.
+  // A cluster member switches Topology to its Cluster tab on that member
+  // (changed: the Cluster place is gone, so the sidebar stays on Topology).
   state.fallback = { status: 200, body: clusterBase };
   const clusterReadsNav = state.seen.length;
   await page.click('.topology-map-node[data-node="p-nav-1"]');
-  await page.waitForSelector('.main-nav button[data-place="cluster"].active');
+  await page.waitForSelector('.server-view[data-view="cluster"]', { visible: true });
   for (let i = 0; i < 100 && state.seen.length === clusterReadsNav; i++) await pause(25);
   assert.equal(state.seen.at(-1).connection.profile_id, "p-nav-1", "the Cluster place reads the clicked member");
   assert.equal(state.seen.at(-1).connection.group_name, "mf-nav", "the read re-checks group membership");
   // The clicked member is the active member: the place reads the connection
   // in use and no note is needed.
   assert.equal(await page.$('.nav-member-note'), null, "no member note when the place reads the active member");
-  await page.click('button.nav-back-chip[aria-label="Back to Topology"]');
+  await page.click('button.nav-back-chip[aria-label^="Back to Topology"]');
   await page.waitForSelector('.main-nav button[data-place="topology"].active');
+  // Back from the Cluster tab the card opened (the same place) keeps the card
+  // selected and focused, as Back from another place does.
+  await page.waitForSelector('.topology-map-node[data-node="p-nav-1"].is-selected', { timeout: 3000 });
+  await page.waitForFunction(() => document.activeElement?.getAttribute("data-node") === "p-nav-1", { timeout: 3000 });
 
   // Keyboard Enter on a focused card navigates the same way, on a member not
   // read yet: the wait is for that member's own read. nav-db-2 answers as a
@@ -1344,7 +1359,7 @@ try {
   // nav-db-2's Not a replica state offers no Open Cluster action.
   await page.waitForFunction(() => document.querySelector('.replication-place')?.textContent.includes("Not a replica"));
   assert.equal(await page.evaluate(() =>
-    [...document.querySelectorAll('.replication-place button')].some((b) => b.textContent.trim() === "Open Cluster")),
+    [...document.querySelectorAll('.replication-place button')].some((b) => b.textContent.trim() === "Open in Topology")),
     false, "another member's cluster report never lends Open Cluster to this member");
   // A skip loop running on this non-active member. The replica answer turns
   // the loop status poll on; Server's banner must show it and stop it there.
@@ -1354,7 +1369,7 @@ try {
   await page.click(`${replicationView} button[data-action="refresh"]`);
   for (let i = 0; i < 100 && loopStatusReads.length === loopStatusBefore; i++) await pause(25);
   assert.equal(loopStatusReads.at(-1).connection.profile_id, "p-nav-2", "loop status reads on the replication member");
-  await page.click('button.nav-back-chip[aria-label="Back to Topology"]');
+  await page.click('button.nav-back-chip[aria-label^="Back to Topology"]');
   await page.waitForSelector('.main-nav button[data-place="topology"].active');
   // Focus returns to the card that opened the place, driven by the Topology
   // place itself once its map shows the card (no settle pause).
@@ -1392,14 +1407,14 @@ try {
   for (let i = 0; i < 100 && healthReads.length === healthBefore; i++) await pause(25);
   assert.equal(healthReads.at(-1).connection.profile_id, "p-nav-3", "the explicit read is the login to the clicked member");
   assert.equal(healthReads.at(-1).connection.group_name, "mf-nav", "the read re-checks group membership");
-  await page.click('button.nav-back-chip[aria-label="Back to Topology"]');
+  await page.click('button.nav-back-chip[aria-label^="Back to Topology"]');
   await page.waitForSelector('.main-nav button[data-place="topology"].active');
 
   // Refresh all reads the reports of the members the Replication and Cluster
   // places read, never overwriting them with the connection in use.
   await page.click('.main-nav button[data-place="server"]');
   await page.waitForSelector('.main-nav button[data-place="server"].active');
-  const clusterBadgeBefore = await page.$eval('.main-nav button[data-place="cluster"]', (e) => e.textContent);
+  const clusterBadgeBefore = await page.$eval('.main-nav button[data-place="topology"]', (e) => e.textContent);
   const replReadsBeforeAll = replicationReads.length, clusterReadsBeforeAll = state.seen.length;
   await page.click('.server-view[data-view="health"] button[aria-label="Refresh options"]');
   await page.click('[data-action="refresh-all"]');
@@ -1409,7 +1424,7 @@ try {
   assert.equal(replicationReads.at(-1).connection.profile_id, "p-nav-2", "Refresh all keeps the member the Replication place reads");
   assert.equal(replicationReads.at(-1).connection.group_name, "mf-nav", "the read re-checks group membership");
   assert.equal(state.seen.at(-1).connection.profile_id, "p-nav-1", "Refresh all keeps the member the Cluster place reads");
-  assert.equal(await page.$eval('.main-nav button[data-place="cluster"]', (e) => e.textContent), clusterBadgeBefore, "the Cluster badge is the same report after Refresh all");
+  assert.equal(await page.$eval('.main-nav button[data-place="topology"]', (e) => e.textContent), clusterBadgeBefore, "the Cluster badge is the same report after Refresh all");
   // The replication place still shows its own member's report, never a report
   // the connection in use overwrote it with.
   await page.click('.main-nav button[data-place="replication"]');
@@ -1437,8 +1452,8 @@ try {
       text.includes("Using nav-rs from topology mf-nav.");
   });
   assert.equal(await page.$eval('.nav-member-note', (e) => e.getAttribute("title")), await page.$eval('.nav-member-note', (e) => e.textContent.trim()), "the joined note keeps its full text in the title");
-  await page.click('.main-nav button[data-place="cluster"]');
-  await page.waitForSelector('.main-nav button[data-place="cluster"].active');
+  await openCluster(page);
+  await page.waitForSelector('.main-nav button[data-place="topology"].active');
   assert.equal(await page.$('.nav-member-note'), null, "the removal notice clears on navigation");
   await page.click('.main-nav button[data-place="readyset"]');
   await page.waitForSelector('.main-nav button[data-place="readyset"].active');
@@ -1456,8 +1471,11 @@ try {
   navMapReport.map.nodes.find((n) => n.id === "p-nav-3").role = "replica";
   await page.click('.main-nav button[data-place="topology"]');
   await page.waitForSelector('.main-nav button[data-place="topology"].active');
+  // Changed: Topology may be on its Cluster tab here (the previous step opened
+  // it); the map card and its Refresh live on the Map tab.
+  await page.click('[aria-label="Topology sections"] button[data-value="map"]');
   const topoBeforeRefresh = topologyCalls.length;
-  await page.click('.topology-place button[data-action="refresh"]');
+  await page.click('.topology-place:not([hidden]) button[data-action="refresh"]');
   for (let i = 0; i < 100 && topologyCalls.length === topoBeforeRefresh; i++) await pause(25);
   await page.waitForFunction(() => (document.querySelector('.topology-map-node[data-node="p-nav-3"]')?.getAttribute("aria-label") || "").startsWith("Open nav-db-3 in Replication:"));
 

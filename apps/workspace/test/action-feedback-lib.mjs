@@ -441,7 +441,7 @@ export const SCENARIOS = [
   viewRefresh("instruments", "server", "/api/live/instruments", { label: "Instruments" }),
   viewRefresh("waits", "workload", "/api/live/waits", { label: "Waits" }),
   viewRefresh("io", "workload", "/api/live/io", { label: "I/O" }),
-  viewRefresh("cluster", "cluster", "/api/live/cluster", { label: "Cluster", go: async (page) => { await goPlace(page, "cluster"); await pause(800); } }),
+  viewRefresh("cluster", "cluster", "/api/live/cluster", { label: "Cluster", go: async (page) => { await goPlace(page, "topology"); await pause(800); } }),
   viewRefresh("accounts", "server", "/api/accounts/list", {
     name: "accounts-load", label: "Users and roles: Refresh",
     setup: async ({ page }) => {

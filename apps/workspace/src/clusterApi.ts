@@ -1,12 +1,10 @@
 // The Cluster place's wire types (cluster-1.1, docs/schemas/cluster-1.0.json,
 // myflames/cluster.py) and its one read. Small on purpose: the shell imports
 // it to name the place's state in the sidebar without loading the place.
-import { api, type Connection, type ConnectionGroup, type Profile } from "./api";
+import { api, type Connection, type ConnectionGroup } from "./api";
 import type { Bound } from "./binding";
 import type { ReviewedPlan, ReviewedResult } from "./ActionReview";
-import type { CatalogAction } from "./CatalogActions";
 import type { DatabaseTopologyTiers } from "./readysetApi";
-import type { RemoteActionId, RemoteLink } from "./remoteApi";
 
 export type ClusterStatus = "ok" | "watch" | "problem" | "unknown";
 export type ClusterKind = "galera" | "pxc" | "innodb_cluster" | "group_replication" | "none";
@@ -766,37 +764,3 @@ export const planClusterAction = (connection: Connection, action: string, member
 export const sendClusterAction = (connection: Connection, plan: ReviewedPlan, token: string, typed: string, progressId: string, targetProfileId: string | null = null) =>
   api<ReviewedResult>("live/cluster/action", { connection, plan, review_token: token, typed, confirmed: true, progress_id: progressId,
     ...(connection.group_name ? { target_profile_id: targetProfileId } : {}) });
-
-// ---- Remote host actions in Cluster (Phases 2-3, remote-action-1.0) --------
-
-export type RemoteLinksState = {
-  status: "idle" | "loading" | "ready" | "error";
-  links: RemoteLink[];
-  error?: string;
-};
-
-export type ClusterHostActionId =
-  | "host_service_restart"
-  | "host_service_stop"
-  | "host_galera_rejoin"
-  | "host_ic_restart_member"
-  | "host_galera_rolling_restart"
-  | "host_galera_bootstrap";
-
-export type ClusterHostAction = CatalogAction & {
-  id: ClusterHostActionId;
-  remoteAction: RemoteActionId | "open_recovery";
-  profileId: string | null;
-  profileName: string | null;
-  switchProfile?: Profile | null;
-  suggestEditGroup?: boolean;
-  suggestRecovery?: boolean;
-};
-
-export type MemberProfileResolution =
-  | { kind: "resolved"; profileId: string; profileName: string; readOnly: boolean }
-  | { kind: "unsaved" }
-  | { kind: "not_local"; localLabel: string; switchProfile: Profile | null }
-  | { kind: "ambiguous"; names: string[] }
-  | { kind: "no_profile" };
-

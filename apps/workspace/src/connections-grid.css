@@ -1,0 +1,765 @@
+/* Connections area: Grid and Stack views (ConnectionsGrid.tsx, ConnectionsStack.tsx)
+   and their shared tile (ConnectionsTiles.tsx). Tokens only. Selection is the one
+   accent on screen: a 2 px accent ring, an accent tint and a check mark; nothing
+   else dims. "In use" is a green dot, so it never reads as the selection. */
+
+/* ---- Tile ------------------------------------------------------------------ */
+.ctile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3) var(--space-2-5, 10px);
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: background var(--motion-hover), box-shadow var(--motion-hover), border-color var(--motion-hover);
+}
+
+.ctile:hover { background: var(--surface-hover); }
+.ctile:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.ctile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--ink-muted);
+}
+
+.ctile-icon { display: inline-flex; flex: none; color: var(--ink-muted); }
+
+.ctile-role {
+  flex: 0 1 auto;
+  max-width: 55%;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: var(--leading-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ctile.is-lead .ctile-role { color: var(--ink); }
+
+.ctile-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink);
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: var(--leading-md);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ctile-target {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-code-xs);
+  line-height: var(--leading-xs);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ctile-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  margin-top: var(--space-1);
+}
+
+.ctile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--space-1-5);
+  overflow: hidden;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: var(--leading-xs);
+  color: var(--ink-secondary);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ctile-chip bdi { overflow: hidden; text-overflow: ellipsis; }
+.ctile-chip.is-use { color: var(--ok-text); background: var(--ok-soft); border-color: transparent; font-weight: 600; }
+.ctile-chip.is-warn { color: var(--warn-text); background: var(--warn-soft); border-color: var(--warn-line); font-weight: 600; }
+.ctile-chip.is-link { color: var(--ink-secondary); }
+
+/* In use: a green dot after the role line. */
+.ctile-live {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-soft);
+}
+
+/* The check mark: hidden until selected; it sits at the end of the role line. */
+.ctile-check {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: calc(-1 * var(--space-1));
+  color: var(--accent-ink);
+  background: var(--accent-fill);
+  border-radius: 50%;
+}
+
+.ctile.is-selected,
+.cgrid-group-title.is-selected,
+.cstack-banner-title.is-selected,
+.cgrid-group.is-selected .cgrid-group-title {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow-sm);
+}
+
+.ctile.is-selected .ctile-check,
+.cgrid-group.is-selected .cgrid-group-title .ctile-check,
+.cstack-banner-title.is-selected .ctile-check { display: inline-flex; }
+.ctile.is-selected .ctile-role,
+.ctile.is-selected .ctile-icon { color: var(--accent-text); }
+
+/* The other side of the selected item's Remote management link: a dashed accent edge. */
+.ctile.is-related:not(.is-selected) {
+  border-style: dashed;
+  border-color: var(--accent-line);
+}
+
+/* ---- Grid ------------------------------------------------------------------ */
+.cgrid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-1) 0 var(--space-4);
+}
+
+.cgrid-group {
+  min-width: 0;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.cgrid-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-1-5);
+}
+
+.cgrid-group-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+/* The name wins: the actions wrap under it before it is cut. */
+.cgrid-group-line > .cgrid-group-title { flex: 0 1 auto; min-width: min(100% - 32px, 240px); }
+.button.icon-only { padding-inline: var(--space-1-5); }
+
+/* Counts, safety and In use: a second line under the name, aligned with it. */
+.cgrid-group-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  padding-left: calc(24px + var(--space-1) + var(--space-2) + 1px);
+}
+
+.cgrid-collapse { flex: none; }
+.cgrid-collapse svg { transition: transform var(--motion-hover); }
+.cgrid-group.is-collapsed .cgrid-collapse svg { transform: rotate(-90deg); }
+
+.cgrid-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px var(--space-2);
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.cgrid-group-title:hover { background: var(--surface-hover); }
+.cgrid-group-title.is-static { cursor: default; padding-left: var(--space-2); }
+.cgrid-group-title.is-static:hover { background: transparent; }
+.cgrid-group-title strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-lg);
+  line-height: var(--leading-lg, 20px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cgrid-group-title > svg { flex: none; color: var(--ink-muted); }
+.cgrid-group-title .ctile-check { margin-left: var(--space-1); }
+
+.cgrid-group-kind {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.cgrid-group-meta {
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cgrid-group-actions {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1-5);
+  margin-left: auto;
+}
+
+.cgrid-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.cgrid-group-body[hidden] { display: none; }
+
+.cgrid-sub { display: flex; flex-direction: column; gap: var(--space-1-5); min-width: 0; }
+
+.cgrid-sub-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: var(--leading-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.cgrid-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cgrid-tiles > li { display: flex; min-width: 0; }
+
+/* SSH tiles are a little quieter than database tiles: a muted fill, no shadow. */
+.cgrid-tiles.is-ssh .ctile:not(.is-selected),
+.cstack-tier.is-ssh .ctile:not(.is-selected) { background: var(--surface-muted); box-shadow: none; }
+
+.cgrid-empty {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--ink-muted);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.cgrid-empty .text-button { padding: 0; }
+
+/* ---- Connections toolbar (scope, search, Add) ----------------------------------- */
+.connections-filter .connections-add { margin-left: auto; }
+.connections-filter .search-field,
+.connections-filter > label:not(.connections-filter-scope) { flex: 1 1 180px; max-width: 320px; }
+
+/* ---- Stack ----------------------------------------------------------------- */
+.cstack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-1) 0 var(--space-4);
+}
+
+.cstack-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cstack-banner-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1-5) var(--space-3);
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+
+.cstack-banner-title.is-static { cursor: default; border-style: dashed; }
+.cstack-banner-title > svg { flex: none; color: var(--ink-muted); }
+.cstack-banner-text { display: flex; flex-direction: column; min-width: 0; }
+.cstack-banner-text strong { font-size: var(--text-lg); line-height: var(--leading-lg, 20px); }
+.cstack-banner-text small { font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--ink-secondary); }
+.cstack-open { margin-left: auto; }
+
+.cstack-tiers {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cstack-tier {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3) var(--space-3) var(--space-4);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+/* One short connector between tiers, centered: the stack reads top to bottom. */
+.cstack-joint {
+  position: absolute;
+  top: calc(-1 * var(--space-4) - 1px);
+  left: 50%;
+  width: 2px;
+  height: var(--space-4);
+  background: var(--line-strong);
+  transform: translateX(-1px);
+}
+
+.cstack-tier + .cstack-tier { margin-top: var(--space-4); }
+
+.cstack-tier-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: var(--leading-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.cstack-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cstack-unit {
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  min-width: 0;
+}
+
+/* A database tile and its host plate read as one unit: the plate tucks under the tile. */
+.cstack-unit .ctile + .ctile-plate {
+  margin-top: -1px;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.cstack-unit:has(.ctile-plate) .ctile {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.ctile-plate {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  padding: var(--space-1-5) var(--space-3);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  text-align: left;
+  color: var(--ink-secondary);
+  background: var(--surface-muted);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+
+.ctile-plate:hover:not(:disabled) { background: var(--surface-hover); }
+.ctile-plate:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ctile-plate-icon { display: inline-flex; flex: none; color: var(--ink-muted); }
+.ctile-plate-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ctile-plate-unit {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-code-xs);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ctile-plate-warn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: var(--leading-xs);
+  color: var(--warn-text);
+}
+.ctile-plate.is-empty { justify-content: center; color: var(--ink-muted); border-style: dashed; background: transparent; }
+.ctile-plate.is-warn { background: var(--warn-soft); }
+.ctile-plate.is-selected {
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctile, .cgrid-collapse svg { transition: none; }
+}
+
+/* ---- In use ------------------------------------------------------------------
+   Green is reserved for the connection the workspace runs on; blue is the
+   selection. In use: a 2 px green frame, a green bar on the left edge, a solid
+   "In use" tab on the top edge and a green wash. Selected and in use: the blue
+   ring replaces the frame, the green bar and tab stay, so both read at once.
+   Solid fills pair --ok-text with --surface (white on dark green in light,
+   dark on bright green in dark): both above 4.5:1. */
+.ctile.is-in-use {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 9%, var(--surface-raised));
+  box-shadow: inset 4px 0 0 var(--ok), 0 0 0 1px var(--ok), var(--shadow-sm);
+}
+.ctile.is-in-use:hover { background: color-mix(in srgb, var(--ok) 14%, var(--surface-raised)); }
+.ctile.is-in-use.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, color-mix(in srgb, var(--ok) 8%, var(--surface-raised)));
+  box-shadow: inset 4px 0 0 var(--ok), 0 0 0 1px var(--accent), var(--shadow-sm);
+}
+.ctile.is-in-use .ctile-icon { color: var(--ok-text); }
+/* Revealed tiles and group titles stop below the sticky In use bar. */
+.ctile, .cgrid-group-title { scroll-margin-top: 96px; }
+.ctile.is-in-use { padding-left: calc(var(--space-3) + 2px); }
+
+.ctile-inuse-tab {
+  position: absolute;
+  top: -9px;
+  left: calc(var(--space-3) + 2px);
+  padding: 1px var(--space-1-5);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--surface);
+  background: var(--ok-text);
+  border-radius: var(--radius-xs);
+  box-shadow: 0 0 0 2px var(--surface-subtle);
+  pointer-events: none;
+}
+
+/* Tiles leave room for the tab above them. */
+.cgrid-tiles { row-gap: calc(var(--space-2) + 4px); padding-top: 4px; }
+.cstack-row { row-gap: calc(var(--space-3) + 4px); padding-top: 4px; }
+
+/* The Stack unit in use: its host plate joins the frame. */
+.cstack-unit.is-in-use .ctile-plate { border-color: var(--ok); box-shadow: inset 4px 0 0 var(--ok); }
+
+/* The group that holds it: a green edge and an "In use: name" pill, collapsed or not. */
+.cgrid-group.has-in-use {
+  border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+  box-shadow: inset 4px 0 0 var(--ok);
+}
+
+.cinuse-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px var(--space-2) 1px var(--space-1-5);
+  overflow: hidden;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: var(--leading-xs);
+  color: var(--surface);
+  background: var(--ok-text);
+  border-radius: 999px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cinuse-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 30%, transparent);
+}
+
+/* The In use bar, above the scope and search row in every view; it sticks to the
+   top of the scrolling area, so the connection in use never scrolls away. */
+.cinuse {
+  position: sticky;
+  top: var(--space-2);
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5) var(--space-3);
+  min-width: 0;
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) + 4px);
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface-raised));
+  border: 1px solid var(--ok);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 4px 0 0 var(--ok);
+}
+
+.cinuse-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: var(--leading-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--surface);
+  background: var(--ok-text);
+  border-radius: var(--radius-sm);
+}
+
+.cinuse-what {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.cinuse-what > svg { flex: none; align-self: center; color: var(--ok-text); }
+.cinuse-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-lg);
+  line-height: var(--leading-lg, 20px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cinuse-target {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-code-sm);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cinuse-role { font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--ink-secondary); }
+.cinuse-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.cinuse-tags:empty { display: none; }
+.cinuse-actions { display: inline-flex; flex: none; gap: var(--space-1-5); margin-left: auto; }
+
+.cinuse.is-none {
+  position: static;
+  background: transparent;
+  border: 1px dashed var(--line-strong);
+  box-shadow: none;
+  padding-left: var(--space-3);
+}
+.cinuse.is-none .cinuse-label { color: var(--ink-secondary); background: var(--surface-muted); }
+.cinuse-hint { font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--ink-muted); }
+
+/* ---- Topology in use (every member as one connection) -------------------------
+   The whole group wears the frame and a tab on its top edge; every member tile
+   gets the green left bar; the active member (where single-server views run)
+   gets the full tile treatment with an "Active member" tab. */
+.cgrid-group { position: relative; }
+.cgrid-group.is-topology-in-use {
+  margin-top: 6px;
+  border: 2px solid var(--ok);
+  background: color-mix(in srgb, var(--ok) 5%, var(--surface-subtle));
+  box-shadow: inset 4px 0 0 var(--ok);
+}
+.cgrid-inuse-tab {
+  position: absolute;
+  top: -11px;
+  left: var(--space-4);
+  z-index: 1;
+  padding: 1px var(--space-2);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--surface);
+  background: var(--ok-text);
+  border-radius: var(--radius-xs);
+}
+.cgrid-group.is-topology-in-use .cgrid-group-head { padding-top: var(--space-3); }
+
+.ctile.is-member-in-use { box-shadow: inset 4px 0 0 var(--ok), var(--shadow-sm); padding-left: calc(var(--space-3) + 2px); }
+.ctile.is-member-in-use.is-selected { box-shadow: inset 4px 0 0 var(--ok), 0 0 0 1px var(--accent), var(--shadow-sm); }
+.cstack-unit.is-member-in-use .ctile-plate { box-shadow: inset 4px 0 0 var(--ok); }
+.cstack.is-topology-in-use .cstack-tier { border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.cstack.is-topology-in-use .cstack-joint { background: var(--ok); }
+
+.cinuse-member { font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--ink-secondary); }
+.cinuse-member strong { color: var(--ink); }
+
+/* Readiness for cluster actions over SSH: every member needs a Remote management link. */
+.creadiness {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: var(--leading-xs);
+  white-space: nowrap;
+}
+.creadiness.is-ready { color: var(--ok-text); }
+.creadiness.is-partial { color: var(--warn-text); }
+.cstack-open { display: inline-flex; gap: var(--space-1-5); margin-left: auto; }
+
+/* ---- Shared by Grid and Stack: counts, the first-run state, cluster suggestions */
+.conn-count {
+  padding: 0 var(--space-1-5);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--surface-muted);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.conn-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--ink-secondary);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.conn-empty h3 { margin: 0; font-size: var(--text-lg); color: var(--ink); }
+.conn-empty p { margin: 0; max-width: 56ch; font-size: var(--text-sm); }
+.conn-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+
+.conn-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  margin-bottom: var(--space-3);
+}
+
+.conn-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--ink-secondary);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.conn-suggestion > svg { flex: none; color: var(--ink-muted); }
+.conn-suggestion-text { flex: 1 1 240px; min-width: 0; }
+.conn-suggestion .button { flex: none; }
+
+/* The Grid's "Show N linked hosts" toggle sits in the SSH row's heading. */
+.cgrid-ssh-fold {
+  margin-left: var(--space-2);
+  padding: 0;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+}

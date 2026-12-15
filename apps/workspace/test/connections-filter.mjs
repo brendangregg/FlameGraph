@@ -27,11 +27,12 @@ const ids = (r) => ({
   t: r.topologies.map((x) => x.name), d: r.databases.map((x) => x.id), s: r.servers.map((x) => x.profile_id), h: r.ssh.map((x) => x.id),
 });
 
-// Options: the Map never offers "All connections".
-assert.deepEqual(scopeOptions(data, "map").map((o) => o.label), ["Lab", "Prod", "Not in a topology"]);
+// Options: the Stack (one topology at a time) never offers "All connections"; the Grid and the List do.
+assert.deepEqual(scopeOptions(data, "stack").map((o) => o.label), ["Lab", "Prod", "Not in a topology"]);
+assert.deepEqual(scopeOptions(data, "grid").map((o) => o.label), ["All connections", "Lab", "Prod", "Not in a topology"]);
 assert.deepEqual(scopeOptions(data, "list").map((o) => o.label), ["All connections", "Lab", "Prod", "Not in a topology"]);
-assert.equal(scopeOptions(data, "map").find((o) => o.label === "Prod").detail, "2 database · 1 SSH");
-assert.equal(scopeOptions(data, "map").at(-1).detail, "1 database · 2 SSH");
+assert.equal(scopeOptions(data, "stack").find((o) => o.label === "Prod").detail, "2 database · 1 SSH");
+assert.equal(scopeOptions(data, "stack").at(-1).detail, "1 database · 2 SSH");
 
 // Scope rules.
 assert.deepEqual(ids(filterConnections(data, { kind: "all" }, "")), { t: ["Prod", "Lab"], d: ["d1", "d2", "d3", "d4"], s: ["d1", "d3", "d4"], h: ["s1", "s2", "s3", "s4"] });
@@ -78,13 +79,13 @@ assert.deepEqual(ids(filterConnections(data, { kind: "none" }, "zzz")).t, []);
 assert.deepEqual(defaultScope(data, "list", null, "Prod"), { kind: "all" });
 assert.deepEqual(defaultScope(data, "list", { kind: "topology", name: "Lab" }, null), { kind: "topology", name: "Lab" });
 assert.deepEqual(defaultScope(data, "list", { kind: "topology", name: "Gone" }, null), { kind: "all" });
-assert.deepEqual(defaultScope(data, "map", { kind: "all" }, "Prod"), { kind: "topology", name: "Prod" });
-assert.deepEqual(defaultScope(data, "map", { kind: "topology", name: "Lab" }, "Prod"), { kind: "topology", name: "Lab" });
-assert.deepEqual(defaultScope(data, "map", null, "Prod"), { kind: "topology", name: "Prod" });
-assert.deepEqual(defaultScope(data, "map", null, null), { kind: "topology", name: "Lab" });
-assert.deepEqual(defaultScope(data, "map", { kind: "topology", name: "Gone" }, "Nope"), { kind: "topology", name: "Lab" });
-assert.deepEqual(defaultScope({ ...data, topologies: [] }, "map", null, null), { kind: "none" });
-assert.deepEqual(defaultScope(data, "map", { kind: "none" }, "Prod"), { kind: "none" });
+assert.deepEqual(defaultScope(data, "stack", { kind: "all" }, "Prod"), { kind: "topology", name: "Prod" });
+assert.deepEqual(defaultScope(data, "stack", { kind: "topology", name: "Lab" }, "Prod"), { kind: "topology", name: "Lab" });
+assert.deepEqual(defaultScope(data, "stack", null, "Prod"), { kind: "topology", name: "Prod" });
+assert.deepEqual(defaultScope(data, "stack", null, null), { kind: "topology", name: "Lab" });
+assert.deepEqual(defaultScope(data, "stack", { kind: "topology", name: "Gone" }, "Nope"), { kind: "topology", name: "Lab" });
+assert.deepEqual(defaultScope({ ...data, topologies: [] }, "stack", null, null), { kind: "none" });
+assert.deepEqual(defaultScope(data, "stack", { kind: "none" }, "Prod"), { kind: "none" });
 
 // N1: a server shown through one side keeps both names through the lookup built from the unfiltered data.
 const lookup = buildLookup(data);
@@ -121,16 +122,16 @@ assert.equal(unsavedShown({ kind: "all" }, "3306", "Scratch", "u@h:3306"), true)
 assert.equal(unsavedShown({ kind: "all" }, "zzz", "Scratch", "u@h:3306"), false);
 
 // N2: the scope that holds an item the current scope or search hides.
-assert.equal(scopeContaining(data, { kind: "ssh", id: "s1" }, "map", { kind: "topology", name: "Prod" }, ""), null);
-assert.deepEqual(scopeContaining(data, { kind: "ssh", id: "s3" }, "map", { kind: "topology", name: "Prod" }, ""), { scope: { kind: "none" }, clearSearch: false });
-assert.deepEqual(scopeContaining(data, { kind: "database", id: "d3" }, "map", { kind: "topology", name: "Prod" }, ""), { scope: { kind: "topology", name: "Lab" }, clearSearch: false });
-assert.deepEqual(scopeContaining(data, { kind: "server", profile_id: "d4" }, "map", { kind: "topology", name: "Prod" }, "alpha"), { scope: { kind: "none" }, clearSearch: true });
+assert.equal(scopeContaining(data, { kind: "ssh", id: "s1" }, "stack", { kind: "topology", name: "Prod" }, ""), null);
+assert.deepEqual(scopeContaining(data, { kind: "ssh", id: "s3" }, "stack", { kind: "topology", name: "Prod" }, ""), { scope: { kind: "none" }, clearSearch: false });
+assert.deepEqual(scopeContaining(data, { kind: "database", id: "d3" }, "stack", { kind: "topology", name: "Prod" }, ""), { scope: { kind: "topology", name: "Lab" }, clearSearch: false });
+assert.deepEqual(scopeContaining(data, { kind: "server", profile_id: "d4" }, "stack", { kind: "topology", name: "Prod" }, "alpha"), { scope: { kind: "none" }, clearSearch: true });
 assert.deepEqual(scopeContaining(data, { kind: "database", id: "d3" }, "list", { kind: "topology", name: "Prod" }, ""), { scope: { kind: "all" }, clearSearch: false });
 // Z6 F5: only the search hides an item of the current scope: keep the scope, clear the search.
 assert.deepEqual(scopeContaining(data, { kind: "database", id: "d2" }, "list", { kind: "topology", name: "Prod" }, "alpha"), { scope: { kind: "topology", name: "Prod" }, clearSearch: true });
-assert.deepEqual(scopeContaining(data, { kind: "ssh", id: "s3" }, "map", { kind: "none" }, "bastion"), { scope: { kind: "none" }, clearSearch: true });
-assert.deepEqual(scopeContaining(data, { kind: "database", id: "d3" }, "map", { kind: "topology", name: "Prod" }, "alpha"), { scope: { kind: "topology", name: "Lab" }, clearSearch: true });
-assert.equal(scopeContaining(data, { kind: "ssh", id: "gone" }, "map", { kind: "none" }, ""), null);
+assert.deepEqual(scopeContaining(data, { kind: "ssh", id: "s3" }, "stack", { kind: "none" }, "bastion"), { scope: { kind: "none" }, clearSearch: true });
+assert.deepEqual(scopeContaining(data, { kind: "database", id: "d3" }, "stack", { kind: "topology", name: "Prod" }, "alpha"), { scope: { kind: "topology", name: "Lab" }, clearSearch: true });
+assert.equal(scopeContaining(data, { kind: "ssh", id: "gone" }, "stack", { kind: "none" }, ""), null);
 assert.equal(drawsRef(filterConnections(data, { kind: "none" }, ""), { kind: "ssh", id: "s4" }), true);
 
 assert.deepEqual(parseScope('{"kind":"topology","name":"A"}'), { kind: "topology", name: "A" });

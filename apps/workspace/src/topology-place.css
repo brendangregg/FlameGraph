@@ -3,10 +3,15 @@
    inspector; this sheet holds the drift matrix controls, the map's text
    lists and the member summary. */
 
+/* A flush pane like Server, Replication, ProxySQL and Readyset (main.is-flush):
+   the cluster view of the Cluster tab keeps the width it had as a place. */
 .topology-place {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
+  width: 100%;
+  background: var(--bg);
 }
 
 .topology-place .topology-member-note {
@@ -549,4 +554,126 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ---- Cluster actions tab (TopologyClusterActions.tsx) -------------------- */
+.tca {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 1180px;
+}
+.tca-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.tca-kind { font-size: var(--text-md); color: var(--ink); }
+.tca-note { margin: calc(var(--space-2) * -1) 0 0; }
+.tca-section { display: grid; gap: var(--space-1-5); }
+.tca-title {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.tca-members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.tca-member { padding: var(--space-2) var(--space-3); }
+.tca-member + .tca-member { border-top: 1px solid var(--line); }
+.tca-member.is-active { box-shadow: inset 3px 0 0 var(--ok-text); }
+.tca-member > .service-action-outcome,
+.tca-member > .service-action-refusal,
+.tca-member > .service-action-notice { margin-top: var(--space-1-5); }
+.tca-member-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.2fr) minmax(150px, 1fr) minmax(150px, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.tca-member-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.tca-member-name strong {
+  font-size: var(--text-md);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tca-role,
+.tca-active {
+  flex: none;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: var(--leading-xs);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.tca-active { color: var(--ok-text); background: var(--ok-soft); }
+.tca-target {
+  font-size: var(--text-sm);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tca-ssh {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tca-ssh small { color: var(--muted); }
+.tca-ssh.is-warn { color: var(--warn-text); }
+.tca-member-row .review-actions { justify-content: flex-end; }
+.tca-inspector-ssh { margin: 0 0 var(--space-1-5); }
+@media (max-width: 1100px) {
+  .tca-member-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .tca-member-row .review-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
+.tca-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.tca-recovery .hint { flex: 1 1 420px; margin: 0; }
+
+/* A single server: the topology it is saved in, or how to make one, above
+   the cluster view (TopologyPlace SingleServerLead). */
+.topology-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+.topology-lead > span {
+  flex: 1 1 320px;
+  min-width: 0;
 }

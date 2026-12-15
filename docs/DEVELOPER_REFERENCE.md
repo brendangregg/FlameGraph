@@ -1211,11 +1211,12 @@ the window-open handler always denies a new app window. Tests:
   view switch); Security: Users and roles (`Accounts.tsx`)). The Workload place
   (`place="workload"`) lists Top statements (`SlowQueries.tsx`), Processlist
   (`sessions`; a saved `running` restores as `sessions`), Waits and I/O;
-  Topology (`TopologyPlace.tsx`, right after Workload),
-  Replication (`ReplicationPlace.tsx`), Cluster (`ClusterPlace.tsx`, right
-  after Replication), ProxySQL (`ProxySqlPlace.tsx`), Readyset
-  (`ReadysetPlace.tsx`) and Tuning (`place="tuning"`, with the
-  Full analysis, `report`, as its second tab) are places of their own. A view
+  Topology (`TopologyPlace.tsx`, right after Workload; also hosts the cluster
+  view `ClusterPlace.tsx` as its **Cluster** tab on a topology in use and as
+  the whole place on a single server), Replication (`ReplicationPlace.tsx`),
+  ProxySQL (`ProxySqlPlace.tsx`), Readyset (`ReadysetPlace.tsx`) and Tuning
+  (`place="tuning"`, with the Full analysis, `report`, as its second tab) are
+  places of their own. A view
   reads when it is opened on screen (once per connection; Refresh retries;
   `useViewOnScreen()` from `viewOnScreen.ts`, `useOpenRead`), Top statements,
   Error log and Query digest included; Tables and Indexes keep their
@@ -1278,8 +1279,10 @@ the window-open handler always denies a new app window. Tests:
   reads once when it opens on screen with no report or one from another
   connection, never while a hidden place stays hidden. The Cluster report is
   shared the same way (`clusterShared` in `main.tsx`, `cluster`/`onCluster`
-  on `Server`), and the shell derives the sidebar item's state from it
-  (`clusterNav` in `clusterApi.ts`). Badges come only from loaded reports, which
+  on `Server`), and the shell derives Topology's sidebar status marker
+  (`clusterBadge` on `placeBadges.topology`) from it (`clusterNav` in
+  `clusterApi.ts`, showing nothing before a read or when `kind: "none"`;
+  Topology is never muted). Badges come only from loaded reports, which
   `Server.tsx` keeps. Every view uses `ViewLayout` from `kit.tsx`: toolbar,
   one summary line, a table or one-line rows, and an inspector (pane, or a
   bottom sheet below 1,040 px; the list of views is pushed below 720 px).
@@ -1326,7 +1329,7 @@ the window-open handler always denies a new app window. Tests:
   item of the window footer (`WindowStatusBar lead`, `kit.tsx`) on the
   places that send to the connection in use (Query editor, Query digest,
   Database diagram, Schema versions, Server, Workload, Topology, Replication,
-  Cluster, ProxySQL, Readyset, Tuning): `data-status="safety"`, `data-safety` production,
+  ProxySQL, Readyset, Tuning): `data-status="safety"`, `data-safety` production,
   read-only, development or unknown, a dot plus words, `role="note"` with the
   full sentence as `aria-label` and tooltip, and Retry after a failed read.
   Nothing sits under the top bar (`--topbar-height` is the top bar row), and
@@ -2518,7 +2521,7 @@ workspace did not load." with Reload):
   loading with sign-in and the session read, and calls to its handle made
   before it mounts wait in `withLab`), Query digest, Server (with Workload,
   Tuning and Database diagram),
-  Topology, Replication, Cluster, ProxySQL, Readyset, File transfer, Schema
+  Topology (mounting `ClusterPlace` inside it), Replication, ProxySQL, Readyset, File transfer, Schema
   versions, `GroupEditorSheet`, Investigations, the Audit log, Settings, Plans
   and Learn.
   `PlanScreen.tsx` holds Explore and Compare; the shell keeps their state,
@@ -2539,7 +2542,7 @@ workspace did not load." with Reload):
   lesson survives a trip to another place and its chunk's loading or failure
   text shows only while Learn is open; a session reset starts it over. Once the first screen
   is up, `preloadWhenIdle` loads `CommandPalette`, Server, Replication,
-  Topology, Cluster, ProxySQL, Readyset, File transfer, Query digest, Schema
+  Topology, `ClusterPlace`, ProxySQL, Readyset, File transfer, Query digest, Schema
   versions, `WhyDisabled` (`preloadWhyDisabled`) and Plans (with its chart and
   execution context) in idle time, one chunk at a time. This fetches code without
   mounting a place or reading a server.
@@ -3658,19 +3661,34 @@ Saved connections and their saved passwords are managed in the Connections UI
 
   `POST /api/connect` (`ui._connect_response`; JSON only, on the POST
   allowlist) opens a topology as one connection:
-  `{group_name, active_member_profile_id?, probe_members?}`. `group_name` is
-  validated with `connection_groups.validate_group`; the topology's current
-  members are read from the store. The active member is the request's
-  `active_member_profile_id` when it is a current member, else the member the
-  stored topology identity marks primary or source
+  `{group_name, active_member_profile_id?, probe_members?, allow_unreachable?}`.
+  `group_name` is validated with `connection_groups.validate_group`; the
+  topology's current members are read from the store. The active member is the
+  request's `active_member_profile_id` when it is a current member, else the
+  member the stored topology identity marks primary or source
   (`connection_groups.group_primary`: a member whose recorded `server_uuid`
-  another member lists in `source_uuids`), else the first member. The reply is
-  the `/api/connection/test` discovery for the active member
+  another member lists in `source_uuids`), else the first member.
+  `allow_unreachable` is honored only as a literal `true`: with it, a
+  `ConnectorError` or `OSError` opening the active member does not fail the
+  request, while a `ValueError` (missing saved password, consent refusal or
+  membership refusal) still fails it. When the active member fails with
+  `allow_unreachable: true` and `probe_members: true` is set, the first member
+  in saved order that answered becomes the active member
+  (`active_member_profile_id`, with `effective_safety.read_only` reflecting
+  it) and its probe report supplies the discovery fields. The reply is the
+  `/api/connection/test` discovery for the active member
   (`ui._connection_test_report`) plus `group_connection`: `{group_name,
   effective_safety {type, read_only}, active_member_profile_id,
   primary_profile_id, members[]}` with each member's `{profile_id,
-  profile_name, host, port, safety, server_uuid, role, state, reachable}`.
-  Names, hosts, ports and safety come from the store record; the live facts
+  profile_name, host, port, safety, server_uuid, role, state, reachable}`; when
+  `allow_unreachable: true` is set and no member answered, the reply holds only
+  `group_connection` (with no discovery fields) and every probed member has
+  `reachable: false`; before that reply the original active member's consent
+  is checked once more, so a member that left the topology while every login
+  failed fails the request (`ProfileReadError`) instead of being named active. The UI (`api.openConnectionGroup`) sends
+  `allow_unreachable: true` only from Home's **Cluster actions** (`main.tsx`
+  `onGroupClusterActions`), so **Bootstrap Primary…** and the **Recovery
+  advisor** stay reachable on a stopped cluster. Names, hosts, ports and safety come from the store record; the live facts
   (`server_uuid`, `role`, `state`, `reachable`) are separate fields read for
   the active member always and for the other members only when the request
   asks (`probe_members: true`, which the UI sends on an explicit open or
@@ -3784,7 +3802,7 @@ Saved connections and their saved passwords are managed in the Connections UI
   (`aria-hidden`, no text, `pointer-events: none`) fixed to the window's top
   edge inside `.topbar-stack` on the places that show `SafetyStatus` (Query
   editor, Query digest, Database diagram, Schema versions, Server, Workload,
-  Topology, Replication, Cluster, ProxySQL, Readyset, Tuning), colored by `--conn-prod-strip`,
+  Topology, Replication, ProxySQL, Readyset, Tuning), colored by `--conn-prod-strip`,
   `--conn-dev-strip` or `--conn-readonly-strip` in both appearances; the type
   word stays in the window footer. `ConnectionTypeBand` (`ConfirmSheet.band`)
   heads every write review and confirmation sheet (`ActionReview.tsx`,
@@ -8745,7 +8763,7 @@ The report report (`report-1.0`, `myflames/report.py`; endpoints `POST /api/live
 
 Workspace UI (`Tuning.tsx`, `tuning.css`, `tuningRules.ts`, `apps/workspace/test/tuning-browser.mjs`, `apps/workspace/test/tuning-rules.mjs`):
 - A place of its own (`Place: "tuning"`, label "Tuning", palette keyword "mysql tuning"), never a Server view. `Server` renders it with `place="tuning"`: the TuningView full width (`.server-place.is-tuning-place`), no list of views or place toolbar (no Refresh all, ⌥⌘R off), the window footer (scope `tuning:<connectionKey>`), and the bound reports passed to TuningView (a report read on another connection is shown greyed with the other-connection note and its actions off, never as this one's; the Full analysis tab keeps its report that way). The Run full analysis button is disabled while Refresh all runs on the Server place (`runBlocked`), so the Full analysis never starts a worker pool beside the global view queue. A Full analysis link that reveals a row in a view of another place keeps that row's inspector open (`keepInspectorOnNavigation`, as Instruments links do). `Server.choose("tuning")` or `choose("report")` navigates to the place; the Full analysis is its second tab (a `report` link or the palette's Full analysis selects it). A session that saved `tuning` or `report` as the Server view opens Health there.
-- Mounting and reads: `main.tsx` mounts `Server`, `ReplicationPlace` and `ClusterPlace` on their first visit (or at once for a restored skip loop) and keeps them mounted, hidden; `Server` keeps the place it showed last while another place is on screen. Each view gets `ViewOnScreenContext` (`viewOnScreen.ts`): true only for the chosen view of the place on screen (false for kept views that are hidden, and for the view under the list of views on phones). Automatic first reads go through `useOpenRead` (`viewOnScreen.ts`): a view reads when it comes on screen without a report of the connection in use, or while on screen with no report at all for a connection not tried yet; choosing another connection while it stays on screen keeps the old report greyed until Refresh; Refresh all and explicit Refresh or Load read regardless.
+- Mounting and reads: `main.tsx` mounts `Server`, `ReplicationPlace` and `TopologyPlace` on their first visit (`Server` and `ReplicationPlace` at once for a restored skip loop) and keeps them mounted, hidden; `TopologyPlace` mounts `ClusterPlace` when its **Cluster** tab (or single-server Topology) first comes on screen and keeps it mounted, hidden and not reading, across tabs; `Server` keeps the place it showed last while another place is on screen. Each view gets `ViewOnScreenContext` (`viewOnScreen.ts`): true only for the chosen view of the place on screen (false for kept views that are hidden, and for the view under the list of views on phones). Automatic first reads go through `useOpenRead` (`viewOnScreen.ts`): a view reads when it comes on screen without a report of the connection in use, or while on screen with no report at all for a connection not tried yet; choosing another connection while it stays on screen keeps the old report greyed until Refresh; Refresh all and explicit Refresh or Load read regardless.
 - Two tabs: **Scorecard** and **Full analysis** (the report, its inspector, Refresh and its HTML, Markdown, JSON and Text export through `/api/report/export`). Optional prop `tabRequest {tab: "scorecard" | "analysis", n}` opens a tab; each new `n` switches again.
 - `tuningRules.evaluateTuning({report, health, config, tables})` is pure (`tuning-1.0` in memory and in the JSON export). It reads Python statuses and numbers by their keys and adds no thresholds of its own: Health metrics `bp_dirty`, `bp_wait_free`, `select_full_join`, `connections_used`, `aborted_clients` and diagnostics `buffer_pool`, `redo`, `tmp_tables`, `sorts`, `thread_cache`, `table_cache`, `table_definitions`; config-1.0 checks `redo`, `tmp_tables`, `slow_log`, `max_connections`, `table_open_cache`; the Tables report summary (or `tables.no_primary_key`, `tables.unique_stand_in`, `tables.engines` findings); `checks.no_password`, `checks.anonymous`, `checks.root_any_host` (count from the finding headline); `require_secure_transport` and `have_ssl` only from Parameters (`config.parameters.items`, every global variable). From a Full analysis it uses the report's `health_metrics` for the metrics findings leave out; without it (older reports) those checks are unknown. When a view's own report and the Full analysis both have an item, the newer `taken_at` wins.
 - 19 checks in 5 categories (weights 30/25/20/15/10): Buffer pool and redo (buffer pool, dirty pages, waits for a free page, redo log size), Queries (joins without an index, temporary tables on disk, sort merge passes, slow query log), Connections and threads (connection limit now and peak, thread cache, connections dropped), Tables and caches (table open cache, table definition cache, tables without a primary key, MyISAM tables), Security (accounts without a password, anonymous accounts, root from any host, encrypted connections).
@@ -9212,7 +9230,7 @@ line; the notes explain the limitation once. `ClusterTopology` offers
 Use &lt;connection&gt; when a saved connection matches the node, only on a current
 report. The action switches to that connection so the node can be inspected.
 
-The Cluster place shows the cluster the connected server belongs to. Reading changes nothing; the place's reviewed changes are described under "Cluster changes" below. Contract (`myflames/cluster.py`, `docs/schemas/cluster-1.0.json`; verified against mariadb-server, mysql-server and mysql-shell source, with the line references in the module docstring, and live on MariaDB 11.8.9 Galera 26.4.27, Percona XtraDB Cluster 8.4.11-11.1 and a MySQL 8.4.11 InnoDB Cluster with MySQL Router 8.4.10):
+The cluster view (`ClusterPlace.tsx`, no longer a separate sidebar place) lives in **Topology**: Topology's **Cluster** tab on a topology in use, and the whole **Topology** place on a single server. It is reached from the **Topology** sidebar item, Server's cluster link, Replication's **Open in Topology**, the **Open in Topology** jumps in ProxySQL's and Readyset's backend tiers, the command palette entry **Topology · Cluster**, a cluster member's card or inspector **Open in the Cluster tab** on Topology's **Map** or **Members**, and restored sessions saved on mode `"cluster"`. Reads, endpoints (`/api/live/cluster`, `/api/live/cluster/peers`, `/api/live/cluster/window`, `/api/live/cluster/recovery/*`, `/api/live/cluster/plan`, `/api/live/cluster/action`), schemas (`cluster-1.0.json`, `galera-peers-1.0.json`, `galera-window-1.0.json`, `galera-recovery-1.0.json`, `cluster-action-1.1`), and reviewed actions are unchanged. Reading changes nothing; its reviewed changes are described under "Cluster changes" below. Contract (`myflames/cluster.py`, `docs/schemas/cluster-1.0.json`; verified against mariadb-server, mysql-server and mysql-shell source, with the line references in the module docstring, and live on MariaDB 11.8.9 Galera 26.4.27, Percona XtraDB Cluster 8.4.11-11.1 and a MySQL 8.4.11 InnoDB Cluster with MySQL Router 8.4.10):
 
 - The cluster report (`cluster-1.0`, `read_status`), connection flags and `--profile` as the other live commands, query timeout 30 s. Tag `/*myflames:cluster*/`; every statement is a `SELECT` or `SHOW GLOBAL`. 
 - Detection: Galera when `server_info.galera_enabled` holds (`cluster.is_galera_node` delegates to it, and `cluster.provider_loaded` delegates to `server_info.galera_provider_loaded`): global `wsrep_on` is ON (MariaDB), or, when SHOW GLOBAL VARIABLES omits `wsrep_on` (Percona XtraDB Cluster 8.0 and 8.4, where it is session-only; verified live on 8.4.11 and 8.4.11-12.1), when `wsrep_provider` names a provider library. MariaDB with the global `wsrep_on` OFF and a provider loaded reads the wsrep status anyway: while `wsrep_connected` is ON or `wsrep_cluster_size` above 0 the node is still in the component (the server-level names stay listed, the provider's are hidden) and is reported as Galera with the problem finding `wsrep_off`; when the account cannot read that status, `available: false` (unreadable is not disconnected); otherwise not a cluster ("the Galera provider is not connected"). `kind` is `pxc` when `version_comment` names Percona XtraDB Cluster, else `galera` (labelled MariaDB Galera Cluster on MariaDB and Galera Cluster for MySQL on MySQL, `cluster.kind_label`, `kindLabel`). Otherwise, on MySQL 8.0+, Group Replication from `performance_schema.replication_group_members` (with `MEMBER_COMMUNICATION_STACK` from 8.0.27); a single OFFLINE row without a group name is the idle plugin. `innodb_cluster` when `mysql_innodb_cluster_metadata.v2_gr_clusters` lists the group name, else `group_replication`. Without a group, a server whose `@@server_uuid` is a `read-replica` instance in its replicated copy of `v2_instances` is an InnoDB Cluster read replica (`kind: innodb_cluster`, the local member with role `READ_REPLICA` judged by its `read_replica_replication` channel in `replication_connection_status` and `replication_applier_status`: both ON ok, the receiver CONNECTING watch (also with its last error kept while it retries, as MySQL Shell tells it apart), a stopped receiver or applier, or an error while not connecting, problem; a table that cannot be read leaves it unknown unless what was read shows a failure; the group instances from the metadata with state null, never MISSING). MariaDB without wsrep and MySQL without a group return `kind: "none"` with `message`.
@@ -9224,14 +9242,14 @@ The Cluster place shows the cluster the connected server belongs to. Reading cha
 - The `cluster-1.1` JSON report has an optional `clusterset` object (`docs/schemas/cluster-1.0.json`), absent outside a ClusterSet: `name, local_cluster, local_role, invalidated, primary_cluster, view_id, metadata_read_on, clusters[], channel, from_local_copy, routers, routing_options, status, status_reason, gtid_consistency`. Each cluster carries metadata instances plus `uuid, route, read, read_error, members, primary, quorum, super_read_only, disable_super_read_only_if_primary, fenced_writes, channel, status, status_reason, gtid_consistency`. `v2_cs_clustersets.clusterset_id` is moved by `@grouped_read` into internal `_identity["clusterset_id"]` for `topology_identity` and is not serialized in `clusterset`. The deprecated command line's text output does not show the ClusterSet.
 - Envelope: `schema_version, engine, server_version, version_comment, captured_at, uptime_s, performance_schema, available, message, grant_sql?, kind, server {hostname, port, report_host, server_uuid}, cluster {name, uuid, size, expected_size, expected_source, component, quorum, failures_tolerated, topology, provider}, status, status_why, local, members[] {key, name, address, host, port, uuid, state, state_source, role, version, local, status, status_why, metrics, label?, endpoint?, in_metadata?, instance_type?, communication_stack?, pxc_status?, segment?}, galera {..., wsrep_on, address_nodes, address_names_this_node, missing, incomplete}, group_replication, metadata {..., local_copy}, routers[] {id, name, product, address, version, last_check_in, last_check_in_age_s, last_check_in_utc, from_local_copy, ports}, findings[] {id, status, title, text, member?}, topology_tiers, connection_group, summary, statements, notes`. Members are sorted by name; `member.host` and `port` are separate (an IPv6 host is bracketed only in `address`).
 - Denied reads (`available: false`): when a Group Replication read of `performance_schema.replication_group_members` (`_read_group_replication`) or a Galera `SHOW GLOBAL STATUS` read (`_read_galera`, `_read_galera_off`) is denied, the report sets the additive field `grant_sql` (`string | null`). For a denied table read (`performance_schema.replication_group_members`), `_denied_read_grant_sql` uses the `CURRENT_USER()` value that `read_status` reads in its first client invocation together with the server variables (no extra login; when it was not read, or the account has no `@`, `grant_sql` is null) and builds `GRANT SELECT ON ...` through `privileges.grant_sql` using the server's `partial_revokes` matching rules and printable-ASCII allowlist (no backslash). Galera `SHOW GLOBAL STATUS` has no denied table schema, so `grant_sql` is `null`. Neither the backend nor the workspace ever derives an account, table or `GRANT` statement from error text; `ClusterPlace.tsx` (`deniedText`) shows only the one-sentence reason in `PrerequisiteGate` and renders `report.grant_sql` in the shared `Commands` block only when present.
-- Severity, one scale for every kind (JSON, the place, the sidebar): `ok` with quorum and every expected member present and healthy; `watch` while quorum holds but a member is missing (a Galera node not in the component, an InnoDB Cluster member MISSING or UNREACHABLE), in a transitional state (Donor/Desynced, Joiner, Joined, Joining, RECOVERING), or one more failure would lose the majority (`no_tolerance`, "Cannot survive another failure"); `problem` without quorum or outside a Primary component, for a member in ERROR, when the connected member is OFFLINE or in ERROR, or a Galera node that does not replicate (`wsrep_off`).
+- Severity, one scale for every kind (JSON, the cluster view, Topology's sidebar marker): `ok` with quorum and every expected member present and healthy; `watch` while quorum holds but a member is missing (a Galera node not in the component, an InnoDB Cluster member MISSING or UNREACHABLE), in a transitional state (Donor/Desynced, Joiner, Joined, Joining, RECOVERING), or one more failure would lose the majority (`no_tolerance`, "Cannot survive another failure"); `problem` without quorum or outside a Primary component, for a member in ERROR, when the connected member is OFFLINE or in ERROR, or a Galera node that does not replicate (`wsrep_off`).
 - Base-report members as this server sees them (the separate peer endpoint adds own-node readings in topologies): on Galera only the connected node has a state (`wsrep_local_state_comment`); the others have `state: null`, status `unknown` and read In the component (state and queues are read on that node), never a guess. On PXC the other nodes' states come from `pxc_cluster_view`, shown in the node's own words (DONOR as Donor/Desynced, JOINER Joiner, JOINED Joined, PRIMARY Joining, NON-PRIMARY Non-Primary, SYNCED Synced; SYNCED is ok, the others watch, each with its own sentence) and the raw STATUS in `pxc_status`. Group Replication members carry MEMBER_STATE and MEMBER_ROLE; an UNREACHABLE member keeps the role of its status (`ps_information.cc` overrides only the state). A group instance in the metadata but not in the group is `MISSING` (as MySQL Shell calls it) unless the connected member is OFFLINE or in ERROR, which sees no group: then `cluster.size` is null (it lists only itself), the other instances read Not visible here with a reason that names the connected member, `metadata.local_copy` is `left_group` and each router's `from_local_copy` marks its check-in as this member's frozen copy. Galera port 0 in an incoming address (`wsrep_node_incoming_address` AUTO) is `port: null` and every surface shows the host alone, with one note (names in member order). When `mysql.wsrep_cluster_members` cannot be used, PXC's `pxc_cluster_view` rows are matched to the incoming addresses by `LOCAL_INDEX` (the same view order). This node keeps the key `node:<gcomm uuid>` and its UUID in Primary and non-Primary components.
 - Expected Galera size (`cluster.galera_membership`, shared with checks.wsrep): the distinct entries of `wsrep_cluster_address` (host and port), used only when this node is identified: named by one entry (by `wsrep_node_address` host and port when both carry a port, else by a host or name that matches only one entry, a short name matching an FQDN's first label and two different domains never matching: `@@hostname` and its first DNS label against FQDN entries, `report_host`, `wsrep_node_name`, `wsrep_node_incoming_address` when not AUTO, and the host of this node's own `wsrep_cluster_members` row or of `wsrep_incoming_addresses[wsrep_local_index]`), or proved absent (every entry is another member, or on this host with another port), which counts it once more. Otherwise `expected_size` is null and a note says the list is a lower bound; it never raises a watch. A component larger than the list (a partial seed list, an arbitrator) keeps its size alone with a note, never "3 of 2".
 - Completeness (`cluster.galera_incomplete`, shared with checks.wsrep): without `wsrep_cluster_status`, `wsrep_connected`, `wsrep_ready` or `wsrep_cluster_size`, with a size that is not a node count, or with `wsrep_flow_control_paused` outside 0 to 1, status-based findings and member verdicts are withheld: `galera.incomplete` names them and a note explains why. Independently bound configuration findings can still determine the summary; otherwise `status` is `unknown`.
 - Findings (`watch` or `problem`): `non_primary` (problem; the text lists what still runs on both engines: SET, SHOW, SELECT without tables, reads of only information_schema or performance_schema tables, reads with wsrep_dirty_reads), `state_transfer` (watch: non-Primary while connected and Joining, which is how MariaDB reports a joiner), `wsrep_off` (problem), `not_connected`, `not_ready` (watch while joining, else problem), `local_state` (this node not Synced: Donor/Desynced and Joined watch, Initialized problem; with `wsrep_desync` ON the text says so and that it lasts until set OFF, otherwise it names a state transfer, FLUSH TABLES WITH READ LOCK, BACKUP STAGE BLOCK_DDL and RSU schema changes), `member_state` (another member not Synced or not ONLINE), `size_below_configured` (Galera: fewer nodes than the expected size above, naming the entries not in the component when they match the missing nodes one for one (`galera.missing`, drawn as dashed placeholders), else saying how many; InnoDB Cluster: fewer than the metadata), `no_tolerance` (Galera (size - 1) / 2 is 0 in a Primary component, equal `pc.weight` assumed and nothing computed when `wsrep_cluster_weight` differs from the size; Group Replication (members - UNREACHABLE) - (members / 2 + 1) is 0, null without quorum), `flow_control` (`wsrep_flow_control_paused` at or above 0.1, `FLOW_CONTROL_WATCH`; the fraction covers the time since the provider's statistics were reset, FLUSH GLOBAL STATUS from MariaDB 11.5.1, `cluster.reset_statement`), `cert_failures` (any `wsrep_local_cert_failures`, `CERT_FAILURES_TEXT`, the Full analysis's rule), `pxc_maint_mode`, `no_quorum` (members minus UNREACHABLE at most half, `member_info.cc`), `local_not_in_group`, `read_replica`, `version_mismatch`, `primary_count` (single-primary mode with no or several PRIMARY members, while the group has quorum). A finding's text never repeats the state word its title carries. `status` is the worst finding, `ok` when a member was judged and nothing was found, `unknown` otherwise. An `ok` report's `status_why` says what was measured (`_ok_text`): "the cluster has quorum" only when `cluster.quorum` is true; from a read replica, which is not a group member, quorum and `failures_tolerated` stay null and the sentence says they are not visible there (the CLI text adds "quorum and failures tolerated unknown (not a group member)"); otherwise that quorum could not be measured from this server. Router check-ins are shown with their age and UTC time (`check_in_text`, the same in the CLI, MCP and the workspace), never judged (MySQL Router writes them on the writable member every tenth metadata refresh by default, about every 5 s, never by default in a ClusterSet, or as `stats_updates_frequency` sets; the metadata schema's comment says hourly).
 - Text (`format_text`, also the MCP core digest): one line per member with the name once (an address equal to it is not repeated), "(this connection)" in words, the address as on every surface, and a state this server cannot read said in words; `wsrep_cluster_address` and named missing entries; flow control as a percent (`flow_percent`: one decimal, cut, "<0.1%"); the group size as "not visible from this member (N in the metadata)" when this member left the group.
 - API: `POST /api/live/cluster` (`_SERVER_VIEW_PATHS`, saved password filled on the server, query timeout 30 s) calls `read_status(conn, _identity=identity)`, `@grouped_read` `attach_topology_tiers(conn, report, ...)` (scoped to `connection_groups.members(profiles, current)` so only consenting saved connections in the same topology are probed for upstream ProxySQL and Readyset tiers), `with_actions`, and `finish_read(workspace.store, report, connection, profiles, current, identity=identity)` to attach `connection_group` and record `topology_identity` for the connection in use. MCP: `cluster_status(profile, detail)` (saved profile only; `detail="core"` is `format_text` with the notes, `"full"` the report).
-- Workspace (`ClusterPlace.tsx`, `ClusterTopology.tsx`, `UpstreamTopologyTiers.tsx`, `TopologyTiers.tsx`, `CatalogActions.tsx`, `ConnectionGroupBar.tsx`, `clusterApi.ts`, `cluster.css`): a place of its own after Replication. It reads when opened on screen (`useOpenRead`, once per connection; Refresh reads again) and Server's Refresh all reads it too (`refreshTasks`, view id `cluster`, label Cluster). `ConnectionGroupBar` renders above `ClusterTopology` on the Topology tab and above the `kind: "none"` empty state when `report.connection_group` is present, re-reading `/api/live/cluster` when the topology changes. `ClusterTopology` renders `report.topology_tiers` above the ClusterSet/group diagram via `UpstreamTopologyTiers.tsx` on the shared `TopologyTiers.tsx` tier module (`ProxySQL routing tier` and `Readyset cache tier` labelled rows with `Open ProxySQL` / `Open Readyset` jumps, Cluster card anatomy, `Use <connection>` only when the backend set `profile_id` under topology consent, vertical stem links with accessible label plates beside the line; ProxySQL cards show `"Matched by address"` from `evidence: "mysql_servers"` when no QueryPilot rules exist, and read `"Not read"` with an `"unread"` link because this view reads only the database tier; Readyset tier items carry `database_connection` and `replication_error`, marking `"problem"` with detached cards, broken stems, and `"error"` links (`"Replication error or upstream unreachable · query fallback"`) when `replication_error` is true, `database_connection` is `"Unreachable"`, `status` contains `"unavail"`, or `replication_status` is `"Error"`, `"watch"` with `"stopped"` links (`"Replication stopped · query fallback"` / `"Replication disabled · query fallback"`) on `"Stopped"` or `"Disabled"`, `"running"` (`"CDC binlog stream & query fallback"`) only when every Readyset tier reports `"Running"` without a problem, and `"unread"` (`"Replication not read · query fallback"`) when unreported or `"Unknown"`). Toolbar with Refresh, the ⓘ (the severity scale, and that changes ask first and are audited) and the Segmented sections Topology, Members (Nodes on Galera and PXC) and, for InnoDB Cluster, Routers, which stay in the title row while they fit; the summary line (its OK has the same shape and word as Watch and Problem, and stays beside the text at 720 px); when the status is not OK the findings come first, one compact line each (the state's shape and word, the title in foreground text with only the member name linked, the reason on demand stacked under it; Details stay open by the finding's identity, `findingKeys`: its id and member, never its position, and `Findings` remounts per connection, so nothing opens on another finding after a refresh or on another cluster), then four tiles (Component or Quorum with failures tolerated, watch when it tolerates 0 and problem without quorum, "Not visible" with "Failures tolerated unknown" and the reason in its title on a read replica or a member out of the group; Nodes "3 in component · 1 inspected here" or Members "2 of 3 ONLINE", "Not visible" with "3 in metadata" when this member left the group or on a read replica, with the worst member's tone; This node or This member with the role as a hint; Flow control paused or Mode). Cards, the Members table, the inspector and findings share the status dot plus a word (`ClusterMark`); navigation uses a compact `NavMarker` with a neutral count or the state in its tooltip and accessible name. Topology uses a dimensional presentation: member cards (role badge, name, the address when it differs from the name, engine and version (PXC as "PXC 8.4.11-11.1", the full name on hover; nothing for another Galera node), the state, queues or flow control as text, and last the "This connection" chip, so every card's lines line up) on stems to one group line labelled with the component or the group mode, quorum and failures tolerated; a configured Galera node not in the component as a dashed placeholder; read replicas below the group on dashed neutral links ("Read replicas · asynchronous, not group members"); routers under them. A member that is UNREACHABLE, MISSING, OFFLINE, in ERROR or judged a problem has a dashed edge in its tone, a cut stem and its shape; a watch member has a heavier left edge. Only reported healthy membership may animate, and stops under the reduced-motion setting. At a view under 640 px the cards wrap in a grid inside a frame that stands for the group (dashed without quorum), and the tiles are shorter, so the first tab's content starts above the fold at 720×520. Members (`cluster.members` on Group Replication and InnoDB Cluster, `cluster.nodes` on Galera and PXC, whose columns differ; the name column starting at 150 px so nine columns fit at 1440 px) and Routers (`cluster.routers`) are DataTables, each its own instance (`key`) with its own column layout: the shell owns one record of layouts by table id (`main.tsx` `columnLayouts` through `useColumnStore`, given to Server as `columns`/`onColumns` and to the Cluster place through `ColumnStoreContext`) and saves it as `slow.columns_v1` (`TABLE_IDS` in `session.ts`), so a layout survives Topology, a restart and Server not being mounted; the inspector shows a member's state and where it was read (and the raw `pxc_cluster_view` STATUS), its counters (flow control as a percent and its fraction), and this node's Galera settings, or a router's ports and check-in (age and UTC, and a note when it is this member's frozen copy). Terms carry short glossary tooltips (Primary component, flow control, failures tolerated, queues, router ports). A report of another connection (`otherConnection`), or the last report after a failed read of this one, by the place's Refresh or by Refresh all (the shell keeps the failure with the report it failed over, `ClusterFailure`, until a read through either path succeeds; `is-stale`, with "Last read 14:40 (5 min ago)"), stays greyed and marks its member "Read here" (title: where and when it was read), never "This connection"; a failed read shows one short sentence (`failureText`: connection refused, lost, timed out, access denied), never the client's dump, and without a report a "Could not read the cluster" state with Retry instead of the first-run Load. The shell derives the sidebar item from the shared report of the connection in use (`clusterNav`): nothing before the first read; `NavMarker compact` with a status dot and neutral count for problem members, and the state word in the tooltip and accessible name; for `kind: "none"` the item gets `is-muted` (faint text and icon), `data-muted`, the tooltip and hidden text "This connection is not part of a cluster", stays focusable and clickable, and keeps the disabled look while open (a neutral gray fill, never the accent). The palette lists Cluster among the places. Browser suite `apps/workspace/test/cluster.mjs` (reports from `apps/workspace/test/cluster-fixtures.py`).
+- Workspace (`ClusterPlace.tsx`, `ClusterTopology.tsx`, `UpstreamTopologyTiers.tsx`, `TopologyTiers.tsx`, `CatalogActions.tsx`, `ConnectionGroupBar.tsx`, `clusterApi.ts`, `cluster.css`): there is no separate Cluster sidebar place; the cluster view lives in **Topology** (Topology's **Cluster** tab on a topology in use, where `TopologyPlace.tsx` mounts it on first show of the Cluster tab and keeps it mounted, hidden and not reading, across tab switches; and the whole **Topology** place on a single server, keeping `ViewLayout` id `"cluster"` under title `"Topology"` with `SingleServerLead` above it). It reads when opened on screen (`useOpenRead`, once per connection; Refresh reads again) and Server's Refresh all reads it too (`refreshTasks`, view id `cluster`, label Cluster). `ConnectionGroupBar` renders above `ClusterTopology` on the Overview section (internal tab `topology`) and above the `kind: "none"` empty state when `report.connection_group` is present, re-reading `/api/live/cluster` when the topology changes. `ClusterTopology` renders `report.topology_tiers` above the ClusterSet/group diagram via `UpstreamTopologyTiers.tsx` on the shared `TopologyTiers.tsx` tier module (`ProxySQL routing tier` and `Readyset cache tier` labelled rows with `Open ProxySQL` / `Open Readyset` jumps, Cluster card anatomy, `Use <connection>` only when the backend set `profile_id` under topology consent, vertical stem links with accessible label plates beside the line; ProxySQL cards show `"Matched by address"` from `evidence: "mysql_servers"` when no QueryPilot rules exist, and read `"Not read"` with an `"unread"` link because this view reads only the database tier; Readyset tier items carry `database_connection` and `replication_error`, marking `"problem"` with detached cards, broken stems, and `"error"` links (`"Replication error or upstream unreachable · query fallback"`) when `replication_error` is true, `database_connection` is `"Unreachable"`, `status` contains `"unavail"`, or `replication_status` is `"Error"`, `"watch"` with `"stopped"` links (`"Replication stopped · query fallback"` / `"Replication disabled · query fallback"`) on `"Stopped"` or `"Disabled"`, `"running"` (`"CDC binlog stream & query fallback"`) only when every Readyset tier reports `"Running"` without a problem, and `"unread"` (`"Replication not read · query fallback"`) when unreported or `"Unknown"`). Toolbar with Refresh, the ⓘ (the severity scale, and that changes ask first and are audited), and the Segmented sections **Overview** (internal tab `topology`), **Nodes** (on Galera and PXC) or **Members** (on Group Replication and InnoDB Cluster) and, for InnoDB Cluster, **Routers**: on a topology in use, Topology's tab control (`frame.tabs`) sits in the title row and Cluster's sections render below it in `.cluster-framed-sections`; on a single server (`frame.tabs` null), Cluster's sections sit in the title row while they fit; the summary line (its OK has the same shape and word as Watch and Problem, and stays beside the text at 720 px); when the status is not OK the findings come first, one compact line each (the state's shape and word, the title in foreground text with only the member name linked, the reason on demand stacked under it; Details stay open by the finding's identity, `findingKeys`: its id and member, never its position, and `Findings` remounts per connection, so nothing opens on another finding after a refresh or on another cluster), then four tiles (Component or Quorum with failures tolerated, watch when it tolerates 0 and problem without quorum, "Not visible" with "Failures tolerated unknown" and the reason in its title on a read replica or a member out of the group; Nodes "3 in component · 1 inspected here" or Members "2 of 3 ONLINE", "Not visible" with "3 in metadata" when this member left the group or on a read replica, with the worst member's tone; This node or This member with the role as a hint; Flow control paused or Mode). Cards, the Members table, the inspector and findings share the status dot plus a word (`ClusterMark`); navigation uses a compact `NavMarker` with a neutral count or the state in its tooltip and accessible name. Topology uses a dimensional presentation: member cards (role badge, name, the address when it differs from the name, engine and version (PXC as "PXC 8.4.11-11.1", the full name on hover; nothing for another Galera node), the state, queues or flow control as text, and last the "This connection" chip, so every card's lines line up) on stems to one group line labelled with the component or the group mode, quorum and failures tolerated; a configured Galera node not in the component as a dashed placeholder; read replicas below the group on dashed neutral links ("Read replicas · asynchronous, not group members"); routers under them. A member that is UNREACHABLE, MISSING, OFFLINE, in ERROR or judged a problem has a dashed edge in its tone, a cut stem and its shape; a watch member has a heavier left edge. Only reported healthy membership may animate, and stops under the reduced-motion setting. At a view under 640 px the cards wrap in a grid inside a frame that stands for the group (dashed without quorum), and the tiles are shorter, so the first tab's content starts above the fold at 720×520. Members (`cluster.members` on Group Replication and InnoDB Cluster, `cluster.nodes` on Galera and PXC, whose columns differ; the name column starting at 150 px so nine columns fit at 1440 px) and Routers (`cluster.routers`) are DataTables, each its own instance (`key`) with its own column layout: the shell owns one record of layouts by table id (`main.tsx` `columnLayouts` through `useColumnStore`, given to Server as `columns`/`onColumns` and to `ClusterPlace` through `ColumnStoreContext`) and saves it as `slow.columns_v1` (`TABLE_IDS` in `session.ts`), so a layout survives Topology, a restart and Server not being mounted; the inspector shows a member's state and where it was read (and the raw `pxc_cluster_view` STATUS), its counters (flow control as a percent and its fraction), and this node's Galera settings, or a router's ports and check-in (age and UTC, and a note when it is this member's frozen copy). Terms carry short glossary tooltips (Primary component, flow control, failures tolerated, queues, router ports). A report of another connection (`otherConnection`), or the last report after a failed read of this one, by the view's Refresh or by Refresh all (the shell keeps the failure with the report it failed over, `ClusterFailure`, until a read through either path succeeds; `is-stale`, with "Last read 14:40 (5 min ago)"), stays greyed and marks its member "Read here" (title: where and when it was read), never "This connection"; a failed read shows one short sentence (`failureText`: connection refused, lost, timed out, access denied), never the client's dump, and without a report a "Could not read the cluster" state with Retry instead of the first-run Load. The shell derives the **Topology** sidebar item's status marker (`clusterBadge` on `placeBadges.topology`) from the shared report of the connection the Cluster tab reads (`clusterRequest`, via `clusterNav`): nothing before a read or when `kind: "none"` (Topology is never muted or greyed); `NavMarker compact` with a status dot and neutral count for problem members, and the state word in the tooltip and accessible name (and `"cluster status not readable"` when unavailable). The command palette lists **Topology · Cluster** under Places (keywords `galera`, `pxc`, `percona xtradb`, `innodb cluster`, `clusterset`, `group replication`, `wsrep`, `quorum`, `router`, `recovery`, `bootstrap`), opening Topology on its Cluster tab. Browser suite `apps/workspace/test/cluster.mjs` (reports from `apps/workspace/test/cluster-fixtures.py`).
 - Tests: `test/test_cluster.py` replays `test/fixtures/cluster/cluster-*.json` (live recordings: healthy, donor, a node down, an isolated node, a member with Group Replication stopped read from the primary and from itself, an UNREACHABLE member; the recorded `v2_routers` answers carry the `UNIX_TIMESTAMP` column derived from the recorded check-in, the lab servers running in UTC) plus states derived from them (another PXC node Joiner or Joining, the address list as IPs, IP:port, FQDNs, one seed or a DNS service name, two nodes, wsrep_on OFF, a joiner, Galera Cluster for MySQL) and synthetic servers (a read replica connected to, an IPv6 group) in `test/_cluster_fixtures.py`, and checks the schema, read-only SQL and the API; `test/test_report.py` checks that checks.wsrep and the Cluster place give the same status on the Galera and PXC recordings.
 - ClusterSet zoom map and forms (`ClusterSetMap.tsx`, `ClusterSetActionForm.tsx`, `ShellOutput.tsx`, `ActionReview.tsx`, `ClusterPlace.tsx`, `main.tsx`): when `report.available && report.kind === "innodb_cluster"` and `report.clusterset` is present, `ClusterPlace` opens at the ClusterSet level (`zoom === null`) and leads with the ClusterSet (`showClusterSummary` hides single-cluster `SummaryLine`, `identityText`, `Findings` and `clusterTiles` at the set level), displaying `ConnectionGroupBar`, `Changes · the ClusterSet` (`mergeRemoveChoices` collapsing `remove_cluster:<name>` and `remove_cluster_keep:<name>` into `remove_cluster_choice:<name>`; `gateUngroupedRoutes` disabling actions routed to another saved connection and peer-dependent ClusterSet changes outside a topology, even when `target.self` is true; `readBlock` vs `changeBlock` permitting `check_clusterset` on Read-only connections), and `ClusterSetMap`. `ClusterSetMap` renders the set status line (`Healthy`, `Available`, `Unavailable`, `Unknown`, `Details`, `metadata_read_on`, `from_local_copy` note), per-cluster cards (role word with `Invalidated` taking precedence, name, plain-word status alongside the MySQL Shell `globalStatus` term only when the observed SQL facts establish it: **OK**/`OK` for a primary cluster, **Not checked** (no Shell term or green status for an SQL-only replica read, which does not check GTID consistency), **Misconfigured**/`OK_MISCONFIGURED`, **Connecting** (no Shell term), **Not replicating**/`OK_NOT_REPLICATING` when stopped or errored and `OK_MISCONFIGURED` when channel missing (no Shell term when ambiguous), **Writes fenced**/`OK_FENCED_WRITES` (omitting Shell term if primary channel is also misconfigured), **Not OK**/`NOT_OK` (omitting Shell term when primary has quorum, ONLINE primary and `super_read_only` ON without confirmed fencing), **Invalidated**/`INVALIDATED`, **Not read** (no Shell term: a missing workspace route does not establish Shell `UNKNOWN`); member count and primary when read; provenance `This connection`, `Read through <member>`, `Metadata only`, or `read_error`; `Details` toggle; **Open** button), `clusterset_replication` arrows (`setLinkText`: showing `missing` or `misconfigured` and never drawing broken or misconfigured links green), and plain stored Router / routing lists (`routingTargetLabel` resolving stored `target_cluster` Group Replication UUIDs to cluster names via unique `clusters[].uuid` matches). Clicking **Open**, double-clicking, or pressing `Enter` or `Space` on a focused card switches to the `topology` tab and zooms in (`clusterset-zoom` 200 ms animation, disabled under `prefers-reduced-motion`): local cluster zooms immediately; another cluster with a verified `route` calls `onZoomCluster(route.profile_id)` (`chooseMember("cluster", id)` in `main.tsx`), reads that saved topology member (`Reading <cluster> through <profile>…` while pending, `Using <server> from topology <topology>.` in the top bar); an unrouted cluster shows `Metadata only` (or `read_error`), metadata instances, every action disabled, and `Use <connection>` or `Add a saved connection for a <cluster> member to this topology.` with **Edit topology…**. Breadcrumb `.clusterset-breadcrumb` shows `ClusterSet <name> › <cluster>` and **Zoom out** (`shortcut("↑")`: `⌘↑` on macOS, `Ctrl+↑` elsewhere; ignored while a modal dialog or text input/select/contentEditable is active), switching back to the `topology` tab and restoring `.cluster-view .view-main` scrollTop and focus on the cluster card; a fresh available report that no longer records the ClusterSet (after dissolve or removal) clears zoom navigation automatically. `Changes · the whole cluster` renders only outside a ClusterSet or inside a non-metadata, non-pending zoomed cluster. `ClusterSetActionForm` provides pre-review sheets for `remove_cluster_choice` (both removal choices with `WhyDisabled` on disabled choices, plus a **Force** checkbox shown only when `c.read === "failed"`, while `remove_cluster_keep` stays disabled when unreachable), `create_replica_cluster` (saved topology target select, `CLUSTER_NAME` validated name with `suggestClusterName`, explicit `clone` or `incremental`), `set_routing_option` (`ROUTING_VALUES`: `target_cluster` mapping stored Group Replication UUIDs back to cluster names via `clusters[].uuid` or starting empty with an unmapped hint so raw UUIDs are never sent, `invalidated_cluster_policy`, `stats_updates_frequency`, `use_replica_primary_as_rw`, `read_only_targets`, filtered by catalog option gates; `tags` and `guideline` stay in MySQL Shell), `PromoteForm` (switchover/failover, shown only when another non-invalidated replica has `c.read === "failed"`, to select `invalidateReplicaClusters`), and `DissolveForm` (shown only when any cluster has `c.read === "failed"`, to select `force: true`).
 
@@ -9278,7 +9296,7 @@ Per-node findings use Cluster's own rules. `ClusterPlace.tsx` uses these rows
 for Nodes, cards, the inspector and the topology summary, retaining reasons for
 unread nodes. A single connection retains the base report's local-only view.
 
-Triggers are Cluster first opening on screen for a connection, its own
+Triggers are the Cluster tab (or single-server Topology) first opening on screen for a connection, its own
 Refresh or Retry, and once after a **completed** `desync_node`, `resync_node`
 or `bootstrap_pc`. Refused, failed, unknown and partial actions do not start
 a peer read. Server's Refresh all updates the base report but never starts
@@ -9353,8 +9371,26 @@ because Server's Refresh all replaced the report.
 
 `myflames/cluster_recovery.py` serves the authenticated POST family
 `/api/live/cluster/recovery/`. All endpoints require a saved **topology** and current consent; none is a CLI command or MCP tool.
-The advisor is reached through **Recovery advisor…** or, after a failed
-Cluster read, **Recover a stopped cluster…**. Without a topology, the UI explains
+The advisor runs on Galera and PXC topologies in Topology's **Cluster actions** tab
+(**Recover a stopped cluster…** under **Recovery**). On Topology's **Cluster** tab
+(`ClusterPlace.tsx`, when a topology is in use), `ClusterFrame` separates
+`onClusterActions` (the **Cluster actions…** buttons in `"Service commands ·
+the whole cluster"`, the member inspector's **Service commands** note, and the
+failed state when the **Cluster actions** tab is shown) from `onRecover`
+(**Recovery advisor…** when the component is non-Primary or peers are unread,
+and the failed state's **Recover a stopped cluster…**; the failed state's
+**Bootstrap Primary…** button became **Cluster actions…**). `TopologyPlace.tsx`
+passes `onRecover` on Galera and PXC topologies (`galeraKind`) and on topologies
+whose kind is not known yet (`!knownCluster && !knownNotCluster`, such as a
+stopped cluster never read), and omits it on InnoDB Cluster and Group
+Replication: it switches to **Cluster actions** when that tab is shown and opens
+`ClusterRecovery` over the tab on screen, while doing nothing when the place is
+paused (`disabled`, when both recovery buttons are disabled). A never-read
+stopped cluster has no **Cluster actions** tab yet (`onClusterActions` is
+omitted), so its failed state offers **Recover a stopped cluster…** and no
+**Cluster actions…**. A single server (no topology)
+shows no service commands or recovery entry in the cluster view; without a
+topology, the advisor explains
 that recovery compares every node; evidence command guidance does not enable
 a recovery session. Response envelopes use `galera-recovery-1.0`.
 
@@ -9573,7 +9609,7 @@ endpoints using `topology_links.match_database_endpoint` normalization,
 including its IPv6 and scoped loopback rules. Exactly one match with usable
 credentials keeps the action eligible with that `target.profile_id`,
 `target.confirm: true`, and the note
-`Review checks that prod-db-2 (db-2:3306) is this member.` The place displays
+`Review checks that prod-db-2 (db-2:3306) is this member.` The view displays
 `target.note` under an enabled action and connects it with `aria-describedby`.
 The address only chooses the
 saved connection the user's Review click tries; it never proves identity or
@@ -10231,7 +10267,7 @@ audit. Both private
 credential files are cleaned up when the invocation exits. A socket connection passes
 through that socket. MySQL Shell changes stay disabled over an SSH connection,
 because MySQL Shell connects to the other members directly with this connection's
-user and password; the place says so in its notes. ShellWriter rechecks the Shell startup
+user and password; the view says so in its notes. ShellWriter rechecks the Shell startup
 tree immediately before launch and uses the lifecycle Shell TLS option builder and
 version-gated plugin lockdown flags described above. MySQL Shell's AdminAPI member
 sessions copy CA files but can drop the profile's ssl-mode. ShellWriter therefore
@@ -10429,11 +10465,16 @@ creation uses its reviewed 3,600 s no-output limit and 86,400 s overall limit. T
 Remote management Phase 3 cluster host actions over SSH (`galera_bootstrap`,
 `galera_rejoin`, `galera_rolling_restart`, `ic_restart_member`) live in
 `myflames/remote_cluster_actions.py`, share `POST /api/remote/action/{plan,run,cancel,acknowledge}`
-and `docs/schemas/remote-action-1.0.json`, and are wired in **Home > Connections > Topologies**
-(`apps/workspace/src/ConnectionsInspector.tsx`, `connectionsModel.ts`) and in the **Cluster**
-place (`ClusterPlace.tsx`, `clusterApi.ts`: a **Host service** group on each member, **Rolling
-restart…** and **Bootstrap Primary…** on the Galera overview; tests
-`cluster-remote-actions-unit.mjs`, `cluster.mjs`):
+and `docs/schemas/remote-action-1.0.json`, and run in Topology's
+**Cluster actions** tab and **Map**/**Members** inspectors' **Node actions**
+(`TopologyClusterActions.tsx`, `connectionsModel.ts`; tests
+`cluster-remote-actions-unit.mjs`, `cluster.mjs`). **Home > Connections**
+(`ConnectionsGrid.tsx`, `ConnectionsStack.tsx`, `ConnectionsInspector.tsx`) and
+Topology's **Cluster** tab (`ClusterPlace.tsx` on a topology in use;
+single-server Topology shows no service commands) no longer plan or run cluster
+host commands directly: they show **Cluster actions**, **Open Cluster actions**
+or **Cluster actions…** openers that switch to Topology's **Cluster actions**
+tab (using the topology first when clicked from Home):
 - `galera_bootstrap`: requires a consented saved topology, valid Remote management links and
   `galera_node` `state_dir` inventory for every member, all members stopped over SQL and
   `systemd` (plus `mysql@bootstrap.service` inactive and `systemctl is-enabled -- mysql@bootstrap.service`
@@ -10464,8 +10505,7 @@ restart…** and **Bootstrap Primary…** on the Galera overview; tests
   members of the node's cluster that disagree on `wsrep_cluster_size`, or outnumber it, refuse
   `galera_split_brain`; with a nil `grastate.dat` UUID every Primary peer counts and two cluster
   UUIDs refuse `galera_split_brain`.
-  The Cluster place always maps **Start / Rejoin…** to `galera_rejoin` and shows it disabled with the
-  reason on a connection not opened as a topology (`memberHostActions`).
+  `TopologyClusterActions.tsx` (`topologyMemberActions`) always maps **Start / Rejoin…** to `galera_rejoin` on Galera and PXC topologies (and **Cluster actions** renders only for a topology in use; `ClusterPlace.tsx` points there via **Cluster actions…** on an open topology and shows no service commands on a single server).
 - `galera_rolling_restart`: requires a consented topology with at least two writable, linked members,
   unified cluster UUID/size/weight, live `proved` proof and `Primary` `Synced` on all members,
   strict majority Synced weight (`remaining * 2 > total_pc_weight`) at every step, `options.order`
@@ -10621,7 +10661,7 @@ The ProxySQL place reads a ProxySQL Admin interface, 2.x and 3.x (`myflames/prox
 | `servers_load`, `query_rules_load` | `LOAD MYSQL SERVERS TO RUNTIME;` / `LOAD MYSQL QUERY RULES TO RUNTIME;` | the review lists every memory-versus-runtime difference (`changes`) |
 | `servers_save`, `query_rules_save` | `SAVE MYSQL SERVERS TO DISK;` / `SAVE MYSQL QUERY RULES TO DISK;` | memory to disk (an alias of SAVE ... FROM MEMORY); lists every memory-versus-disk difference and warns when memory has changes not loaded to runtime; cannot be undone |
 
-A row change refuses while the module has other changes in memory (LOAD would apply them too) and names them; the result offers Save to disk as the next, separately reviewed change (`next`). Host names must match `[A-Za-z0-9._:%/[]-]{1,255}` (no quote or backslash; quoted SQLite-style) or the row offers nothing. LOAD and SAVE are sent untagged because Admin compares the whole command text (Admin_Handler.cpp `is_admin_command_or_alias`; a leading comment gave "near LOAD: syntax error" live); the UPDATE goes to SQLite, which keeps the tag. `expect` binds the ProxySQL version, the configuration row or rule as read, the pending lists, and `fingerprints` (SHA-256 of every row) of the module copies the statements depend on: memory for any change, plus runtime query rules for rule changes and query rules loads and disk for saves (never runtime servers, which the pool and the monitors change); an added or removed row is described with its content. A table unread in a copy for any reason (one copy failed, a refusal other than `no such table`, a lost connection) makes that module's comparison unknown (`null`), so that module offers no change (`available_actions`; Save also needs memory versus disk) and a plan for one refuses; only a secondary table every copy reports as `no such table` is passed over. The fingerprints hash SQL NULL as JSON null, apart from the text 'NULL'. Endpoints: `POST /api/live/proxysql` (`_SERVER_VIEW_PATHS`, query timeout 30 s; passes `_topo_args()` to `@grouped_read` `proxysql.read_status` so `discover_proxy_backends` probes only saved connections in the same topology as the connection in use, then calls `finish_read` to populate `report["connection_group"]`), `POST /api/live/proxysql/plan` (`action`, `target` `{config: [hg, host, port]}` or `{rule_id}` or null, `value`) and `POST /api/live/proxysql/action` (as for Cluster), audited as `proxysql_action`, send timeout 60 s. Workspace (`ProxySqlPlace.tsx`, `ProxySqlTopology.tsx`, `TopologyTiers.tsx`, `ConnectionGroupBar.tsx`, `proxysqlApi.ts`, `proxysql.css`; the report is owned by the shell so the sidebar can mute the item for the connection that was read, `proxySqlNav`, with the tooltip "This connection is not a ProxySQL Admin interface" only when the report of the connection in use says so): tabs Topology (`ConnectionGroupBar` above `ProxySqlTopologyDiagram`, re-reading `/api/live/proxysql` after a topology change; `ProxySqlTopologyDiagram` renders on the shared `TopologyTiers.tsx` module with the Cluster card anatomy: role badge, name, address only when it differs from the name on database cards, product and version, state mark, flow line, `"This connection"` last on the ProxySQL Admin card; labelled rows `ProxySQL routing layer`, `Readyset cache & mirror tier` and `MySQL & MariaDB backend tier` with `Open Readyset`, `Open Cluster` and `Open Replication` jumps beside them; `readyset_nodes` and `database_nodes` in `report.topology` carry `status_source` (`"runtime"`, `"config"`, or `null`) and `hostgroup_roles` so configuration-only rows (`main.mysql_servers` without a runtime row, `status_source: "config"`) leave `status` `null` and keep `configured_status` apart; vertical stem links with screen-reader-readable label plates beside the line evaluate `servingState`, running only on a reported runtime `ONLINE` row (`status_source != "config"`, not `"UNKNOWN"`) outside a monitor's `"offline"` hostgroup, breaking (`"error"`) on `OFFLINE_HARD` with detached cards, dashing (`"stopped"`, `tone: "watch"`) on `OFFLINE_SOFT`, an `ONLINE` row in an `"offline"` hostgroup, and every `SHUNNED` variant (`SHUNNED`, `SHUNNED_REPLICATION_LAG`) while a `SHUNNED*` writer whose backup writer hostgroup has the same host and port `ONLINE` in runtime notes ` · standby ONLINE` on its card without calling the shunned route running and while the backup writer keeps its own `ONLINE` running state, and staying `"unread"` with `"Not read"` cards when `status_source == "config"` or no runtime status is reported; and `Use <connection>` only when the backend attached `profile_id` under topology consent, never from a browser address match), Servers, Hostgroups, Query rules, Query digests (tables `proxysql.servers`, `.hostgroups`, `.rules`, `.digests` keep their column layout), the Configuration line with Load and Save on Servers and Query rules, an inspector per row with its changes in the action bar. Query digests reads with its own `useConnectionReads` only while the tab is on screen and the report is the connection in use's (`proxysql-digests:<filters>`, so a newer choice drops an older read); its tools row has the order (a Segmented control, or a menu below 1000 px), Top, Hostgroup, Schema, User and a search that reads after a 450 ms pause; a digest or rule filter is a chip; tiles are hidden on that tab. The place holds the filters and the moves between tabs: a rule from a digest (Query rules, selected), a digest from a rule (Query digests filtered by its digest, selected; shown from the report while its read runs), a rule's digests (the `rule_id` filter). Rules show Hits with **No hits** and Digests (`digest_count`, "+N maybe"). Tests: `test/test_proxysql.py` (FakeAdmin: ProxySQL Admin over SQLite with LOAD and SAVE copying tables, Admin's whole-text match, the client's `--xml` output and its "at line N", the lab's rules with `re_modifiers` CASELESS, its ten digests, `runtime_global_variables` and `runtime_mysql_users`), `test/test_proxysql_digests.py` (routing cases, the report's cross-check, every order and limit bounded in Admin, hex filters and the reset table never named, `more`, the rule scan, a 2.0.6-shaped table without `sum_rows_sent`, input validation, the endpoints, progress), `apps/workspace/test/proxysql.mjs` over fixtures written by `apps/workspace/test/proxysql-fixtures.py`.
+A row change refuses while the module has other changes in memory (LOAD would apply them too) and names them; the result offers Save to disk as the next, separately reviewed change (`next`). Host names must match `[A-Za-z0-9._:%/[]-]{1,255}` (no quote or backslash; quoted SQLite-style) or the row offers nothing. LOAD and SAVE are sent untagged because Admin compares the whole command text (Admin_Handler.cpp `is_admin_command_or_alias`; a leading comment gave "near LOAD: syntax error" live); the UPDATE goes to SQLite, which keeps the tag. `expect` binds the ProxySQL version, the configuration row or rule as read, the pending lists, and `fingerprints` (SHA-256 of every row) of the module copies the statements depend on: memory for any change, plus runtime query rules for rule changes and query rules loads and disk for saves (never runtime servers, which the pool and the monitors change); an added or removed row is described with its content. A table unread in a copy for any reason (one copy failed, a refusal other than `no such table`, a lost connection) makes that module's comparison unknown (`null`), so that module offers no change (`available_actions`; Save also needs memory versus disk) and a plan for one refuses; only a secondary table every copy reports as `no such table` is passed over. The fingerprints hash SQL NULL as JSON null, apart from the text 'NULL'. Endpoints: `POST /api/live/proxysql` (`_SERVER_VIEW_PATHS`, query timeout 30 s; passes `_topo_args()` to `@grouped_read` `proxysql.read_status` so `discover_proxy_backends` probes only saved connections in the same topology as the connection in use, then calls `finish_read` to populate `report["connection_group"]`), `POST /api/live/proxysql/plan` (`action`, `target` `{config: [hg, host, port]}` or `{rule_id}` or null, `value`) and `POST /api/live/proxysql/action` (as for Cluster), audited as `proxysql_action`, send timeout 60 s. Workspace (`ProxySqlPlace.tsx`, `ProxySqlTopology.tsx`, `TopologyTiers.tsx`, `ConnectionGroupBar.tsx`, `proxysqlApi.ts`, `proxysql.css`; the report is owned by the shell so the sidebar can mute the item for the connection that was read, `proxySqlNav`, with the tooltip "This connection is not a ProxySQL Admin interface" only when the report of the connection in use says so): tabs Topology (`ConnectionGroupBar` above `ProxySqlTopologyDiagram`, re-reading `/api/live/proxysql` after a topology change; `ProxySqlTopologyDiagram` renders on the shared `TopologyTiers.tsx` module with the Cluster card anatomy: role badge, name, address only when it differs from the name on database cards, product and version, state mark, flow line, `"This connection"` last on the ProxySQL Admin card; labelled rows `ProxySQL routing layer`, `Readyset cache & mirror tier` and `MySQL & MariaDB backend tier` with `Open Readyset`, `Open in Topology` (opening Topology's Cluster tab) and `Open Replication` jumps beside them; `readyset_nodes` and `database_nodes` in `report.topology` carry `status_source` (`"runtime"`, `"config"`, or `null`) and `hostgroup_roles` so configuration-only rows (`main.mysql_servers` without a runtime row, `status_source: "config"`) leave `status` `null` and keep `configured_status` apart; vertical stem links with screen-reader-readable label plates beside the line evaluate `servingState`, running only on a reported runtime `ONLINE` row (`status_source != "config"`, not `"UNKNOWN"`) outside a monitor's `"offline"` hostgroup, breaking (`"error"`) on `OFFLINE_HARD` with detached cards, dashing (`"stopped"`, `tone: "watch"`) on `OFFLINE_SOFT`, an `ONLINE` row in an `"offline"` hostgroup, and every `SHUNNED` variant (`SHUNNED`, `SHUNNED_REPLICATION_LAG`) while a `SHUNNED*` writer whose backup writer hostgroup has the same host and port `ONLINE` in runtime notes ` · standby ONLINE` on its card without calling the shunned route running and while the backup writer keeps its own `ONLINE` running state, and staying `"unread"` with `"Not read"` cards when `status_source == "config"` or no runtime status is reported; and `Use <connection>` only when the backend attached `profile_id` under topology consent, never from a browser address match), Servers, Hostgroups, Query rules, Query digests (tables `proxysql.servers`, `.hostgroups`, `.rules`, `.digests` keep their column layout), the Configuration line with Load and Save on Servers and Query rules, an inspector per row with its changes in the action bar. Query digests reads with its own `useConnectionReads` only while the tab is on screen and the report is the connection in use's (`proxysql-digests:<filters>`, so a newer choice drops an older read); its tools row has the order (a Segmented control, or a menu below 1000 px), Top, Hostgroup, Schema, User and a search that reads after a 450 ms pause; a digest or rule filter is a chip; tiles are hidden on that tab. The place holds the filters and the moves between tabs: a rule from a digest (Query rules, selected), a digest from a rule (Query digests filtered by its digest, selected; shown from the report while its read runs), a rule's digests (the `rule_id` filter). Rules show Hits with **No hits** and Digests (`digest_count`, "+N maybe"). Tests: `test/test_proxysql.py` (FakeAdmin: ProxySQL Admin over SQLite with LOAD and SAVE copying tables, Admin's whole-text match, the client's `--xml` output and its "at line N", the lab's rules with `re_modifiers` CASELESS, its ten digests, `runtime_global_variables` and `runtime_mysql_users`), `test/test_proxysql_digests.py` (routing cases, the report's cross-check, every order and limit bounded in Admin, hex filters and the reset table never named, `more`, the rule scan, a 2.0.6-shaped table without `sum_rows_sent`, input validation, the endpoints, progress), `apps/workspace/test/proxysql.mjs` over fixtures written by `apps/workspace/test/proxysql-fixtures.py`.
 
 #### Reviewed changes planned from a fresh read (Cluster, ProxySQL and Readyset)
 
@@ -10667,7 +10707,7 @@ The Readyset place reads a Readyset SQL adapter (`3307`) or Admin SQL (`6036`) l
   - A state or statistic Readyset did not report stays `null`: `status_fields.status`, `status_fields.replication_status`, and `topology.this_server.status` are `null` when `SHOW READYSET STATUS` did not report them (never defaulted to `"Online"` or `"ok"`), shown as `"Not read"` (`replication.status` falls back to `"Unknown"`, shown as `"Not read"` in the UI). Unread telemetry virtual tables (`cached_query_stats`, `upstream_query_stats`, `shallow_caches`, `shallow_cache_refresh_stats`, `shallow_cache_coalesce_stats`) leave their counts and derived figures (`cached_share_pct`, `shallow_hit_rate_pct`, `upstream_saved_ms`) `null`: workspace tiles show `"Not read"` when the counts are `null` and `"No traffic yet"` when read as zero, while `format_text` prints `"not read"` / `"cached share not read"` vs `"no traffic yet"`. Failed `SHOW CACHES` (`read_failed:caches`) shows `"Not read"` in the **Active caches** tile, omits the **Caches** tab count, shows `"Caches not read"` in the empty state, `"caches not read"` in the summary line and `"Caches not read"` on the topology card; failed `SHOW READYSET ALL TABLES` (`read_failed:tables`) omits the **Tables** tab count, shows `"Tables not read"` in the empty state and shows `"Tables not read"` on the **Base replication** tile hint when no error, stopped status or consume lag applies.
   - Display safety and redaction: `_display` drops Unicode control (`Cc`) and format (`Cf`) characters and Unicode line/paragraph separators and caps server values in finding titles and action reasons at 80 characters; `last_replicator_error` appears only in the `replication_error` finding's `text` (never in the title), capped at 2,000 characters. `_review_text` escapes `Cc` and `Cf` characters visibly (`\uXXXX` / `\UXXXXXXXX`) in review display fields (`eyebrow`, `title`, `confirm_label`, `description`, `target_text`, `facts`, `warnings`, `changes`, `undo`, `next`, `verified`, `checks`) while keeping `statements`, `typed_guard` and `expect` byte-exact, and `_finish_plan` adds `"The name starts or ends with a space: type it exactly, spaces included."` to `warnings` whenever `typed_guard` has leading or trailing spaces. `dbops.redact` (database URL passwords, SQL credential clauses, and the connection's password) covers `identify` errors (`SELECT @@version_comment` and `SHOW READYSET VERSION`), `status_fields.raw` and `status_fields`, `connections[].upstream`, `tables[].description`, `caches[].query`, `proxied_queries[].query`, `deep_reason`, `shallow_reason`, `replication.last_error`, finding server values, explain `query`, `reason` and `raw_support`, and exported query text in `caches[].statement` and `sql`. `identify()` also redacts the complete Readyset version with the connection password before `_display` removes control/format characters and line separators and caps it at 80 characters; that same safe version reaches the report, topology, explain result, plan facts and expectations, audit `server_version`, text output and export header. Identity and EXPLAIN CREATE CACHE errors redact the complete error text before shortening it to 200 characters; non-Readyset `@@version_comment` values are redacted first, made single-line with `_display`, then capped at 60 characters.
 - Dry-run precheck and cache DDL export: `explain_cache(conn, query_or_id, cache_type)` (`POST /api/live/readyset/explain-cache`, `readyset-explain-1.0`, `_SERVER_VIEW_PATHS`) validates a single `SELECT` (`live.bind_query`) or `q_<hex>` query ID without mutating state, preserving whitespace inside single-quoted literals and backticked identifiers while normalizing unquoted whitespace, runs `EXPLAIN CREATE SHALLOW CACHE` and/or `EXPLAIN CREATE DEEP CACHE` (redacting `query`, `reason` and `raw_support` with `dbops.redact`), refuses with `ActionUnavailable` when `port_role` is `None`, and checks `SHOW CACHES` for duplicate query IDs (`collisions[]`, preserving the exact reported cache name, including whitespace and literal backticks, as `read_status` does). `export_caches(conn)` (`POST /api/live/readyset/export-caches`, `readyset-export-1.0`) runs `EXPLAIN ALL CACHES` and falls back to `EXPLAIN CACHES` on `ERROR 1064` (older Readyset releases prior to `ALL`), returning `caches[].statement` and joined `sql` with database `USE` statements generated by the exporter. Before redaction, a single leading `USE` with one backticked identifier token from `dbops.lex_sql` and a semicolon is removed only when the remainder passes the single-`CREATE CACHE` check. The parsed database name takes precedence over the `database` column, preserves doubled backticks and spaces inside the identifier, and is re-quoted with `_rs_ident_server`; consecutive definitions on the same database emit `USE` once. A definition is runnable only when it is a single `CREATE [SHALLOW|DEEP] CACHE` statement after redaction, with no lexer issues, unclosed tokens, executable comments, extra statement, backslash command or line break outside string literals, and starting with `CREATE` (so a client `delimiter` command, which acts only as the first word of a line or statement, cannot occur; the word as a column or alias stays runnable) under both server and mysql-client readings (with and without backslash escapes). For each server/client lexer mode, token kinds and spans must be identical with and without backslash escapes. Outside ordinary single- or double-quoted strings, dollars are accepted only as `$` followed by one or more ASCII digits whose next character is neither a letter, digit, underscore, dollar, `swe7` identifier character (`[`, `\`, `]`, `^`, `{`, `}`, `~`) nor non-ASCII character. This preserves Readyset's `$N` placeholders while refusing dollar-quote tags such as `$$`, `$a$` and `$1$` (and `swe7` forms such as `$1^$2`, `$1[$2]`, `$1{` and `$1~$2`, while keeping `$1 ^ $2` and `($1)` runnable); the same boundary rule applies to identifiers and `USE` database names, and dollars inside ordinary quoted literals remain runnable. A backslash or backtick immediately preceded by a non-ASCII character no longer disables runnability or comments out a definition (`_split_export_use` and `_runnable_export_sql` pass `check_charset=False`); instead, whenever any runnable definition or safe emitted `USE` line (including its closing backtick) matches `_EXPORT_CHARSET_AMBIGUITY`, `export_caches` inserts `-- Import with a mysql-compatible client; use UTF-8 for these definitions.` followed by `charset utf8mb4` right after the two header comment lines. Unicode control (`Cc`) and format (`Cf`) characters and U+2028/U+2029 line/paragraph separators anywhere in a definition, even inside a string, identifier or `USE` prefix, still make it non-runnable. Disabled definitions and `USE` lines render these characters as visible `\uXXXX` / `\UXXXXXXXX` escapes with `_review_text`, including line breaks. Each non-runnable definition is emitted as one `-- ` comment line in both formats, under `-- This definition was not exported as runnable SQL: it is not a single CREATE CACHE statement.` in `sql`; malformed or unquoted `USE` prefixes, repeated `USE` statements and prefixes followed by anything other than one accepted `CREATE CACHE` remain commented out in full. Export redaction (`_redact_export_sql`) evaluates all three credential sources on the original definition (`raw_sql`) under both `NO_BACKSLASH_ESCAPES` readings (`scan1`, `scan2`) before replacing anything: `_merge_export_literal_spans` locates connection-password `'...'` / `"..."` string literals and `/*...*/`, `--`, `#` comments (`_redact_export_literal_passwords`, `_decode_export_sql_escapes`; identifiers, keywords, bare SQL words and database names are never redacted for equaling the connection password), `_export_url_spans` scans URL credentials linearly through the last `@` across broken quotes or nested URL tokens (skipping URLs strictly inside complete backticked identifiers, precomputing identifier `rfind('@')`, and extending across unclosed tokens, with no 1,024-character limit), and `_mask_export_identifiers` masks complete backticked identifiers with same-length private-use characters so `dbops.redact(masked)` runs without passing `conn.password`, identifiers are restored, and `_extract_redact_spans` recovers the SQL credential and secret-variable spans on `masked`. When both readings agree and every URL credential span passes `_export_url_spans_safe` under both backslash readings (never overlapping a closed backticked identifier, and lying strictly inside one closed string or comment token or strictly inside one code token free of quote, comment, newline, backslash or separator syntax matching `_EXPORT_URL_CODE_UNSAFE`), `_merge_export_all_spans` merges literal-password, URL and credential spans (collapsing overlaps so literal edits cannot erase a credential keyword or shift quote parity) and `_apply_export_spans` applies them in one pass (already-redacted `dbops.REDACTED` text triggers `changed` only when `_has_export_redacted_credential` shows it sits in a credential clause). When a URL span fails `_export_url_spans_safe` under either reading (for example when a URL password holds a quote or backtick or breaks its token), when `_has_uncovered_url_prefix` finds a URL prefix skipped before `scanned` in `_export_url_spans` that lies outside every yielded span, or when the two readings disagree on credentials (or on URL spans alongside literal edits, existing `[redacted]` markers, or unsafe URL bytes in `_EXPORT_URL_UNSAFE_CHARS`, or when `_extract_redact_spans` cannot align safely), `_redact_export_sql` replaces the definition with `_EXPORT_AMBIGUOUS_COMMENT` (`"-- This definition was hidden because its credentials depend on the server's quote mode."`), emitted commented out in both `caches[].statement` and `sql` under `_EXPORT_UNSAFE_COMMENT` and `_EXPORT_REDACTED_COMMENT`. Parsed `USE` names and the `database` column keep names equal to the connection password while still passing `_export_db_safe` (unsafe dollars, `\`, controls, line breaks): unsafe databases stay commented out without changing `last_db`, while safe emitted `USE` lines participate in the `_EXPORT_CHARSET_AMBIGUITY` check for `charset utf8mb4`. A database name that cannot be quoted emits `-- Database name could not be exported as runnable SQL.` with one comment prefix. Server-supplied values in export comments, including the version, are redacted before `_display` removes control/format characters and line separators and caps them at 80 characters; the SQL header includes `-- Recognized credentials in query text are shown as [redacted].`, and any definition changed by redaction is emitted with every line prefixed `-- ` in both `caches[].statement` and `sql`, beneath `-- Credentials in this definition are shown as [redacted]; it will not run as is.` in `sql` (with `_EXPORT_AMBIGUOUS_COMMENT` already prefixed `-- `). These definitions cannot execute accidentally: callers must restore the redacted values and deliberately uncomment them before reuse. Before any replacement, a stray unclosed quote or backtick (one that is not part of the password) in either reading hides the definition when the password lies outside one string token of some reading, or an escaped spelling of it (`it''s`, `it\'s`) lies inside no string, comment or identifier of any reading; with nothing unclosed, a password occurrence that touches a quote and that no reading holds inside one string, comment or identifier also hides it (B18, 3.7.0; `_password_outside_literals` looks tokens up by bisect). Since 3.7.1 (K5), three additional checks hide definitions shifted by balanced stray delimiters: `_password_in_quoted_identifier` hides when an identifier holding the password also holds a quote or SQL comment marker (`/*`, `*/`, `--`, `#`) outside the password; `_has_stray_apostrophe` (evaluated on every active backslash reading, skipping opposite quotes strictly inside closed string tokens such as `"it's fine"`, comments, identifiers, password bytes, and literal introducers `x`/`b`/`n`/`_charset` only when directly opening a string token after code) and `_has_adjacent_strings` hide when the password sits in code outside strings/comments/identifiers; and `_password_between_strings` hides when the password sits in a non-runnable code token between a string token and a string or quote-bearing comment token (such as punctuation-bearing shifted literals or shifted `--` comments).
-- Multi-tier topology and topology consent (`myflames/topology_links.py`, `myflames/connection_groups.py`): `discover_readyset_topology` (`@grouped_read` `readyset.read_status`), `discover_proxy_backends` (`@grouped_read` `proxysql.read_status`) and `discover_database_tiers` (`@grouped_read` `cluster.attach_topology_tiers`, `@grouped_read` `replication.read_status` with `topology_tiers=True`) assemble end-to-end `ProxySQL -> Readyset -> MySQL/MariaDB (Standalone, Replicas, or Galera/PXC/InnoDB Cluster)` topologies across `Readyset`, `ProxySQL`, `Replication` and `Cluster`, with `Use <connection>` switching and cross-place navigation (`Open Readyset`, `Open ProxySQL`, `Open Replication`, `Open Cluster`). Only saved connections in the same non-empty `group` as the connection in use (`connection_groups.members(profiles, current)`, never the connection in use itself, and none when unsaved, ungrouped, or when the request edited any `ENDPOINT_FIELDS` of the saved profile) may be opened with saved passwords (`open_profile` from `replication.profile_opener`, guarded by `GroupScope.opener` and `conn._login_guard = login_consent` before every client login: each statement of a probe starts its own client login, and if either connection's topology, the target's endpoint or its saved password changes before a statement, `ProfileReadError` stops the rest of that probe and the member is reported in `connection_group.read` as `not_reached`, while an attempt that already started a login keeps its attempt slot). `_filter_tier_candidates` considers every consenting topology member with a host (excluding known local and peer database endpoints), never filtering or probing outside the topology by connection name or port. Up to `PROFILE_READ_LIMIT` (6) consenting saved connections with a saved password (`remember_password` or `has_saved_password`) are probed per read within `PROFILE_BUDGET_S` (5.0 s, with `QUERY_TIMEOUT_S` 2 s per query; `_ProbeBudgetConnection` caps every statement, including optional reads and Readyset listener copies while clearing `_held_lease`, `_legacy_lease` and `_defaults_file_path` on the copy, to the remaining budget; `_probe_cache` keeps `CACHE_SIZE` 64 LRU entries keyed by connection fingerprint with no TTL, and `_probe_attempts` caps distinct per-process `(profile_id, fingerprint)` checks at `ATTEMPT_LIMIT` 128). In `_probe_connection`, if the initial `SELECT @@version_comment` fails and ProxySQL Admin identification does not match, `SELECT @@version_comment` is retried once and fails the probe without reading database variables or publishing identity if the retry also fails; standard database probes wrap the connection in `dbops.TargetEvidenceConnection` so identity variables, `server_uuid` and `wsrep_gcomm_uuid` are read in one bound session (refusing and recording nothing when packets disagree), read `wsrep_provider` alongside `wsrep_on` using `server_info.galera_enabled` (recognizing Percona XtraDB Cluster 8.0 and 8.4 without probing `mysql.wsrep_cluster_members` on disabled MariaDB), and record both `server_uuid` and `wsrep_node_uuid` on database probes (clearing old server evidence when `server_uuid` changes). A probe that times out or hits the read budget stays cached as a failure in `_probe_cache` only when it used its own time budget (sent statements and ran at least `PROFILE_BUDGET_S - QUERY_TIMEOUT_S`, letting later requests reach healthy peers listed after it), whereas a probe stopped before sending or cut short by the shared request budget in less than `PROFILE_BUDGET_S - QUERY_TIMEOUT_S` drops its cache entry and `_probe_attempts` slot so it stays retryable on a later read within `PROFILE_READ_LIMIT` and `PROFILE_BUDGET_S`; cached entries can be evicted from the 64-entry `_probe_cache` LRU (successes before failures), while `_probe_attempts` retains a kept fingerprint's attempt slot for the process so LRU eviction does not allow another login for that fingerprint. When a fresh Galera or PXC membership view (started strictly after the cached probe, ignoring remote loopback hints, ambiguous multi-UUID endpoints and plain MySQL `server_uuid` hints) reports a single contrary UUID for a cached Galera/PXC peer, `probe_saved_profiles` invalidates that entry (`reprobe=True`) and re-probes it within the same request's original `PROFILE_BUDGET_S`, `PROFILE_READ_LIMIT` and existing `_probe_attempts` slot, recording `disputed_uuid` so repeated contradictions with that same UUID do not trigger another login; alternating or new contrary UUIDs can trigger additional re-probes, capped per process at `REPROBE_LIMIT` (2) re-probes per `(profile_id, fingerprint)` in `_probe_reprobes` (even if the cache entry is discarded after a shared-budget cutoff or evicted from `_probe_cache`), on top of `PROFILE_READ_LIMIT` and `PROFILE_BUDGET_S` (`discover_database_tiers` also retires contrary cached entries for excluded direct peers without logging in so the next eligible read can verify them). Each topology member's outcome (`read`, `failed`, `not_reached`) is recorded through `record_read` into `report["connection_group"]["read"]`, while probe notes (`probe_note`, `safe_problem`) use fixed wording and never include SQL text, credentials or raw client error text. ProxySQL probe rows carry `status_source` (`"runtime"` or `"config"`), and `build_readyset_topology` leaves `proxysql_nodes[].backend_status` `null` when `status_source == "config"` so config-only rows show `"Not read"` and never draw a running link; in `upstreams`, an unknown `active_cdc` remains `null` (rendered `"Not read"`, never `false`/`"No"`), and a fallback CDC row built from `CDC Server` when `upstream_servers` is empty leaves `health` `null` (`"Not read"` on the topology card) rather than inferring host health from the aggregate `Database Connection`; async replica peers matched by replication channel host/port set `evidence: "channel_source"` while UUID matches set `evidence: "server_uuid"`, and `matchEvidenceLabel` labels only `server_uuid` as `"Verified"` (`"Verified connection"` / `"Verified engine"`), rendering `"Matched by address"` for `channel_source`, `endpoint`, `hostname_port` and `mysql_servers`. Both `match_database_endpoint` and `_database_matches_target` reject an address match when both sides report non-empty, non-nil UUIDs that differ (`_contrary_uuid`, where the nil UUID `00000000-0000-0000-0000-000000000000` counts as unreported; Galera and PXC cluster members pass `uuid_field="wsrep_node_uuid"` to `match_database_endpoint`). The Topology place **Map** (`TopologyMap.tsx`, `myflames/topology_group.py`) is a separate static diagram with no stage motion and uses its own labels (`"verified"`, `"server ID match, not verified"`, `"address match, not verified"`, `"State not reported"`); see [Topology: Reads and rolling changes](#topology-reads-and-rolling-changes). ProxySQL `"readyset"` hostgroup comment matching in `discover_database_tiers` only activates when ProxySQL already links to the inspected database tier (`links_db`). Live client footprint (`read_live_client_footprint(conn, performance_schema=None)` in `topology_links.py`, stored at `topology_tiers.live_footprint` on `Cluster` and `Replication` reports) joins `performance_schema.session_connect_attrs a JOIN performance_schema.threads t ON t.PROCESSLIST_ID = a.PROCESSLIST_ID` (tagged `/*myflames:topology*/`, `ATTR_NAME IN ('_program_name', 'program_name', '_client_name')`, `LIMIT 50`) and checks `information_schema.TABLES` for `_readyset._readyset_heartbeat`. ProxySQL's backend connections identify themselves (`program_name` `"proxysql"`); for Readyset only its helper connections do (names starting `READYSET`, such as the shallow refresher, ACL pooler and query sampler), while its ordinary upstream and replication connections send no program name, so seeing no Readyset client does not mean Readyset is not connected. It returns `{known, clients, readyset_connected, readyset_programs, readyset_heartbeat_table, proxysql_connected, notes}`: `known` is `True` when `performance_schema` is not `False` and the attribute query succeeded (`False` when `performance_schema` is `False` or the query failed, in which case `notes` carries `"The live client footprint is unknown because Performance Schema is off or its connection attributes could not be read."`), and `clients` lists `{"program": <ATTR_VALUE>, "host": <PROCESSLIST_HOST>}` for each matching session (also used by `connection_groups.describe` to suggest matching saved connections with evidence `address_named_by_this_server`).
+- Multi-tier topology and topology consent (`myflames/topology_links.py`, `myflames/connection_groups.py`): `discover_readyset_topology` (`@grouped_read` `readyset.read_status`), `discover_proxy_backends` (`@grouped_read` `proxysql.read_status`) and `discover_database_tiers` (`@grouped_read` `cluster.attach_topology_tiers`, `@grouped_read` `replication.read_status` with `topology_tiers=True`) assemble end-to-end `ProxySQL -> Readyset -> MySQL/MariaDB (Standalone, Replicas, or Galera/PXC/InnoDB Cluster)` topologies across `Readyset`, `ProxySQL`, `Replication` and `Cluster`, with `Use <connection>` switching and cross-place navigation (`Open Readyset`, `Open ProxySQL`, `Open Replication`, `Open in Topology`). Only saved connections in the same non-empty `group` as the connection in use (`connection_groups.members(profiles, current)`, never the connection in use itself, and none when unsaved, ungrouped, or when the request edited any `ENDPOINT_FIELDS` of the saved profile) may be opened with saved passwords (`open_profile` from `replication.profile_opener`, guarded by `GroupScope.opener` and `conn._login_guard = login_consent` before every client login: each statement of a probe starts its own client login, and if either connection's topology, the target's endpoint or its saved password changes before a statement, `ProfileReadError` stops the rest of that probe and the member is reported in `connection_group.read` as `not_reached`, while an attempt that already started a login keeps its attempt slot). `_filter_tier_candidates` considers every consenting topology member with a host (excluding known local and peer database endpoints), never filtering or probing outside the topology by connection name or port. Up to `PROFILE_READ_LIMIT` (6) consenting saved connections with a saved password (`remember_password` or `has_saved_password`) are probed per read within `PROFILE_BUDGET_S` (5.0 s, with `QUERY_TIMEOUT_S` 2 s per query; `_ProbeBudgetConnection` caps every statement, including optional reads and Readyset listener copies while clearing `_held_lease`, `_legacy_lease` and `_defaults_file_path` on the copy, to the remaining budget; `_probe_cache` keeps `CACHE_SIZE` 64 LRU entries keyed by connection fingerprint with no TTL, and `_probe_attempts` caps distinct per-process `(profile_id, fingerprint)` checks at `ATTEMPT_LIMIT` 128). In `_probe_connection`, if the initial `SELECT @@version_comment` fails and ProxySQL Admin identification does not match, `SELECT @@version_comment` is retried once and fails the probe without reading database variables or publishing identity if the retry also fails; standard database probes wrap the connection in `dbops.TargetEvidenceConnection` so identity variables, `server_uuid` and `wsrep_gcomm_uuid` are read in one bound session (refusing and recording nothing when packets disagree), read `wsrep_provider` alongside `wsrep_on` using `server_info.galera_enabled` (recognizing Percona XtraDB Cluster 8.0 and 8.4 without probing `mysql.wsrep_cluster_members` on disabled MariaDB), and record both `server_uuid` and `wsrep_node_uuid` on database probes (clearing old server evidence when `server_uuid` changes). A probe that times out or hits the read budget stays cached as a failure in `_probe_cache` only when it used its own time budget (sent statements and ran at least `PROFILE_BUDGET_S - QUERY_TIMEOUT_S`, letting later requests reach healthy peers listed after it), whereas a probe stopped before sending or cut short by the shared request budget in less than `PROFILE_BUDGET_S - QUERY_TIMEOUT_S` drops its cache entry and `_probe_attempts` slot so it stays retryable on a later read within `PROFILE_READ_LIMIT` and `PROFILE_BUDGET_S`; cached entries can be evicted from the 64-entry `_probe_cache` LRU (successes before failures), while `_probe_attempts` retains a kept fingerprint's attempt slot for the process so LRU eviction does not allow another login for that fingerprint. When a fresh Galera or PXC membership view (started strictly after the cached probe, ignoring remote loopback hints, ambiguous multi-UUID endpoints and plain MySQL `server_uuid` hints) reports a single contrary UUID for a cached Galera/PXC peer, `probe_saved_profiles` invalidates that entry (`reprobe=True`) and re-probes it within the same request's original `PROFILE_BUDGET_S`, `PROFILE_READ_LIMIT` and existing `_probe_attempts` slot, recording `disputed_uuid` so repeated contradictions with that same UUID do not trigger another login; alternating or new contrary UUIDs can trigger additional re-probes, capped per process at `REPROBE_LIMIT` (2) re-probes per `(profile_id, fingerprint)` in `_probe_reprobes` (even if the cache entry is discarded after a shared-budget cutoff or evicted from `_probe_cache`), on top of `PROFILE_READ_LIMIT` and `PROFILE_BUDGET_S` (`discover_database_tiers` also retires contrary cached entries for excluded direct peers without logging in so the next eligible read can verify them). Each topology member's outcome (`read`, `failed`, `not_reached`) is recorded through `record_read` into `report["connection_group"]["read"]`, while probe notes (`probe_note`, `safe_problem`) use fixed wording and never include SQL text, credentials or raw client error text. ProxySQL probe rows carry `status_source` (`"runtime"` or `"config"`), and `build_readyset_topology` leaves `proxysql_nodes[].backend_status` `null` when `status_source == "config"` so config-only rows show `"Not read"` and never draw a running link; in `upstreams`, an unknown `active_cdc` remains `null` (rendered `"Not read"`, never `false`/`"No"`), and a fallback CDC row built from `CDC Server` when `upstream_servers` is empty leaves `health` `null` (`"Not read"` on the topology card) rather than inferring host health from the aggregate `Database Connection`; async replica peers matched by replication channel host/port set `evidence: "channel_source"` while UUID matches set `evidence: "server_uuid"`, and `matchEvidenceLabel` labels only `server_uuid` as `"Verified"` (`"Verified connection"` / `"Verified engine"`), rendering `"Matched by address"` for `channel_source`, `endpoint`, `hostname_port` and `mysql_servers`. Both `match_database_endpoint` and `_database_matches_target` reject an address match when both sides report non-empty, non-nil UUIDs that differ (`_contrary_uuid`, where the nil UUID `00000000-0000-0000-0000-000000000000` counts as unreported; Galera and PXC cluster members pass `uuid_field="wsrep_node_uuid"` to `match_database_endpoint`). The Topology place **Map** (`TopologyMap.tsx`, `myflames/topology_group.py`) is a separate static diagram with no stage motion and uses its own labels (`"verified"`, `"server ID match, not verified"`, `"address match, not verified"`, `"State not reported"`); see [Topology: Reads and rolling changes](#topology-reads-and-rolling-changes). ProxySQL `"readyset"` hostgroup comment matching in `discover_database_tiers` only activates when ProxySQL already links to the inspected database tier (`links_db`). Live client footprint (`read_live_client_footprint(conn, performance_schema=None)` in `topology_links.py`, stored at `topology_tiers.live_footprint` on `Cluster` and `Replication` reports) joins `performance_schema.session_connect_attrs a JOIN performance_schema.threads t ON t.PROCESSLIST_ID = a.PROCESSLIST_ID` (tagged `/*myflames:topology*/`, `ATTR_NAME IN ('_program_name', 'program_name', '_client_name')`, `LIMIT 50`) and checks `information_schema.TABLES` for `_readyset._readyset_heartbeat`. ProxySQL's backend connections identify themselves (`program_name` `"proxysql"`); for Readyset only its helper connections do (names starting `READYSET`, such as the shallow refresher, ACL pooler and query sampler), while its ordinary upstream and replication connections send no program name, so seeing no Readyset client does not mean Readyset is not connected. It returns `{known, clients, readyset_connected, readyset_programs, readyset_heartbeat_table, proxysql_connected, notes}`: `known` is `True` when `performance_schema` is not `False` and the attribute query succeeded (`False` when `performance_schema` is `False` or the query failed, in which case `notes` carries `"The live client footprint is unknown because Performance Schema is off or its connection attributes could not be read."`), and `clients` lists `{"program": <ATTR_VALUE>, "host": <PROCESSLIST_HOST>}` for each matching session (also used by `connection_groups.describe` to suggest matching saved connections with evidence `address_named_by_this_server`).
 - Action catalog (`available_actions`, `attach_actions`):
   - Every action is always listed as `{id, label, scope, tone, danger, description, enabled, why_not, fix}` (`danger` equals the pre-catalog `tone == "danger"` set `_DANGER_ACTIONS`; `tone` is kept for one release). Server scope sits in `report.actions` (19 actions); row scope sits in `caches[].actions` (`flush_cache`, `drop_cache`), `tables[].actions` (`resnapshot_table`), `proxied_queries[].actions` (`create_cache`), and per allowlist kind in `report.allowlist_actions.{functions,variables,schemas}` (`add_shallow_allowed`, `drop_shallow_allowed`); `report.allowlist_item_actions.{functions,variables,schemas}` is parallel to `shallow_allowlists`, entry `i` the `drop_shallow_allowed` entry computed for item `i`'s name, so one unusable name is disabled with its own reason while the other items stay enabled.
   - Disabled reasons come only from facts read: listener role and schema (`create_cache` requires `port_role == "adapter"` with `not in_readyset_schema`; `shutdown` / `shutdown_reset` require `port_role == "admin"`; `port_role is None` disables `create_cache`, `shutdown` and `shutdown_reset` with `_PORT_NOT_READ` `"Readyset did not show which listener this is."` / `"Refresh; if it persists, check the connection's port."`; port numbers are never used as proof), the one-way cache-DDL listener rule (Readyset does not report `CACHE_DDL_ADDRESS` restrictions ahead of time because `SHOW CACHES` and the other reads succeed there, admin port `6036` sessions always allow cache DDL, and `EXPLAIN CREATE CACHE` is not affected, so myflames usually cannot disable cache-DDL actions in advance and Readyset refuses the statement when sent with the review result showing the refusal; only when a read failed with `"Readyset Cloud UI"` or `"cache-ddl"` does the catalog disable `create_cache`, `flush_all_shallow_caches`, `drop_all_caches`, `drop_all_shallow_caches`, `drop_all_deep_caches`, `drop_all_proxied_queries`, `flush_cache`, `drop_cache`, and allowlist actions with `"This Readyset listener refuses cache DDL."` / `"Run cache changes on the CACHE_DDL_ADDRESS listener or the admin SQL port (default 6036); CREATE CACHE still needs an upstream database selected."`), state (no matching caches, non-shallow cache for `flush_cache`, empty allowlist kind for `drop_shallow_allowed`, `enter_maintenance_mode` offered only when `Status` is `"Online"` and `exit_maintenance_mode` only when `Status` is `"Maintenance Mode"`, Replication `Running` vs `Stopped` vs other), and `"Readyset did not report ..."` when `Status`, `Replication Status`, or `SHOW CACHES` was not read (a failed `SHOW CACHES` also disables `create_cache`: Readyset drops a colliding cache before creating the replacement, so collision detection needs the list). No `GRANT` text or privilege fields are emitted (Readyset does not gate these with per-user privileges). Reported cache, table and database names keep every character the server sent (whitespace inside a quoted table component and literal backticks included); cache names and database names quote that exact form (`_rs_ident_server` never trims or strips a backtick pair), `_rs_table_ident` parses `table` or `schema.table` once and quotes each parsed part once with `_rs_ident_server`, and one lookup (`_find_cache_row`, exact name or query id, no trimming) resolves a cache row for both the catalog and the planner: when a target carries both a name and a query id, both must match the same current row, so a cache whose name or query id changed since it was read is refused with `"That cache changed since it was read. Refresh and try again."` (or `"That change is not offered on this Readyset now. Refresh and try again."` if neither matches). A table row whose name fails `_rs_table_ident` (for example a line break or NUL) gets only that row's `resnapshot_table` disabled (`"Readyset reported a name that cannot be used in a statement."`), a cache row whose exact name cannot be quoted gets its `flush_cache` and `drop_cache` disabled with the same reason, a reported name with Unicode control or format characters (`Cc`/`Cf`; a bidirectional override could visually reorder the reviewed target) gets its row actions disabled with `"Readyset reported a name with control or format characters."` / `"Run this change on Readyset by hand."` (and `create_cache` refuses collisions against a cache with `Cc`/`Cf` characters via `ActionUnavailable`), and the read never fails for any of them. A cache name with a dot is disabled with `"Readyset reported a cache name with a dot, which a statement cannot address unambiguously."` / `"Run this change on Readyset by hand: SHOW CACHES does not show whether the dot is a qualifier."`: `SHOW CACHES` renders the qualified name `` `sales`.`report` `` and the one identifier `` `sales.report` `` both as `sales.report` (extensions.rs:1113 with readyset-sql/src/ast/table.rs:135), and `DROP CACHE` / `FLUSH CACHE` resolve a Relation name only, never a query id, for a named cache (readyset-sql-parsing/src/lib.rs:1687,1716), so neither quoting is provably the right one.
@@ -10678,7 +10718,7 @@ The Readyset place reads a Readyset SQL adapter (`3307`) or Admin SQL (`6036`) l
   - Cache lifecycle: `create_cache` (`CREATE [SHALLOW|DEEP] CACHE [<name>] [WITH (POLICY TTL Ns [REFRESH EVERY Ms], COALESCE Kms, ADAPTIVE, ALWAYS | UNTIL WRITE, CONCURRENTLY)] FROM <query_or_id>;`; `ttl_seconds` bounded `1..31536000`, `refresh_seconds < ttl_seconds`, `coalesce_ms` `1..60000`; duplicate query ID or cache name across shallow/deep adds a warning and typed guard, comparing the identifier the statement names after user-input parsing, so a prequoted `` `name` `` input cannot bypass the collision check; user-typed names containing a dot or Unicode `Cc`/`Cf` characters, including leading or trailing controls, are refused before `EXPLAIN CREATE CACHE` with `"Choose a cache name without dots or control characters."`), `flush_cache` (`FLUSH CACHE <name>;`), `flush_all_shallow_caches` (`FLUSH ALL SHALLOW CACHES;`, typed `"FLUSH ALL SHALLOW CACHES"` when more than 1 shallow cache), `drop_cache` (`DROP CACHE <name>;`, typed cache name for deep caches), `drop_all_caches` (`DROP ALL CACHES;`, takes no scope value; a non-null legacy scope value is refused with `"Use Drop shallow caches or Drop deep caches for a scoped drop."`, typed `"DROP ALL CACHES"`), `drop_all_shallow_caches` / `drop_all_deep_caches` (`DROP ALL SHALLOW|DEEP CACHES;`, typed `"DROP ALL SHALLOW CACHES"` / `"DROP ALL DEEP CACHES"`), `drop_all_proxied_queries` (`DROP ALL PROXIED QUERIES;`, checks `can_manage_caches`, typed `"DROP ALL PROXIED QUERIES"`).
   - Dynamic parameters and allowlists: `set_log_level` (`ALTER READYSET SET LOG LEVEL '<directives>';`), `set_eviction_memory_limit` (`ALTER READYSET SET EVICTION MEMORY LIMIT <bytes>;`, typed `"0"` when 0), `set_eviction_period` (`ALTER READYSET SET EVICTION PERIOD <ms>;`), `enter_maintenance_mode` / `exit_maintenance_mode` (`ALTER READYSET ENTER|EXIT MAINTENANCE MODE;`, typed `"MAINTENANCE MODE"` on enter), `add_shallow_allowed` / `drop_shallow_allowed` (`ALTER READYSET ADD|DROP SHALLOW CACHE ALLOWED FUNCTION|VARIABLE|SCHEMA <ident>;`; shallow allowlists filter only automatic shallow cache creation, while explicit `CREATE SHALLOW CACHE` and query hints are not affected; typed allowlist names are parsed once before duplicate/existence checks and stored as the parsed identifier in `expect.item`, so `` `now` `` matches `NOW` while a name supplied by a server row keeps its literal backticks; the catalog gate and the planner resolve one kind from the request with `_allowlist_kind`, and a request whose `kind` and `allow_kind` fields disagree across target and value is refused with `"The target and the value name different allowlist kinds. Pass one kind and try again."`), `flush_privileges` (`ALTER READYSET FLUSH PRIVILEGES;`).
   - Tables, replication and admin shutdown: `resnapshot_table` (`ALTER READYSET RESNAPSHOT TABLE `[`schema`.]`table`;`, typed table name; warns that base-table reset drops dependent deep caches so cache DDL should be exported beforehand), `add_tables` (`ALTER READYSET ADD TABLES ...;`), `stop_replication` / `start_replication` (`ALTER READYSET STOP|START REPLICATION;`, typed `"STOP REPLICATION"` on stop), `set_replication_position` (`ALTER READYSET SET REPLICATION POSITION '<pos>';`, typed `"SET REPLICATION POSITION"`), and Admin-only `shutdown` / `shutdown_reset` (`ALTER READYSET SHUTDOWN [RESET];`, typed `"SHUTDOWN"` / `"SHUTDOWN RESET"`).
-- Endpoints and Workspace: `POST /api/live/readyset` (passes `_topo_args()` to `@grouped_read` `readyset.read_status` and calls `finish_read` to populate `report["connection_group"]`), `/api/live/readyset/explain-cache`, `/api/live/readyset/export-caches`, `/api/live/readyset/plan` and `/api/live/readyset/action`; Workspace (`ReadysetPlace.tsx`, `ReadysetTopology.tsx`, `TopologyTiers.tsx`, `CatalogActions.tsx`, `ConnectionGroupBar.tsx`, `readysetApi.ts`, `readyset.css`, lazy-loaded right after `ProxySQL` with sidebar mute `"This connection is not a Readyset instance"`): summary line showing `"port not read"` when `port_role` is `null` and `"caches not read"` when `SHOW CACHES` failed; expandable `Findings` above the tiles with `Details` / `Hide details` toggle and `Show in <tab>` jump button; four summary tiles (`Cached share` and `Shallow hit rate`, showing `"No traffic yet"` when counts read zero vs `"Not read"` when unread; `Active caches`, showing `"Not read"` when `SHOW CACHES` failed; `Base replication`, showing `"Not read"` as its value when `replication.status` is unreported/`"Unknown"`, `"problem"` tone and any `replication_error` finding title regardless of status, `"Not replicating"` when `Stopped`, or `"Tables not read"` when `SHOW READYSET ALL TABLES` failed and consume lag is null, with `.readyset-tiles + .readyset-tab-body` spacing); tabs `Topology` (`ConnectionGroupBar` above `ReadysetTopologyDiagram`, re-reading `/api/live/readyset` after a topology change, plus **Active client connections** below while the **Upstream database servers** table is removed because its fields live in the upstream card's inspector), `Caches` (count omitted and empty state `"Caches not read"` when `SHOW CACHES` failed), `Proxied`, `Tables` (count omitted and empty state `"Tables not read"` when `SHOW READYSET ALL TABLES` failed; `"Not read"` in the replication bar when `replication.status` is unreported/`"Unknown"`), `Parameters`, plus `CreateCacheSheet` and `ExportCachesSheet`. `ReadysetTopologyDiagram` uses `TopologyTiers.tsx` with the Cluster card anatomy (role badge, `"Port not read"` when `port_role` is `null`, name, address only when it differs from the name on database/peer cards, product and version, state mark, one flow line showing `"Caches not read"` when `SHOW CACHES` failed, `"This connection"` last), labelled tier rows (`ProxySQL routing tier`, `Readyset cache engine`, `Upstream database tier`, peers/replicas) with `Open ProxySQL`, `Open Cluster` and `Open Replication` jumps beside them, vertical stem links with screen-reader-accessible label plates beside the line (ProxySQL link running only on reported `ONLINE` `backend_status` and `"unread"` when `backend_status` is `null`, including config-only rows; Readyset replication link showing `"Replication error"` (`"error"`) on `last_error`, `replication_error` finding, or literal `"Error"` regardless of `Replication Status`, `"Replication stopped"` (`"stopped"`) on `"Stopped"`, `"Replication disabled · query fallback"` (`"stopped"`) on `"Disabled"`, `"CDC replication (<mode>) & query fallback"` (`"running"`) only on `"Running"` without an error, and `"Replication not read"` (`"unread"`) when unreported or `"Unknown"`), unknown `active_cdc` and missing fallback CDC `health` reading `"Not read"`, `Verified connection` / `Verified engine` shown only for `server_uuid` evidence and `Matched by address` / `Engine (matched by address)` for address and `channel_source` matches, down active CDC upstreams and problem ProxySQL/peer cards drawn detached, `Use <connection>` only when the backend set `profile_id` under topology consent (never from a browser address match), keeping the three-tier lab topology within the `480 px` height budget at `1440 px` (`readyset.css`, `readyset.mjs`) with zero horizontal overflow at `720 px`. Every server, row and allowlist action uses the shared `ActionGroup` (`CatalogActions.tsx`), keeping disabled buttons visible and focusable (`aria-disabled`, the reason and fix as a hidden `aria-describedby` description that click, Enter or Space also opens as a `WhyDisabled` message) and disabling all actions with one `changeBlock` line for another connection's report, a failed read, paused reads, the write policy or a read-only connection; `CreateCacheSheet` and input prompts re-check their catalog entry on every render before submitting. Tests: `test/test_readyset.py`, `test/test_topology_links.py`, `test/test_connection_groups.py`, `apps/workspace/test/readyset.mjs` (fixtures from `apps/workspace/test/readyset-fixtures.py`), `apps/workspace/test/topology-groups.mjs`, and live Docker matrix `scripts/readyset-matrix.sh`.
+- Endpoints and Workspace: `POST /api/live/readyset` (passes `_topo_args()` to `@grouped_read` `readyset.read_status` and calls `finish_read` to populate `report["connection_group"]`), `/api/live/readyset/explain-cache`, `/api/live/readyset/export-caches`, `/api/live/readyset/plan` and `/api/live/readyset/action`; Workspace (`ReadysetPlace.tsx`, `ReadysetTopology.tsx`, `TopologyTiers.tsx`, `CatalogActions.tsx`, `ConnectionGroupBar.tsx`, `readysetApi.ts`, `readyset.css`, lazy-loaded right after `ProxySQL` with sidebar mute `"This connection is not a Readyset instance"`): summary line showing `"port not read"` when `port_role` is `null` and `"caches not read"` when `SHOW CACHES` failed; expandable `Findings` above the tiles with `Details` / `Hide details` toggle and `Show in <tab>` jump button; four summary tiles (`Cached share` and `Shallow hit rate`, showing `"No traffic yet"` when counts read zero vs `"Not read"` when unread; `Active caches`, showing `"Not read"` when `SHOW CACHES` failed; `Base replication`, showing `"Not read"` as its value when `replication.status` is unreported/`"Unknown"`, `"problem"` tone and any `replication_error` finding title regardless of status, `"Not replicating"` when `Stopped`, or `"Tables not read"` when `SHOW READYSET ALL TABLES` failed and consume lag is null, with `.readyset-tiles + .readyset-tab-body` spacing); tabs `Topology` (`ConnectionGroupBar` above `ReadysetTopologyDiagram`, re-reading `/api/live/readyset` after a topology change, plus **Active client connections** below while the **Upstream database servers** table is removed because its fields live in the upstream card's inspector), `Caches` (count omitted and empty state `"Caches not read"` when `SHOW CACHES` failed), `Proxied`, `Tables` (count omitted and empty state `"Tables not read"` when `SHOW READYSET ALL TABLES` failed; `"Not read"` in the replication bar when `replication.status` is unreported/`"Unknown"`), `Parameters`, plus `CreateCacheSheet` and `ExportCachesSheet`. `ReadysetTopologyDiagram` uses `TopologyTiers.tsx` with the Cluster card anatomy (role badge, `"Port not read"` when `port_role` is `null`, name, address only when it differs from the name on database/peer cards, product and version, state mark, one flow line showing `"Caches not read"` when `SHOW CACHES` failed, `"This connection"` last), labelled tier rows (`ProxySQL routing tier`, `Readyset cache engine`, `Upstream database tier`, peers/replicas) with `Open ProxySQL`, `Open in Topology` (opening Topology's Cluster tab) and `Open Replication` jumps beside them, vertical stem links with screen-reader-accessible label plates beside the line (ProxySQL link running only on reported `ONLINE` `backend_status` and `"unread"` when `backend_status` is `null`, including config-only rows; Readyset replication link showing `"Replication error"` (`"error"`) on `last_error`, `replication_error` finding, or literal `"Error"` regardless of `Replication Status`, `"Replication stopped"` (`"stopped"`) on `"Stopped"`, `"Replication disabled · query fallback"` (`"stopped"`) on `"Disabled"`, `"CDC replication (<mode>) & query fallback"` (`"running"`) only on `"Running"` without an error, and `"Replication not read"` (`"unread"`) when unreported or `"Unknown"`), unknown `active_cdc` and missing fallback CDC `health` reading `"Not read"`, `Verified connection` / `Verified engine` shown only for `server_uuid` evidence and `Matched by address` / `Engine (matched by address)` for address and `channel_source` matches, down active CDC upstreams and problem ProxySQL/peer cards drawn detached, `Use <connection>` only when the backend set `profile_id` under topology consent (never from a browser address match), keeping the three-tier lab topology within the `480 px` height budget at `1440 px` (`readyset.css`, `readyset.mjs`) with zero horizontal overflow at `720 px`. Every server, row and allowlist action uses the shared `ActionGroup` (`CatalogActions.tsx`), keeping disabled buttons visible and focusable (`aria-disabled`, the reason and fix as a hidden `aria-describedby` description that click, Enter or Space also opens as a `WhyDisabled` message) and disabling all actions with one `changeBlock` line for another connection's report, a failed read, paused reads, the write policy or a read-only connection; `CreateCacheSheet` and input prompts re-check their catalog entry on every render before submitting. Tests: `test/test_readyset.py`, `test/test_topology_links.py`, `test/test_connection_groups.py`, `apps/workspace/test/readyset.mjs` (fixtures from `apps/workspace/test/readyset-fixtures.py`), `apps/workspace/test/topology-groups.mjs`, and live Docker matrix `scripts/readyset-matrix.sh`.
 
 ### Users and roles: privileges, accounts
 
@@ -11609,18 +11649,25 @@ export functions.
 
 ### Topology: Reads and rolling changes
 
-Galera's Cluster place uses this same saved-topology consent boundary for its
+The cluster view (`ClusterPlace.tsx`, inside Topology's **Cluster** tab on a
+topology in use, or as the whole **Topology** place on a single server) uses
+this same saved-topology consent boundary for its
 [peer read](#galera-peer-read-and-configuration-findings) and
 [Recovery advisor](#galera-recovery-endpoints-and-host-commands). These have
 separate endpoints and schemas: `galera-peers-1.0`, `galera-window-1.0` and
 `galera-recovery-1.0` (files listed under the recovery contract). Opening
-the Topology place or refreshing all Server views does not start Cluster's peer read
-or health window. Recovery is topology-only. The health window reads only the
-connected node; it is not a per-node topology sample. Node access stores SSH
-links per saved member without expanding topology consent to discovered hosts.
+Topology on a non-cluster topology (default **Map**), viewing any non-cluster
+tab, or refreshing all Server views does not start Cluster's peer read or health
+window; opening Topology on a cluster topology (default **Cluster**) or on a
+single server opens the cluster view on screen and starts them once per
+connection on an available Galera/PXC report. Recovery is topology-only. The
+health window reads only the connected node; it is not a per-node topology
+sample. Node access stores SSH links per saved member without expanding
+topology consent to discovered hosts.
 
 Read-only topology inspection (`map`, `members`, `parameters`,
-`accounts`, `plugins`) and sequential rolling global parameter changes over
+`accounts`, `plugins`), cluster inspection and host actions (`cluster` and
+`actions` tabs), and sequential rolling global parameter changes over
 explicitly saved topologies. Modules: `myflames/topology_group.py`
 (`read_group`, `compare_plugins`, `parse_mysql_gtids`, `subtract_mysql_gtids`,
 `count_mysql_gtids`, `parse_mariadb_gtids`, `mariadb_behind`),
@@ -11632,10 +11679,11 @@ explicitly saved topologies. Modules: `myflames/topology_group.py`
 (`value_truncated`), `myflames/variables.py` (`_SensitiveAudit`),
 `myflames/connection_groups.py`, `myflames/accounts_api.py`
 (`_group_login_guard`), `myflames/dbops.py` (`_URL_SECRET`,
-`audit_object_matches`), `myflames/ui.py`, and workspace `TopologyPlace.tsx`,
-`TopologyMap.tsx`, `RollingChangeSheet.tsx`, `rollingRuns.ts`,
-`GroupDriftTable.tsx`, `topologyApi.ts`, `topology-place.css`, `Audit.tsx` (plus
-`Connections.tsx`, `GroupEditorSheet.tsx`, `Sidebar.tsx`, `main.tsx`). Schemas:
+`audit_object_matches`), `myflames/ui.py`, and workspace `TopologyPlace.tsx`, `TopologyClusterActions.tsx`,
+`ClusterPlace.tsx`, `ClusterRecovery.tsx`, `TopologyMap.tsx`,
+`RollingChangeSheet.tsx`, `rollingRuns.ts`, `GroupDriftTable.tsx`,
+`topologyApi.ts`, `topology-place.css`, `Audit.tsx` (plus `Connections.tsx`,
+`GroupEditorSheet.tsx`, `Sidebar.tsx`, `main.tsx`). Schemas:
 `docs/schemas/topology-group-1.0.json`,
 `docs/schemas/topology-change-plan-1.0.json` and
 `docs/schemas/topology-change-1.0.json` (plus `action-progress-1.0` via
@@ -12366,28 +12414,306 @@ logs in.
   preceding quotes and executable comments; the latter two scans leave empty
   literals alone.
 
-**Workspace place (`TopologyPlace.tsx`, `TopologyMap.tsx`,
-`RollingChangeSheet.tsx`, `rollingRuns.ts`, `GroupDriftTable.tsx`,
-`topologyApi.ts`, `topology-place.css`, `Audit.tsx`, `Sidebar.tsx`,
-`main.tsx`)**:
+**Workspace place (`TopologyPlace.tsx`, `TopologyClusterActions.tsx`,
+`ClusterPlace.tsx`, `TopologyMap.tsx`, `RollingChangeSheet.tsx`,
+`rollingRuns.ts`, `GroupDriftTable.tsx`, `topologyApi.ts`,
+`topology-place.css`, `Audit.tsx`, `Sidebar.tsx`, `main.tsx`)**:
 
 - Sidebar item `"Topology"` (`place: "topology"`, icon `"topology"`) right
   after `"Workload"`, lazy-mounted in `main.tsx` on first visit and wrapped in
-  `ViewOnScreenContext`. `Audit.tsx` maps `'topology.variable': "Rolling
-  parameter change"` in `OPERATIONS`.
-- Connection states (`NonGroupState` and Topology):
-  1. No connection (`!connection.host && !connection.profile_id`): EmptyState
-     asking to connect to a server.
-  2. Unsaved connection (`!connection.profile_id`): EmptyState `"Save this
-     connection to add it to a topology."`
-  3. Saved connection in a topology (`savedGroup`): EmptyState `"This connection
-     is in topology <name>."` with **Open topology `<name>`**
-     (`onOpenGroup`).
-  4. Saved connection not in a topology: note, **New topology…** (`onNewGroup`
-     opening `GroupEditorSheet` in create mode with this connection ticked),
-     and `ConnectionGroupBar`.
-  5. Topology (`connection.group_name`): segmented tabs **Map**,
-     **Members**, **Parameters**, **Accounts**, **Plugins** (default **Map**).
+  `ViewOnScreenContext`. Topology is the one home of cluster work: its sidebar
+  item carries `clusterBadge` (`placeBadges.topology`, derived by `clusterNav`
+  from `shownClusterReport` for `clusterRequest`: problem count or `"to watch"`
+  from the last cluster read of the connection the Cluster tab reads, nothing
+  before a read or when `kind: "none"`, and Topology is never muted or greyed).
+  `Audit.tsx` maps `'topology.variable': "Rolling parameter change"` in
+  `OPERATIONS`.
+- **Single-server state (`!connection.group_name`)**:
+  1. No connection (`!connection.host && !connection.profile_id`): `EmptyState`
+     asking to connect to a server (`"No connection"`).
+  2. Connected single server (`connection.host || connection.profile_id`, when
+     `renderCluster` is provided): Topology renders `ClusterPlace` directly as
+     the whole Topology place (`id: "cluster"`, `title: "Topology"`,
+     `tabs: null`, Cluster's own sections **Overview**, **Nodes**/**Members**
+     and **Routers** in the title row), showing the cluster this server belongs
+     to as this server sees it (or `"Not part of a cluster"`, reading once via
+     `useOpenRead` when Topology first comes on screen). Above it,
+     `SingleServerLead` (`p.topology-lead[data-testid="topology-lead"]`) names
+     the saved topology when saved in one (`"A single server, saved in topology
+     <name>. Use the topology to read every member, compare them and run
+     cluster actions."` with **Use topology `<name>`**), says `"A single server
+     that is not saved. Save it to add it to a topology."` when unsaved, or
+     renders nothing for a saved connection in no topology so the cluster
+     view's own `ConnectionGroupBar` offers to create one (with the saved
+     connections it found for the same cluster). (`NonGroupState` keeps its
+     fallback screens only when `renderCluster` is omitted.)
+- **Topology in use (`connection.group_name`) and adaptive tab model**:
+  - **Tabs (`TABS`)**: `PlaceTab = TopologySection | "cluster" | "actions"`
+    (`TopologyTab`): **Cluster** (`"cluster"`), **Map** (`"map"`), **Members**
+    (`"members"`), **Cluster actions** (`"actions"`), **Parameters**
+    (`"parameters"`), **Accounts** (`"accounts"`), **Plugins** (`"plugins"`).
+  - **Kind resolution order (`clusterKind`)**:
+    1. A cluster the saved identities name (`savedTopologyCluster(clusterData,
+       topologyName)`): if every saved database member agrees
+       (`topologyCluster`), that decides the kind; otherwise members with
+       cluster evidence (`memberCluster`) must agree on `kind`, `field`
+       (`wsrep_cluster_uuid`, `gr_group_name`, `cluster_id`, `clusterset_id`)
+       and `value`, while members without cluster evidence (`unnamed`: a
+       ProxySQL or Readyset member, an async replica, or a node never read)
+       neither decide nor block the kind.
+    2. Last cluster read (`liveClusterKind` in `main.tsx` from
+       `shownClusterReport` matching `connectionKey(clusterRequest)` when
+       `available`: `"clusterset"` for InnoDB Cluster with `clusterset`, else
+       `report.kind`). `"none"` names only the member the Cluster tab reads (a
+       replica or a proxy can report it inside a cluster topology), so it never
+       decides the topology's kind.
+    3. Map read (`reports["${key}:map"]?.map`: first cluster matching
+       `MAP_KINDS`: `"galera"`, `"pxc"`, `"innodb_cluster"`,
+       `"group_replication"`).
+    4. Last, `"replication"` when no member names a cluster and at least one
+       records `source_uuids`: any live or Map read that finds a cluster
+       overrules it.
+  - **Known not a cluster (`knownNotCluster`)**: the kind is `"replication"`,
+    or the Map read proves it (`mapSaysNone`): no cluster, and every database
+    member (`role` other than `proxy` and `cache`) has `outcome: "read"` and
+    role `replica`, `source` or `standalone`, roles the group read gives only
+    to a server in neither Group Replication nor Galera
+    (`topology_group.py`). A Map read that failed on any database member (the
+    nodes of a stopped cluster, say) proves nothing, so the **Cluster** tab
+    and **Recovery** stay reachable during an outage.
+  - **Tab list and order by kind**:
+    - Cluster (`galera`, `pxc`, `innodb_cluster`, `group_replication`,
+      `clusterset`, per `hasClusterActions`): **Cluster**, **Map**, **Members**,
+      **Cluster actions**, **Parameters**, **Accounts**, **Plugins** (default
+      **Cluster**).
+    - Unknown kind (never read, neither `knownCluster` nor `knownNotCluster`):
+      **Map**, **Members**, **Cluster**, **Parameters**, **Accounts**,
+      **Plugins** (**Cluster** stays one click away before any read, with no
+      **Cluster actions** tab; default **Map**).
+    - Non-cluster (`knownNotCluster`): **Map**, **Members**, **Parameters**, **Accounts**,
+      **Plugins** (default **Map**; if the user is on **Cluster**, i.e.
+      `chosenTab === "cluster"`, the **Cluster** tab remains visible while
+      chosen so the view can explain `"Not part of a cluster"`).
+  - **Render-time tab state**: `chosenTab`, `firstDefault` and `clusterKept`
+    are state adjusted during render (React's "adjust state while rendering"
+    pattern), never refs written in render or effects that run a commit late,
+    so no read starts and no view mounts on a tab the place is leaving. Each
+    adjustment sets the state for the next render and the local value
+    (`chosenTab`, `firstDefault`, `clusterKept`, over `chosenState`,
+    `firstDefaultState`, `clusterKeptState`) for the rest of the same render,
+    which never reads the value it replaced:
+    - The topology's name (`connection.group_name`, `seenName`) changing (to
+      another topology, a renamed one, or a single server) clears `chosenTab`,
+      `firstDefault` and `clusterKept` in the switching render. An edit of the
+      topology's members keeps the tab and the default (same name; the key
+      effect marks its read tabs `tried`).
+    - **Recovery** is open for one `recoveryKey` (`recoveryFor`): the
+      connection's endpoint (`endpointKey`), the topology's name and its
+      membership, without the write safety `reportKey` carries, so a safety
+      change (the saved list read again or failing on window return) never
+      unmounts the advisor, whose unmount cancels a host command it runs.
+      Another key (another topology, or an edit of this one's members, which
+      Recovery collected for the old membership) never shows
+      `ClusterRecovery`, from the first render that has it, so no collect
+      starts for it.
+    - A `tabRequest` whose `n` differs from `answered` sets `answered` and
+      `chosenTab` in the render that sees it. A request for a tab this
+      topology does not show then (`tabShown`: Cluster actions on a topology
+      whose kind is not read yet) sets `chosenTab` back to `null`, so a later
+      read that brings the tab never moves the user. The selection and the
+      inspector reset only when the resolved tab differs from the tab shown
+      (`shownTab`), so a dropped request keeps them; Back to the Map from the
+      Cluster tab a card opened selects that card again (`focusCard`).
+    - **Fixed default on first show**: `firstDefault` records the kind's
+      default (`kindDefault`: **Cluster** for a known cluster, else **Map**)
+      the first time the topology comes on screen (`onScreen && isGroup`). A
+      kind learned later (for instance from the Map read) updates the tab
+      list and order, never moving the user off the tab they are reading
+      (`defaultTab` keeps `firstDefault` while `tabShown` allows it).
+  - **Cluster tab (`ClusterPlace.tsx`)**: `clusterTab` is the Cluster tab
+    being the place's tab; `clusterActive` is that while Topology is on
+    screen. `ClusterPlace` mounts only once `clusterActive` (never while
+    Topology is hidden), records `clusterKept = reportKey`, and stays mounted
+    in `<div className="topology-place is-cluster" hidden={!clusterTab}>` with
+    `ViewOnScreenContext` set to `clusterActive`, so switching to another
+    Topology tab and back keeps it mounted, hidden and reading nothing
+    (preserving peers, health window, selection, ClusterSet zoom and running
+    actions). `TopologyPlace` passes `{ id: "cluster", title: "Topology",
+    tabs: clusterTab ? groupTabs : null, lead: clusterTab ? runBanner : null,
+    onClusterActions, onRecover }` (`onClusterActions` only while `showActions`
+    is true; `onRecover` on Galera, PXC and unknown-kind topologies), keeping
+    Topology tabs in the header and rendering
+    Cluster's sections (**Overview**, **Nodes**/**Members**, **Routers**) in
+    `.cluster-framed-sections`; the hidden topology layout drops its own
+    `controls` meanwhile, so one "Topology sections" control exists at a time.
+    A cluster view mounted again (another topology, a membership edit while
+    hidden, single server and back) reads again on mount only when the shared
+    cluster report of its connection predates the last topology edit:
+    `main.tsx` stamps the shared report with the `groupRevision` it was read
+    at (`clusterShared.revision`, passed as `reportRevision`), and
+    `ClusterView` starts `seenGroupRevision` there; a report already read at
+    the current revision (Server's Refresh all, say) stands. A read still on
+    its way when the topology is saved answers for the old members:
+    `groupSaved` calls `nextGeneration("cluster")` before it bumps
+    `groupRevision`, so the view's own read and Refresh all's are dropped
+    (`latestGeneration`) instead of being stamped with the new revision.
+  - **Rolling change banner (`runBanner`)**: the running or finished rolling
+    change's banner, with **Show** reopening its sheet (and **Stop**), shows on
+    every layout of the place: above the topology tabs' content, above the
+    Cluster tab's content (`frame.lead`), and above a single server's cluster
+    view, which also renders the sheets.
+  - **Cluster actions tab (`TopologyClusterActions.tsx`)**: shown on cluster
+    topologies only (`showActions`). Together with per-node **Node actions**
+    (`MemberActionsSection`) in the **Map** and **Members** inspectors, this tab
+    is the only place where cluster service commands (**Rolling restart…**,
+    **Bootstrap Primary…**, and per-node **Restart…**, **Stop…**, **Start…** /
+    **Start / Rejoin…**) and **Recovery** (**Recover a stopped cluster…**) run.
+    Home's **Connections** area (`ConnectionsGrid`, `ConnectionsStack`,
+    `TopologyInspector` via `onClusterActions` -> `main.tsx`
+    `onGroupClusterActions`, which uses the topology first with
+    `allow_unreachable: true` and `probe_members: true` when it is not in use)
+    and Topology's **Cluster** tab (`ClusterPlace.tsx`) do not run cluster
+    service commands directly: on a topology in use, the **Cluster** tab
+    replaces the member inspector's `"Host service"` group and the overview's
+    `"Host service · the whole cluster"` row with a **Service commands** section
+    in the member inspector and `"Service commands · the whole cluster"` on the
+    overview, and replaces the failed state's **Bootstrap Primary…** button with
+    **Cluster actions…** when the **Cluster actions** tab is shown (all via
+    `frame.onClusterActions`, cleared when the report is `stale`). **Recovery
+    advisor…** (Galera and PXC when the component is non-Primary or peers are
+    unread) and the failed state's **Recover a stopped cluster…** use
+    `frame.onRecover`, which `TopologyPlace` passes on Galera, PXC and
+    unknown-kind topologies (`galeraKind || (!knownCluster && !knownNotCluster)`,
+    never on InnoDB Cluster or Group Replication): it switches to **Cluster
+    actions** when that tab is shown and opens `ClusterRecovery` over the tab on
+    screen, does nothing while the place is paused (`disabled`, when both
+    buttons are disabled too), and stays available on a never-read stopped
+    cluster whose failed state offers **Recover a stopped cluster…** and no
+    **Cluster actions…** because there is no **Cluster actions** tab yet.
+    `"Changes · the whole cluster"` (SQL changes)
+    stays in the **Cluster** tab, and a single server (no topology) shows no
+    service commands in the cluster view (single-server service actions live in
+    Home's Server connection inspector and **Server > Setup > Service**).
+    Reads nothing from any database or SSH server; `loadMeta` loads only saved
+    metadata (`sshConnections()` +
+    `remoteAccessList()`) when Topology comes on screen on a group (or on
+    `profiles` change) and on explicit Refresh/Retry. Header shows the cluster
+    kind label (`CLUSTER_LABEL[kind]`), optional cluster name, cluster node
+    count (`nodes.length`), optional non-node count (`others.size`),
+    optional `"N not read yet"` with **Read the Map**
+    (`data-action="topology-read-map"`, switching to the Map tab, whose read
+    tells them apart), and readiness (`topologyReadiness` over the nodes and
+    the members not read yet, skipping known non-nodes; the whole-cluster
+    Read-only check asks the same members, never a skipped ProxySQL or
+    Readyset member: `"Remote management on
+    all N members"` or `"Remote management on N of M members"` with **Link SSH
+    hosts in Connections** when incomplete). **Whole cluster** (Galera and
+    PXC): **Rolling restart…** and **Bootstrap Primary…**
+    (`topologyRemoteActions` over `nodes`, blocked like every command here by
+    the shell's write policy (`WritePolicyContext` around `TopologyPlace`:
+    settings still loading or unreadable), disabled while any member is not
+    read yet: `"Not known yet whether these members are cluster nodes: …"`;
+    the runner (`useTopologyActions`) plans them on a node, never on a
+    ProxySQL, Readyset or replica member). While a plan's review sheet is
+    open, its Confirm waits (`RemoteActionSheet` `blocked`) when the write
+    policy blocks writes or when the plan's basis changed (`planBasis` in
+    `remoteInline.tsx`: the target's `connectionKey`, so its saved id,
+    endpoint, TLS settings, SSH route, safety and topology, plus Topology's
+    `recoveryKey` passed as `basisScope`, the topology's endpoint and
+    membership): `"The saved connection or the topology changed after this
+    plan was made. Close it and plan again."`. Home's Server connection
+    inspector applies the same basis check to its own sheet. The backend
+    refuses such a run either way (`remote_actions.py` `endpoint_changed`,
+    `topology_changed`, `policy_changed`).
+  - **Cluster membership (`clusterMembership(data, name, kind, map)`)**: a
+    ProxySQL or Readyset member saves no identity, and neither does a node
+    never read, so saved identities alone cannot tell them apart. The Map
+    read's cluster boxes (`map.clusters`) hold the members their nodes attest
+    (`members`) and every member that reported the cluster's identity
+    (`seen_from`): a Galera node outside the Primary component, and a Group
+    Replication member whose group is stopped (OFFLINE), which the read gives
+    the role `standalone` or `replica` (`topology_group.py` member roles). The
+    topology's box is the box of the kind's family (`wsrep` for Galera and PXC,
+    Group Replication's for InnoDB Cluster, Group Replication and ClusterSet)
+    holding most saved nodes (a tie names no box: nothing is enabled on a
+    guess), else the family's only box; the header names the live box first,
+    then the saved name. Each member is one of, in this order:
+    - **other**, first, when the Map read marks it an alias of another member
+      (`"Same server as <name>"`), whatever its saved identity says;
+    - a **node** when the topology's box holds it;
+    - **other** when the Map read finds it in another box: another family's
+      (`"In another cluster (<kind>)"`) or another of this family's
+      (`"In another cluster (<name>)"`);
+    - **not read yet** when the read finds several boxes of this family and
+      no saved node picks one (`"In one of several clusters the Map found"`);
+    - **other** when the Map read reached it outside every box with role
+      `proxy`, `cache`, `replica`, `source` or `standalone` (`"Not a cluster
+      node"`): a live read outranks a saved identity;
+    - a **node** when its saved identity is in the saved verdict;
+    - **other** when its saved identity names another cluster
+      (`"In another cluster (<kind>)"` or `"In another cluster"`);
+    - **not read yet** when the Map read reached it with a node role (`node`,
+      `primary`, `secondary`) in no box (`"Its cluster could not be
+      confirmed"`);
+    - a **node** when, with no saved verdict, its own fact is the only
+      cluster of that family named;
+    - **not read yet** (`unread`) otherwise: `"Not read yet"`, `"Could not be
+      read"` when its Map read failed, or `"Its role could not be read"`.
+    Cluster actions skip an **other** member, as the backend does
+    (`remote_cluster_actions` R3), and give an **unread** one no node actions.
+    **Recovery** (Galera and PXC): **Recover a stopped cluster…** opens
+    `ClusterRecovery` (finding the most advanced node via
+    `wsrep_last_committed` while `mysqld` runs, `grastate.dat` or
+    `wsrep-recover` while down, bootstrapping from that node only, showing each
+    host command first and reviewing any SSH execution). **Members**: lists
+    every topology member sorted by role (`sortRoled`), showing its role, an
+    **Active member** mark, its address, its linked SSH host (`SshLine`), and
+    per-node **Restart…**, **Stop…**, **Start…** / **Start / Rejoin…** (a
+    member without a Remote management link keeps its buttons disabled via
+    `WhyDisabled` with the reason; an `others` member reads its reason and
+    `"Cluster actions skip it"`, and an `unread` member reads `"Not read yet"`
+    (`data-member-state="unread"`) and `"The Map read tells whether it is a
+    node"`, both with no node buttons). Every command opens a
+    plan to review first, planned on `memberConnection(profileId)`
+    (`memberRequest`: the member's saved connection with the topology's name
+    and strictest write safety). Map and Members inspectors show the same
+    per-node **Node actions** (`MemberActionsSection` with the place's kind
+    and Map read: nodes only).
+  - **Navigation contract (`TopologyPlace.tsx`, `main.tsx`)**:
+    - Cross-place routes (`openClusterTab` -> `openTopologyTab("cluster")` ->
+      `requestTopologyTab("cluster"); go("topology")`): Server's cluster link,
+      Replication's **Open in Topology**, ProxySQL's and Readyset's **Open in
+      Topology** backend-tier jumps, command palette **Topology · Cluster**,
+      and a cluster member's card or inspector **Open in the Cluster tab** on
+      Topology's Map or Members (`openTopologyMember` records
+      `memberByPlace.cluster` and requests `"cluster"`; Back returns to
+      `Topology · Map` and restores card focus via `focusCard` /
+      `onCardFocused`).
+    - Tab request counter and reporting: a tab request from another place,
+      history or session restore passes `tabRequest = { tab: TopologyTab, n:
+      number }` with an incrementing counter `n` (distinguishing repeated
+      requests for the same tab). `TopologyPlace` applies each new `n` during
+      render (setting `answered` and `chosenTab`) and reports
+      `onTabChange(reportedTab, answered, connectionKey(connection))`
+      (`reportedTab` is `tab` on a group, `null` on a single server; `answered`
+      is `0` before any request).
+    - History stops and session restore: `main.tsx` records no Topology stop
+      until the place has reported for the connection in use
+      (`topologyShown.connection === navKey`) and answered the last request
+      (`topologyShown.n === topologyNavigation.n`), so no stop carries a
+      phantom `null` tab or another topology's tab. Back or Forward to a
+      Topology entry requests its tab and ends on whatever tab the place
+      answers (the topology in use may lack that tab, or be a single server).
+      **Start fresh** and reopening a snapshot clear `topologyNavigation` and
+      `topologyShown` (a snapshot saved on the old Cluster place requests
+      `"cluster"` again), and `TopologyPlace` is keyed by `resetKey`. Leaving
+      the Cluster tab inside Topology consumes the removed-member notice
+      (`memberNote`) as leaving a place does. `main.tsx` stores `tab: TopologyTab | null` on each
+      stop, and labels Topology stops `"Topology · <tab>"` (`TOPOLOGY_TAB_NAME`:
+      `Cluster`, `Map`, `Members`, `Cluster actions`, `Parameters`, `Accounts`,
+      `Plugins`; `"Topology"` when `tab` is `null`). A session saved with
+      `mode: "cluster"` restores to `mode: "topology"` with a `tabRequest` for
+      `"cluster"`.
 - Read gating: `reportKey` combines `connectionKey(connection)` with sorted
   `profile_id@host:port` membership from `group` (`groupActive` in `main.tsx`).
   Saving topology membership changes or reopening the topology updates
@@ -12395,11 +12721,12 @@ logs in.
   as `tried` without reading automatically; editing a non-active saved member's
   host or port via Home only refreshes `profiles`, leaving cached topology
   reports intact until an explicit **Refresh** or reopening the topology. Switching topologies or leaving a topology aborts all
-  in-flight `AbortController` requests and drops out-of-date replies. A tab
+  in-flight `AbortController` requests and drops out-of-date replies. A read tab
+  (`isReadTab`: `map`, `members`, `parameters`, `accounts`, `plugins`)
   sends `POST /api/live/topology` only when it first comes on screen
   (`useViewOnScreen()`) without a cached report/error/tried entry, and on
   explicit **Refresh** (or **Load** / **Retry**); never on automatic refresh,
-  never polling.
+  never polling. (`"cluster"` and `"actions"` never call `/api/live/topology`.)
 - Views: **Map** renders `TopologyMap` (tiers **ProxySQL routing**, **Readyset
   caches**, **Database servers**, **Replicas · level N**, cluster boxes,
   `Alias of <member>` badges, legend for solid verified / dashed unverified
@@ -12431,8 +12758,8 @@ logs in.
   with raw `read_only_value` for MariaDB modes) with an inspector showing
   member facts, optional **Alias** note, channels, `MapNodeLinks` on Map, and
   actions (**Use in Server views**, which selects that member in `memberByPlace`
-  for Server without navigating; **Open in Cluster** and **Open in
-  Replication**, which navigate to those places). **Parameters**, **Accounts** and
+  for Server without navigating; **Open in the Cluster tab** and **Open in
+  Replication**, which navigate there). **Parameters**, **Accounts** and
   **Plugins** share `GroupDriftTable` (`id="topology.parameters" |
   "topology.accounts" | "topology.plugins"`): **Show: Differences | All** starts
   on **Differences** (`row.status !== "same" && row.status !== "per_server"`),
@@ -12444,9 +12771,9 @@ logs in.
 - **Member cards open the member's place (`TopologyMap.tsx`,
   `TopologyPlace.tsx`, `main.tsx`)**: on the Map, a member card's click (and
   the member inspector's **Open in `<Place>`**) navigates to the single-server
-  place of that member. `memberPlace` picks `readyset` for role `cache` or
+  place of that member (or Topology's **Cluster** tab for cluster members). `memberPlace` picks `readyset` for role `cache` or
   product `Readyset`, `proxysql` for role `proxy` or product `ProxySQL` /
-  `ProxySQL Admin`, `cluster` for `primary`/`secondary`/`node`, `replication`
+  `ProxySQL Admin`, `cluster` (`MEMBER_PLACE_LABEL.cluster`: `"the Cluster tab"`) for `primary`/`secondary`/`node`, `replication`
   for `source`/`replica`, and `server` otherwise; **Use in Server views**
   selects the member for Server without navigating, and a peer card's click
   keeps opening its inspector. A card whose click navigates is not a pressed
@@ -12467,14 +12794,14 @@ logs in.
   `Using <member> from topology <topology>.` from each place's own request when it
   reads a member other than the topology's active member (`req.profile_id !==
   labState.profile_id`). The removal notice no longer hides it: the two show
-  together, joined with a space. Readyset, ProxySQL, Cluster and Replication
+  together, joined with a space. Readyset, ProxySQL, Topology's Cluster tab (`clusterOnScreen`) and Replication
   render `[memberNote, placeMemberNote].filter(Boolean).join(" ")` in the top
   bar (`.nav-member-note`), whereas Server passes `[memberNote,
   serverMemberNote].filter(Boolean).join(" ")` via `groupServer.note` to
   `Server.tsx`, which renders it in each view header (`.group-server-note` via
   `ViewServerContext` in `kit.tsx`). `go()` clears `memberNote` when a place
   that rendered it (Server's view header, or the top bar of Readyset, ProxySQL,
-  Cluster or Replication) is left; places without a note never showed it, so
+  Topology's Cluster tab or Replication) is left; places without a note never showed it, so
   leaving them keeps it until it is seen once. The connection's topology label
   (`Topology <topology> · N servers · <member>`) names the active member
   in use. Because Server views use `useOpenRead`, a Server view that already
@@ -12484,7 +12811,7 @@ logs in.
   selection, returning focus to the card that was activated. `Server` receives
   `placeConnections={{ replication: replicationRequest, cluster:
   clusterRequest }}` (`main.tsx`), so its Refresh all reads the `cluster` and
-  `replication` reports on the members the Cluster and Replication places read
+  `replication` reports on the members the Cluster tab (or single-server Topology) and Replication place read
   (`latestPlaceConnections` in `Server.tsx`, falling back to Server's own
   connection when `placeConnections` is absent), and its persistent status area
   (`activeLoopBounds`, `maintenanceJobsNow`) lists the running skip loops and
@@ -12502,15 +12829,17 @@ logs in.
   its own request (`clusterRequest`, `proxyRequest`, `readysetRequest`,
   `replicationRequest`), and `proxyHere(req)` / `readysetHere(req)` prove a
   product only for the one member that report was read on, so the muted states
-  check them per place: `clusterMuted` adds `proxyHere(clusterRequest)` and
-  `readysetHere(clusterRequest)`, `proxyMuted` adds
-  `readysetHere(proxyRequest)`, `readysetMuted` adds
-  `proxyHere(readysetRequest)` and `replicationMuted` adds
-  `readysetHere(replicationRequest)`; `shownClusterReport` drops the shared
-  cluster report while the Cluster place's member is proven ProxySQL or
-  Readyset by a report read there. The connection type strip shows
-  `placeRequest.read_only`, so a member read through a non-active saved
-  connection keeps its own Read-only badge.
+  check them per place: `proxyMuted` adds `readysetHere(proxyRequest)`,
+  `readysetMuted` adds `proxyHere(readysetRequest)` and `replicationMuted` adds
+  `readysetHere(replicationRequest)` (`Topology` is never muted);
+  `shownClusterReport` drops the shared cluster report while the Cluster tab's
+  member (`clusterRequest`) is proven ProxySQL or Readyset by a report read
+  there, and `liveClusterKind` derives from `shownClusterReport` when its key
+  matches `connectionKey(clusterRequest)` and `report.available`. The
+  connection type strip shows `placeRequest.read_only` (with `placeRequest`
+  using `clusterRequest` when `mode === "topology" && topologyTabNow === "cluster"`),
+  so a member read through a non-active saved connection keeps its own
+  Read-only badge.
 - **Rolling change UI (`RollingChangeSheet.tsx`, `rollingRuns.ts`)**: a
   **Parameters** row's inspector offers **Change on every member…** (off by
   `rollingChangeBlock` when `effective_safety.read_only` or
@@ -12574,11 +12903,12 @@ parameter audit history, `topology-change-plan-1.0.json` and
 (`_SensitiveAudit` declined/refused redaction), `test/test_dbops.py`
 (`_URL_SECRET` linear scan, `TargetGaleraIdentityTests`), `test/test_param_compare.py`
 (`file_key_management_filekey`, telemetry header secrets, PXC session-only and unreadable `wsrep_on` folding),
-`apps/workspace/test/topology-place.mjs` (sidebar order, all connection states,
-tab order, first-show & Refresh reads, no polling, Map/Members/Parameters/
-Accounts UI, alias/server-ID/cap rendering, rolling change sheet, excluded
-member acknowledgement, Production typed name, MariaDB effective scopes, lost
-reply polling, Stop retry, banner binding, and 1440/720 px light/dark layout)
+`apps/workspace/test/topology-place.mjs` (sidebar order, single-server lead,
+adaptive cluster tabs and tab order, first-show & Refresh reads, no polling,
+Map/Members/Parameters/Accounts UI, alias/server-ID/cap rendering, rolling
+change sheet, excluded member acknowledgement, Production typed name, MariaDB
+effective scopes, lost reply polling, Stop retry, banner binding, and
+1440/720 px light/dark layout)
 and `apps/workspace/test/group-connections.mjs` (picker & Home topology cards,
 **New topology…**, **Topology (N)…**, **Open**/**Refresh** landing on the Topology place,
 **Saved connections** heading, create mode duplicate check & refreshing active
@@ -12980,37 +13310,40 @@ New modules: `myflames/slowlog.py` (parser, fingerprints, aggregation, `slow-log
 
 Database diagram (`SchemaDiagram.tsx`, `schema-diagram.css`): choosing a database never reads it (a diagram read can be large, a keyboard walk through a closed select fires one change per arrow press, and a shown diagram is never replaced without asking); opening the place still reads nothing and Server's Refresh all still reads the chosen database once. Empty state: a live database chosen shows "See how the tables of <db> connect", one sentence naming what is read and through which connection ("Nothing on the server changes."), primary **Load <db>** (`.diagram-load`, an `ActionButton`) and secondary **Import a schema**; its progress (`Reading <db>…`, seconds after 1 s, Stop once slow) and error with **Try again** show once under the button (`.diagram-load-status`, `ActionStatus keepLine`), and the status line under the toolbar takes them over only once a diagram is shown; a load started there moves focus to the canvas. A connection but no database shows "Choose a database"; no connection leaves **Import a schema** as the only, primary action. The toolbar's one Refresh (`data-action="refresh"`) reads **Load** or **Loading…** until the diagram on screen is the chosen database read from the connection in use, then **Refresh** or **Refreshing…**. Another database chosen while a diagram is shown (and only after the user chose it) shows `<db> is chosen. The diagram shows <shown>.` with **Load <db>** (`.diagram-choice`), and the "Replace this diagram?" sheet confirms with **Load <db>**. A diagram from another connection says "This diagram was read from <connection>." with **Load <db>**. **Diagram | Mermaid** shows only with a diagram (Mermaid files import through Import a schema, format Mermaid). **Reload database list** is an icon button (`.diagram-reload-list`) and "Database list updated." shows only after it was pressed. Shared kit: `ViewLayout` takes `refreshLabel` (default "Refresh") and `refreshBusyLabel` (default "Refreshing…"), used as the button's `aria-label` and in the other-connection note, and `otherAction.text` replaces the note's generated sentence. Tests: `schema-diagram.mjs`, `action-feedback-batch-b.mjs` (`diagram-load`, `diagram-rebuild`).
 
-#### Connections area: Map and List
+#### Connections area: Grid, Stack and List
 
-Contract for the Home > Connections pane (`Connections.tsx`,
-`connectionsModel.ts`, `connectionsFilter.ts`, `connectionsIdentity.ts`,
-`ConnectionsMap.tsx`, `ConnectionsSections.tsx`, `ConnectionsInspector.tsx`,
-`ServerLinkSheet.tsx`):
+Contract for the Home > Connections pane (`Connections.tsx`, `ConnectionsHub.tsx`,
+`ConnectionsGrid.tsx`, `ConnectionsStack.tsx`, `ConnectionsTiles.tsx`,
+`ConnectionsSections.tsx`, `ConnectionsInspector.tsx`, `ConnectionsInUse.tsx`,
+`ServerLinkSheet.tsx`, `connectionsModel.ts`, `connectionsFilter.ts`,
+`connectionsIdentity.ts`, `connectionsRoles.ts`, `connectionsData.ts`,
+`connections-grid.css`):
 
 - **No session opens**: nothing in the Connections area opens a database or SSH
-  session to draw or list anything. `Connections.tsx` builds `ConnectionsData`
-  from saved metadata only (`profiles`, `ssh/connections/list`,
-  `remote/access/list`, and topologies from `profileGroups` plus SSH `group`).
+  session to draw or list anything. `ConnectionsHub.tsx` builds `ConnectionsData`
+  (`buildConnectionsData` in `connectionsData.ts`) from saved metadata only
+  (`profiles`, `ssh/connections/list`, `remote/access/list`, and topologies from
+  `profileGroups` plus SSH `group`).
 - **Object model** (`connectionsModel.ts`; four kinds, never mixed; selection ref
   `ConnRef` is `{kind: "topology", name}` | `{kind: "server", profile_id}` |
   `{kind: "database", id}` | `{kind: "ssh", id}`):
   - **Database connection** (`ConnDatabase`: `{id, name, target, type,
-    read_only, topology}`): a saved connection (`myflames/workspace_store.py`,
-    `Profile` in `apps/workspace/src/api.ts`), unchanged; `target` is
-    `user@host:port` from `connectionTarget()` and `topology` is `""` when in
-    none.
-  - **SSH connection** (`ConnSsh`: `{id, name, target, auth, topology}`): a
-    saved SSH login (`myflames/ssh_connections.py`, `SshConnection` in
-    `apps/workspace/src/filesApi.ts`). Still managed in File transfer as
+    read_only, topology, identity?}`): a saved connection
+    (`myflames/workspace_store.py`, `Profile` in `apps/workspace/src/api.ts`),
+    unchanged; `target` is `user@host:port` from `connectionTarget()` and
+    `topology` is `""` when in none.
+  - **SSH connection** (`ConnSsh`: `{id, name, target, auth, topology,
+    host?}`): a saved SSH login (`myflames/ssh_connections.py`, `SshConnection`
+    in `apps/workspace/src/filesApi.ts`). Still managed in File transfer as
     before; the Connections area also lists and edits them. An SSH record whose
-    topology has no database member counts as in no topology. Topology
-    membership does not change an SSH connection's save time, and
+    topology has no database member counts as in no topology (`sshTopologyName`).
+    Topology membership does not change an SSH connection's save time, and
     `ssh_connections.get()` leaves `group` out of the transport record (open
     file transfers and host reads are not interrupted).
   - **Server connection** (`ConnServer`: `{profile_id, ssh_connection_id, unit,
     state, source?, galera?}` with `LinkState` `"linked" | "stale" | "missing"`):
     a database connection whose Remote management links an SSH connection on the
-    same host (`remote/access/*`, `RemoteSettings.tsx`), or whose Cluster place
+    same host (`remote/access/*`, `RemoteSettings.tsx`), or whose cluster view
     Galera node SSH settings (`galera_node` record, returned alongside `links`
     as `galera_nodes` by `POST /api/remote/access/list` via
     `WorkspaceStore.galera_node_links()`, without changing storage or sync
@@ -13020,17 +13353,18 @@ Contract for the Home > Connections pane (`Connections.tsx`,
     connections (several `mysqld` instances on one host). In
     `POST /api/remote/access/list`, a link that is both stale and missing reads
     `"stale"`; deleting an SSH connection clears its links (phase 1), so
-    `"missing"` only appears for older records. Both Map cards and List rows
-    surface Galera-only server connections (`Galera node SSH`, with `"Needs
-    review"` when stale) and linked Remote management rows whose Galera node
-    settings differ (`Node access differs`). When a node's Galera node SSH
-    settings and Remote management link differ (Galera-only link, stale or
-    missing Galera node binding, different SSH IDs, or stale/missing Remote
-    management link), `ServerInspector` checks the Remote management state
-    before claiming Remote management applies, notes when a stale node is
-    outside a topology, and offers the matching fix (`Link SSH connection
-    again…` or `Open topology <name>` (opens at once, so no ellipsis), keeping `Link SSH connection…` whenever no
-    link-fix button renders).
+    `"missing"` only appears for older records. Grid tiles (chips), Stack host
+    plates and List rows surface Galera-only server connections (`Galera node
+    SSH`, with `"Needs review"` when stale) and linked Remote management rows
+    whose Galera node settings differ (`Node access differs`). When a node's
+    Galera node SSH settings and Remote management link differ (Galera-only
+    link, stale or missing Galera node binding, different SSH IDs, or
+    stale/missing Remote management link), `ServerInspector` checks the Remote
+    management state before claiming Remote management applies, notes when a
+    stale node is outside a topology, and offers the matching fix (`Link SSH
+    connection again…` or `Open topology <name>` (opens at once, so no
+    ellipsis), keeping `Link SSH connection…` whenever no link-fix button
+    renders).
   - **Topology** (`ConnTopology`: `{name, type, read_only, profile_ids,
     ssh_ids}`): a named set of members (formerly "group connection"), with
     `type` the strictest member type and `read_only` true only when every
@@ -13047,141 +13381,196 @@ Contract for the Home > Connections pane (`Connections.tsx`,
     `connections`, without `known_hosts_file`). When a topology's last database
     connection leaves (deleted, moved or reassigned), its SSH members leave in
     the same transaction.
-- **Four separate areas, pane header and Add buttons**: always separate, never
-  mixed, and always in this order: `"Topologies"`, `"Server connections"`,
-  `"Database connections"`, `"SSH connections"`. The pane header keeps only the
-  `"Map"` / `"List"` switch and the `"…"` menu (no Add buttons in the pane
-  header); each area has its own Add button, and keyboard focus that used to go
-  to the header `"Add connection"` goes to the Database connections area's Add
-  button.
-  - Add buttons: Topologies `"New topology…"` (`GroupEditorSheet.tsx`, keeping
-    database connections and SSH connections in two separate lists with their
-    own headings); Server connections `"Link SSH connection…"`
-    (`ServerLinkSheet.tsx`, titled `"Link SSH connection"`, selecting a
-    database connection, an SSH connection and an optional systemd `unit`
-    validated with `remoteUnitProblem` from `remoteApi.ts`, reading
-    `remoteAccessGet(profileId)` when the database connection is chosen on open
-    and on change and saving with that revision through `remoteAccessSave` just
-    as `RemoteSettings.tsx` does so concurrent changes conflict instead of
-    overwriting, replacing any existing link on that database connection);
-    Database connections `"Add connection"` (existing form); SSH connections
-    `"Add SSH connection…"` (the existing `SshConnectionSheet` from
-    `SshConnections.tsx`).
-- **Scope and search** (`connectionsFilter.ts`): a filter bar sits under the
-  Connections header in both views with a `"Show"` picker and one search field
+- **Pane header, Add controls and List areas**:
+  - The pane header keeps only the three-way `"Grid"` / `"Stack"` / `"List"`
+    `Segmented` switch (`label="Connections view"`, `.connections-view-switch`)
+    and the `"…"` (`"Connections menu"`) popover (containing `"Import from MySQL
+    Workbench or DBeaver…"`), with no Add buttons in the pane header; keyboard
+    focus that used to go to the header `"Add connection"` goes to the Database
+    connections area's Add button (`focusAdd`; in Grid and Stack, which have
+    no such button, the first enabled button of the empty state's actions
+    (`.conn-empty-actions`), else the filter bar's **Add** menu
+    (`.connections-add`)).
+  - In **Grid** and **Stack**, an **Add** popover menu (`.connections-add`,
+    `aria-label="Add"`) in the filter bar offers four items: `"Database
+    connection…"` (existing form), `"SSH connection…"` (`SshConnectionSheet`),
+    `"Link SSH to a database connection…"` (`ServerLinkSheet`), and
+    `"Topology…"` (`GroupEditorSheet.tsx`, keeping database connections and SSH
+    connections in two separate lists with their own headings).
+  - In **List**, the four kinds stay in four separate stacked sections in fixed
+    order (`"Topologies"`, `"Server connections"`, `"Database connections"`,
+    `"SSH connections"`), each with its own Add button: `"New topology…"`,
+    `"Link SSH connection…"` (`ServerLinkSheet.tsx`, titled `"Link SSH
+    connection"`, selecting a database connection, an SSH connection and an
+    optional systemd `unit` validated with `remoteUnitProblem` from
+    `remoteApi.ts`, reading `remoteAccessGet(profileId)` on open and change and
+    saving with that revision through `remoteAccessSave` just as
+    `RemoteSettings.tsx` does so concurrent changes conflict instead of
+    overwriting), `"Add connection"`, and `"Add SSH connection…"`.
+- **Sticky In use bar (`ConnectionsInUse.tsx`, `.cinuse`)**: renders above the
+  scope and search bar in every view, naming the active single saved or unsaved
+  connection (`"In use"`, with `"Show"` and optional `"Stack"`), the active
+  whole topology (`"In use · topology"`, cluster kind/name, member count,
+  `"Active member"`, `SafetyTags`, `"Show"`, `"Stack"` and `"Open Topology
+  place"`), or `"No connection in use"`.
+- **Scope and search** (`connectionsFilter.ts`): a filter bar (`.connections-filter`)
+  sits below the In use bar with a `"Show"` picker and one search field
   (`"Search connections"`), replacing the database table's own search field.
   - Scope model: `ConnScope` is `{ kind: "all" } | { kind: "topology"; name: string } | { kind: "none" }`,
-    with `filterConnections(data, scope, query)`, `scopeOptions(data, view)` and
-    `defaultScope(data, view, stored, activeTopology)`.
-  - Picker options per view: in the **Map**, one option per topology (label is
-    the topology name, detail `"N database · M SSH"`), then `"Not in a topology"`;
-    never `"All connections"`. In the **List**, `"All connections"` first, then
-    the same options.
+    with `showsAll(view) = view !== "stack"`, `filterConnections(data, scope, query)`,
+    `scopeOptions(data, view)` and `defaultScope(data, view, stored, activeTopology)`.
+  - Picker options per view: in **Grid** and **List** (`showsAll(view)`),
+    `"All connections"` (`ALL_LABEL`) first, then one option per topology sorted
+    alphabetically (label is the topology name, detail `"N database · M SSH"`),
+    then `"Not in a topology"` (`NO_TOPOLOGY_LABEL`). In **Stack**, `"All
+    connections"` is omitted (only each topology and `"Not in a topology"`).
   - Scope rules: for topology `T`, topologies = `[T]`, databases = members of
     `T`, servers = the server connections of those databases, and SSH = SSH
     members of `T` plus the SSH connections those servers use. For `"Not in a
-    topology"` (`kind: "none"`), there is no topology card, databases are those
+    topology"` (`kind: "none"`), there is no topology, databases are those
     with no topology, servers are their server connections, and SSH are SSH
     connections with no topology plus those their servers use. For `"All
     connections"` (`kind: "all"`), everything is included.
   - Defaults and storage: the last choice is stored per view in `localStorage`
-    under `myflames.connections.scope.map` and `myflames.connections.scope.list`
-    (JSON of `ConnScope`). Map defaults to the stored scope if it still exists
-    and is not `"all"`, else the active topology, else the first topology by
-    name, else `"Not in a topology"`. List defaults to the stored scope if it
-    still exists, else `"All connections"`. A topology renamed or deleted falls
-    back to the default.
+    under `scopeStore(view)`: `myflames.connections.scope.grid`,
+    `myflames.connections.scope.stack`, and `myflames.connections.scope.list`
+    (JSON of `ConnScope`). **Grid** and **List** default to the stored scope if
+    it still exists in `data`, else `"All connections"`. **Stack** defaults to
+    the stored scope if it still exists and is not `"all"`, else `activeTopology`
+    if it exists, else the first topology by name, else `"Not in a topology"`. A
+    topology renamed or deleted falls back to the default.
   - Search rules: case-insensitive substring, trimmed (empty means no filter),
     matching name and target of database and SSH connections, the topology name,
     and a server connection's database name, SSH name and unit. Within the
-    scope, a card or row shows when it matches; a server connection also shows
-    when its database or its SSH connection matches; under a topology scope
-    (`kind: "topology"`), the chosen topology card always shows (even when the
+    scope, an item shows when it matches; a server connection also shows when
+    its database or its SSH connection matches; under a topology scope
+    (`kind: "topology"`), the chosen topology always shows (even when the
     search does not match its name or members), while under `"All connections"`
-    a topology card shows when its name matches or any of its shown members
-    does. Map lines are drawn only between shown cards. In List view, the
-    Topologies list, Server connections table, Database connections table and
-    SSH connections table all follow the scope and search.
-  - Counts and empty states: every area keeps its heading, its Add button and
-    its count in both views; when the search hides items, the count shows
-    `"N of M"` (such as `"2 of 7"`), where `M` counts the chosen scope before
-    the search (`inScope`) in all four areas and both views, and Map and List
-    count saved database connections the same way (leaving out the unsaved
-    in-use row). On the Map, the whole-map `"No connections yet"` empty state
-    shows only when nothing is saved at all (`savedTotal === 0`); otherwise,
-    every area stays visible with its heading, count, Add button and a filtered
-    empty note (`"No matches."` with a `"Clear search"` button when a search is
-    set, `"Nothing in this topology matches."` under a topology scope with no
-    search, or `"None outside topologies."` under `"Not in a topology"` with no
-    search).
+    a topology shows when its name matches or any of its shown members does. In
+    **Grid**, an active search (`Boolean(query)`) also unfolds folded linked SSH
+    hosts so matching hosts stay visible. In **List**, the Topologies list,
+    Server connections table, Database connections table and SSH connections
+    table all follow the scope and search.
+  - Counts and empty states: `.conn-count` in **Grid** and **Stack** shows a
+    plain count (the shown count in that group row or tier); `"N of M"` (such as
+    `"2 of 7"`, where `M` counts the chosen scope before the search, `inScope`,
+    leaving out the unsaved in-use row) appears only in **List**
+    (`.connections-count` / `.connections-section-count` when filtered). In
+    **Grid**, the `"No connections yet"` empty screen (`.conn-empty`, with
+    `"Add connection"` and `"Add SSH connection…"`) shows only when nothing is
+    saved at all (`savedTotal === 0`); when saved items exist but filtering leaves
+    none, **Grid** and **Stack** show `.cgrid-empty` (`"No matches."` with a
+    `"Clear search"` button when a search is set, else `"Nothing in this
+    scope."` in Grid or `"No connections in this scope."` in Stack; inside a
+    Grid topology group emptied by search, `"No matches in this topology."` with
+    `"Clear search"`, else `"No connections."`). In **List**, each section keeps
+    its heading, count, Add button and empty note.
   - Revealing hidden items (`scopeContaining` in `connectionsFilter.ts`,
     `reveal` in `ConnectionsHub.tsx` and `Connections.tsx`): selecting an item
     hidden only by the search keeps the current scope and clears the search
     with status note `"Search cleared to show <name>."`. A new or saved item
     outside the current scope (database connection, server connection or SSH
     connection, or a selected item outside the scope) switches the scope to one
-    that contains it (its topology or `"Not in a topology"` in Map; `"All
-    connections"` in List), clears the search if it would still hide the item,
-    and shows `"Showing <scope> to include <name>."` (plus `" Search cleared."`
-    when the search was cleared).
-- **Map / List switch**: switched by a two-button segmented control `"Map"` /
-  `"List"` in the pane header, remembered in `localStorage` key
-  `myflames.connections.view` (`"map"` default, `"list"`).
-  - **Map view (`ConnectionsMap.tsx`, `connections-map.css`)**: draws the
-    hierarchy in the visual language of `TopologyTiers.tsx` (labeled tier rows,
-    Cluster card anatomy, stems/links between tiers). Tiers top to bottom:
-    Topologies; Server connections; then the base tier split into two separate,
-    separately titled areas side by side: Database connections (left) and SSH
-    connections (right), stacked at narrow widths. Each tier has its own heading
-    and Add button. Relationships always appear in card text (a topology chip
-    on member cards; a server card titled `"<database> · <SSH>"` with target and
-    unit meta lines only; a topology card counting members by kind) and as lines
-    between related cards across tiers.
-  - **Map link drawing rule**: cards, tier headings and Add buttons sit above
-    the line layer (opaque card backgrounds), and each link routes from the
-    bottom center of the upper card to the top of the lower card so lines never
-    cross over cards, headings or buttons (`connectionsMapLayout.routePoints`).
-    A tier's heading and count are one obstacle, and lines keep `LANE_CLEAR`
-    (10 px) from it and from the Add button (`data-cobs="clear"`), so no line
-    runs between a heading and its count or along a button; the middle of a gap
-    (the 24 px gutter between the database and SSH areas) is a lane, and the
-    outer lanes beside every obstacle stay free. The sideways run is in the gap
-    under the upper card; where the lane is over the lower card the line drops
-    straight into it, otherwise it turns just above the card to its top center.
-    A database card's role and `"Last read"` line wraps instead of being cut. Draw all links faintly when
-    there are at most 40 links and the map width is at least 600 px; otherwise
-    (more than 40 links, or below 600 px of map width) draw only the selected or
-    hovered card's links. Lines are drawn only between shown cards; the selected
-    or hovered card's related cards and lines are emphasized and the rest
-    dimmed.
+    that contains it (`"All connections"` in **Grid** and **List**; its
+    topology or `"Not in a topology"` in **Stack**), clears the search if it
+    would still hide the item, and shows `"Showing <scope> to include <name>."`
+    (plus `" Search cleared."` when the search was cleared).
+- **Grid / Stack / List switch (`Connections.tsx`)**: switched by the
+  three-button segmented control `"Grid"` / `"Stack"` / `"List"` in the pane
+  header, remembered in `localStorage` key `myflames.connections.view` (`"grid"`
+  default, `"stack"`, `"list"`). A stored `"map"` value from earlier versions
+  opens `"grid"` (`v === "list" || v === "stack" ? v : "grid"`).
+  - **Grid view (`ConnectionsGrid.tsx`, `connectionsRoles.ts`, `ConnectionsTiles.tsx`, `connections-grid.css`)**:
+    - `gridGroups` orders one collapsible `.cgrid-group` (`<section>`) per
+      shown topology by name, then `"Not in a topology"` when it has any shown
+      connection. Collapse state is saved in `localStorage` under
+      `myflames.connections.grid.collapsed` (`COLLAPSED_KEY`); selecting a hidden
+      item elsewhere expands its group and scrolls it into view.
+    - Each topology header (`.cgrid-group-head`) has a collapse toggle
+      (`.cgrid-collapse`), a selectable title button (`.cgrid-group-title[data-ckey]`,
+      showing cluster kind/name via `clusterText(g.cluster)`), summary counts
+      (`"N database · M SSH"`), `SafetyTags`, Remote management readiness
+      (`.creadiness`, `"Remote management on all N members"` or `"Remote
+      management on N of M members"`, when `hasClusterActions(g.actionsKind)`
+      and `ready.total > 0`), `"In use"` pill (`.cinuse-pill`) when holding the
+      active connection or topology (plus `.cgrid-inuse-tab` `"In use · whole
+      topology"`), and group actions (`.cgrid-group-actions`): **Stack**
+      (`onShowStack`, switching Stack's scope to that topology and switching to
+      `"stack"`), **Cluster actions** (`[data-action="topology-cluster-actions"]`,
+      when `hasClusterActions(g.actionsKind)` and `onClusterActions` are set),
+      and **Use topology** (`onUseTopology`) or **Open Topology place** (`onOpen`
+      when `inUse`).
+    - Inside each group body (`.cgrid-group-body`), **Database connections** and
+      **SSH connections** render in separate `.cgrid-sub` rows of same-size
+      `.ctile` tiles (`minmax(196px, 1fr)`), sorted by `roleOf` rank
+      (`Primary`/`Source`, `Source and replica`, `Secondary`/`Replica`, `Node`,
+      then unroled, then by name). Server connections (Remote management links)
+      render as chips on their database tiles (`DatabaseChips`: SSH name or link
+      warning), never as separate cards; selecting a server connection marks its
+      database tile `.is-selected`, and selecting either side of a Remote
+      management link marks the linked tile `.is-related`.
+    - **SSH fold**: in each group, any SSH connection that gives a shown
+      database connection of that group Remote management (`usedBy`) is folded by
+      default behind a toggle button (`.cgrid-ssh-fold`, `"Show N linked host(s)"`
+      / `"Hide N linked host(s)"`), while the SSH row keeps routers (`Router
+      host` sorted first) and unlinked SSH hosts. Folded hosts are shown while a
+      search query is active or when a linked SSH host in that group is
+      selected (selecting one elsewhere adds its group to `unfolded`), hiding
+      the toggle while forced open; `unfolded` is local React state only and is
+      not remembered across restarts.
+  - **Stack view (`ConnectionsStack.tsx`, `connectionsRoles.ts`, `ConnectionsTiles.tsx`, `connections-grid.css`)**:
+    - Renders one topology (or `"Not in a topology"`) in `.cstack` with a top
+      `.cstack-banner` (selectable title, `clusterText(cluster)`, counts,
+      `SafetyTags`, `.cinuse-pill`, `.creadiness`, **Cluster actions**
+      `[data-action="topology-cluster-actions"]`, and **Use topology** / **Open
+      Topology place**; `.creadiness` and **Cluster actions** follow
+      `hasClusterActions(actionsKind)` from `savedClusterOf`, while the kind
+      line uses `topologyCluster`) above `.cstack-tiers` joined vertically by
+      `.cstack-joint`.
+    - `stackTiers` orders tiers top to bottom by recorded cluster or replication
+      kind (or by recorded roles when kind is unknown): **Routers** (`Router
+      host` SSH tiles), then **Primary** / **Secondaries** (InnoDB Cluster,
+      Group Replication, ClusterSet), **Source** / **Source and replica** /
+      **Replicas** (replication), **Nodes** (Galera, PXC), or **Database
+      connections** (plus **Role not read yet** for members without a read role),
+      and **Other SSH connections** (when routers exist) or **SSH connections**
+      for remaining SSH connections that are neither routers nor linked to a
+      shown database connection.
+    - Each database tile hides its inline SSH chip (`showLink={false}`) and
+      renders a `<HostPlate>` (`.ctile-plate`) tucked beneath it as one
+      `.cstack-unit`: clicking selects `{ kind: "server", profile_id }`,
+      double-clicking uses it, and an unlinked database tile shows `"Link SSH
+      host…"` calling `onLinkSsh`.
   - **List view (`Connections.tsx`, `ConnectionsSections.tsx`,
     `connections-sections.css`)**: renders the four areas as stacked sections,
-    each with its heading, count and Add button: the existing Topologies list
-    in `Connections.tsx`, then `"Server connections"` (`ServerConnectionsSection`),
-    then the database connections table (heading renamed from `"Saved
-    connections"` to `"Database connections"`; its count is the saved database
-    connections, followed by `" · 1 not saved"` while the unsaved connection in
-    use has a row; on the toolbar's single line the count is cut first, with an
-    ellipsis and the full meaning in its title, so Add connection never leaves
-    the window; at 1440 px every column fits the table frame, with Name, the
-    flexible column, taking the width the header-sized columns leave), then
-    `"SSH connections"` (`SshConnectionsSection`).
+    each with its heading, count and Add button: the Topologies list
+    (`topologiesNodeFor`, `[data-testid="home-group-connections"]`) in
+    `Connections.tsx`, then `"Server connections"` (`ServerConnectionsSection`),
+    then the database connections table (`databasesNodeFor`, heading
+    `"Database connections"`, count of saved database connections plus
+    `" · 1 not saved"` while the unsaved connection in use has a row, with
+    `"Topology (N)…"` and `"Delete (N)"` toolbar actions for selected rows; at
+    1440 px every column fits the table frame, with Name taking the remaining
+    width), then `"SSH connections"` (`SshConnectionsSection`).
 - **Inspector and item actions (`ConnectionsInspector.tsx`,
-  `connections-inspector.css`)**: selecting a map card or list row opens the
-  item in the pane's existing `inspector` slot (`ConnectionsInspectorProps` with
-  `InspectorActions` callbacks); a list row opens the inspector on a plain click
-  above 1040 px. It shows a heading with the kind (`"Database connection"`,
-  `"SSH connection"`, `"Server connection"`, `"Topology"`) and name, key facts
+  `connections-inspector.css`)**: selecting a tile, host plate, topology header
+  or list row opens the item in the pane's `inspector` slot
+  (`ConnectionsInspectorProps` with `InspectorActions` callbacks, alongside
+  `ConnViewProps` callbacks `onSelect`, `onOpen`, `onAdd`,
+  `onCreateTopologyFrom`, `onShowStack`, `onLinkSsh`, `onUseTopology`,
+  `onClusterActions`); a list row opens the inspector on a plain click above
+  1040 px. It shows a heading with the kind (`"Database connection"`, `"SSH
+  connection"`, `"Server connection"`, `"Topology"`) and name, key facts
   (target, type and read-only for databases; auth method for SSH; unit and link
-  state for server connections; member counts by kind for topologies), related
-  items as buttons calling `onSelect` (from a database connection to its server
-  connection and topology; from an SSH connection to its server connections and
-  topology; from a server connection to its database and SSH connection; and
-  from a topology to its database connections and SSH connections in two
-  separate lists), and action buttons disabled while `busy`, never showing a
-  secret. A stale link explains `"The database connection's address changed
-  after this link was saved; link it again."`, and a missing link explains
-  `"The SSH connection was deleted."`.
+  state for server connections; kind, type and member counts by kind for
+  topologies), related items as buttons calling `onSelect` (from a database
+  connection to its server connection and topology; from an SSH connection to
+  its server connections and topology; from a server connection to its database,
+  SSH connection and topology; and from a topology to its database connections
+  and SSH connections in two separate lists), and action buttons disabled while
+  `busy`, never showing a secret. A stale link explains `"The database
+  connection's address changed after this link was saved; link it again."`, and
+  a missing link explains `"The SSH connection was deleted."`.
   - Database actions: `Use` (`onUse`), `Edit…` (`onEditDatabase`), `Link SSH
     connection…` (`onLinkSsh`), `Topology…` (`onEditTopology` /
     `onNewTopology`), `Delete…` (`onDeleteDatabase`).
@@ -13189,51 +13578,100 @@ Contract for the Home > Connections pane (`Connections.tsx`,
     selecting the connection through `myflames.files.selected`), `Topology…`
     (`onEditTopology` / `onNewTopology`), `Delete…` (`onDeleteSsh` confirmation
     then `ssh/connections/delete`).
-  - Server actions: `Use` (`onUse`), `Edit database connection…`
-    (`onEditDatabase`), `Edit SSH connection…` (`onEditSsh`), `Remove link…`
-    (`onRemoveLink` confirmation then `remote/access/delete`).
-  - Topology actions: `Open` (`onOpenTopology`), `Edit topology…`
-    (`onEditTopology`), `Delete topology…` (`onDeleteTopology`).
+  - Server actions: **Service actions** (`serverServiceActions`: `Check service`,
+    `Restart…`, `Stop…`, `Start…`) stay unchanged in `ServerInspector`, plus
+    bottom buttons `Use` (`onUse`), `Edit database connection…`
+    (`onEditDatabase`), `Edit SSH connection…` (`onEditSsh`), `Link SSH
+    connection…` (`onLinkSsh`, when stale/missing without Galera fix), and
+    `Remove link…` (`onRemoveLink` confirmation then `remote/access/delete`).
+  - Topology actions (`TopologyInspector`) and Home's **Cluster actions**:
+    gating in **Grid**, **Stack** and `TopologyInspector` uses `savedClusterOf`
+    (`hasClusterActions(actionsKind)` / `hasClusterActions(g.actionsKind)`, the
+    same rule as Topology's **Cluster actions** tab: a cluster with a ProxySQL
+    or Readyset member still offers them), while the kind line
+    (`clusterText(cluster)`) uses `topologyCluster` (showing `"Kind not read
+    yet"` until every member agrees). In `TopologyInspector`, a **Cluster
+    actions** section (`[data-testid="conn-inspector-cluster-actions"]`) shows a
+    hint (`"Service commands, rolling restarts and recovery run from the
+    Topology place"` + `"."` when in use, else `", on the topology in use. This
+    uses the topology first."`) and **Open Cluster actions**
+    (`[data-action="topology-cluster-actions"]`, calling
+    `actions.onClusterActions(topology.name)`). Clicking **Cluster actions** in
+    **Grid** or **Stack** or **Open Cluster actions** calls `main.tsx`
+    `onGroupClusterActions(name)`: when `name` is already in use
+    (`groupActiveRef.current?.group_name === name`), it opens Topology's
+    `"actions"` tab with no new connect; when an `openGroup` of another
+    topology is still pending and still the latest choice
+    (`groupOpenPending.current`: its `choice` and `name`), it first bumps
+    `connectionChoice.current` so that open no longer wins, while a pending
+    Refresh of this topology, and a topology save or delete (each its own
+    choice), still land. Otherwise a single-flight guard
+    (`clusterActionsOpening.current`, the `{ name, choice }` of the open the
+    last Cluster actions click started) makes a second click for the same
+    topology send nothing while that open is still the current choice; a
+    superseded open never blocks a new click, and its settling clears only its
+    own token. It calls
+    `openGroup(name, { probe: true, allowUnreachable: true, then: () =>
+    openTopologyTab("actions") })`. When no member answered
+    (`gc.members.every((m) => m.reachable === false)`), `connectionNote` reads
+    `"<topology label> is open, but no member answered. Cluster actions and the Recovery advisor use its saved connections."`
+    (where `<topology label>` is `groupConnectionLabel(gc.group_name,
+    gc.members.length)`). `TopologyInspector` no longer runs or lists
+    **Rolling restart…**, **Bootstrap Primary…**, or per-member **Restart…**,
+    **Stop…**, **Start…**, **Start / Rejoin…**. Bottom buttons: `Open`
+    (`onOpenTopology`), `Edit topology…` (`onEditTopology`), `Delete topology…`
+    (`onDeleteTopology`).
   - Double click (or Enter on a list row) uses a database or server connection,
     opens a topology, or edits an SSH connection.
 - **Cluster identity, roles, Router host labels and topology suggestions
   (`connectionsIdentity.ts`)**: derived strictly from saved `topology_identity`
   metadata on profiles (never guessed from connection names or ports, and never
   opening a session).
-  - **Cluster kind and name**: topology cards and `TopologyInspector` show the
-    cluster kind and recorded name when every database member's saved identity
-    agrees (`Galera`, `Percona XtraDB Cluster`, `InnoDB Cluster`, `Group
-    Replication`, `InnoDB ClusterSet`, or `Replication` when all members form
-    one connected replication component through saved `server_uuid`/`source_uuids`
-    links or shared recorded `source_uuids`). When members disagree or
-    nothing has been recorded, they display `"Kind not read yet"`.
-  - **Member roles and read time**: database member cards and the inspector show
-    the member's last known role (`primary`, `secondary`, `source`, `replica`,
-    `source and replica`, or `node` for Galera/PXC) together with
-    `"Last read <time>"` when `recorded_at` is present.
+  - **Cluster kind and name**: Grid topology headers, Stack banners and
+    `TopologyInspector` show the cluster kind and recorded name when every
+    database member's saved identity agrees (`Galera`, `Percona XtraDB Cluster`,
+    `InnoDB Cluster`, `Group Replication`, `InnoDB ClusterSet`, or `Replication`
+    when all members form one connected replication component through saved
+    `server_uuid`/`source_uuids` links or shared recorded `source_uuids`). When
+    members disagree or nothing has been recorded, they display `"Kind not read
+    yet"`.
+  - **Member roles and read time**: database tiles (`ConnectionsTiles.tsx`
+    `Tile`) show only the member's last known role (`word` from `roleOf`:
+    `Primary`, `Secondary`, `Source`, `Replica`, `Source and replica`, or
+    `Node`), while only the inspector (`ConnectionsInspector.tsx`) shows the
+    read time (`"Last read"` with `<time>` in `DatabaseInspector`, and `"Last
+    read <time>"` in `TopologyInspector`'s database member list) when recorded
+    (`lastRead(role.at)` from `cluster_recorded_at`, `replication_recorded_at`,
+    or `recorded_at`).
   - **InnoDB Cluster Router host labels**: in an `InnoDB Cluster` or
     `InnoDB ClusterSet` topology, an SSH member whose host matches any member's
     saved `router_hosts` (case-insensitive, port/brackets stripped) is labelled
     `"Router host"`; other SSH members of that topology are labelled
-    `"SSH host"` (on Map cards, in the List SSH table, and in the Topology and
-    SSH inspectors).
+    `"SSH host"` (on Grid and Stack SSH tiles, in the List SSH table, and in
+    the Topology and SSH inspectors).
   - **Create topology from this cluster**: when two or more saved database
     connections share `wsrep_cluster_uuid`, `gr_group_name`, `cluster_id` or
-    `clusterset_id` but are not all in one topology together, the Map shows a
-    suggestion hint (`.cmap-suggestions`, marked `data-cobs` so link lines route
-    around it) and the inspector shows a **Same cluster** section, each with a
-    **Create topology from this cluster** button that opens `GroupEditorSheet`
-    pre-filled with those members and the cluster's suggested name
-    (`initialName`). Each identity is the server's own report, so the hint
+    `clusterset_id` but are not all in one topology together, Grid and Stack
+    show a suggestion banner above the view (`.conn-suggestions`,
+    `[data-testid="conn-cluster-suggestions"]`, each item
+    `p.conn-suggestion[data-testid="conn-cluster-suggestion"]` when any member of
+    that cluster is in the scope) and the inspector shows a **Same cluster**
+    section, each with a **Create topology from this cluster** button
+    (`[data-action="create-topology-from-cluster"]`) that opens
+    `GroupEditorSheet` pre-filled with those members and the cluster's suggested
+    name (`initialName`). Each identity is the server's own report, so the hint
     says the connections "reported the same" cluster, the suggestion is named
     only when every member reports the same cluster name (otherwise the kind
     label), the name is cleaned with the store's rule (no Cc, Cf or Cs
     characters, trimmed, 80) before the taken-name check, and the editor shows
-    the evidence (kind, identifier and each member's own claim). Tests: `connections-filter.mjs`, `connections-hub.mjs`,
-    `test/test_connection_groups.py`, `test/test_connections_area.py`.
-- **Lazy loading and entry-chunk boundary**: `ConnectionsHub`, `ConnectionsMap`,
-  `ServerConnectionsSection`, `SshConnectionsSection` and `ConnectionsInspector`
-  keep the four-area UI out of the entry chunk; the views and inspector are
+    the evidence (kind, identifier and each member's own claim). Tests:
+    `connections-filter.mjs`, `connections-hub.mjs`,
+    `connections-remote-actions-unit.mjs`, `test/test_connection_groups.py`,
+    `test/test_connections_area.py`.
+- **Lazy loading and entry-chunk boundary**: `ConnectionsHub`, `ConnectionsGrid`,
+  `ConnectionsStack`, `ServerConnectionsSection`, `SshConnectionsSection`,
+  `ConnectionsInspector`, `ServerLinkSheet` and `SshConnectionSheet` keep the
+  views and sheets out of the entry chunk; the views and inspector are
   presentational (no API calls, no global state, no router; props callbacks
   only) and are loaded lazily (`React.lazy`), with views receiving
   `ConnViewProps`. The database connection form's lower sections
@@ -13245,7 +13683,7 @@ Contract for the Home > Connections pane (`Connections.tsx`,
   through cache-busted module imports (`?open-retry`). The entry chunk must
   stay under 474,000 bytes (`apps/workspace/test/bundle-split.mjs`; about 700
   bytes of headroom on master), so nothing new enters the entry chunk except
-  the view switch and the lazy imports. Styles (`connections-map.css`,
+  the view switch and the lazy imports. Styles (`connections-grid.css`,
   `connections-sections.css`, `connections-inspector.css`) are imported from
   `styles.ts` (one stylesheet per build; components never import CSS). Server
   and user text renders as React text (never `innerHTML`), and all views
@@ -15731,15 +16169,15 @@ Query Digest stores its report as `Bound<DigestReport>` through `useConnectionRe
 
 Processlist **Kill sessions…** opens the Kill sessions dialog (`MassKillDialog.tsx`; `/api/live/kill/bulk/prepare` then `/api/live/kill/bulk`, `kill-bulk-1.0`, whose `message` reads "Kill sessions finished: N killed, …"). Its **Lock waiters** preset requires a recorded wait (`lock_wait` or `lock_status: waiting`). A session that only holds locks (`is_locked` or `lock_status: holding`) is excluded. Exact bulk review, policy checks, target verification and audit remain required.
 
-The sidebar brand and the Settings Updates and news section read the installed version from the server-injected version meta tag. The View releases link does not perform an update check or install software; only **Check for updates** asks GitHub (see Application updates above). Its News section is described under [Local UI](#local-ui) (Home news). Stable internal place IDs remain unchanged; Query editor, Query digest, Database diagram, Schema versions and Plans share
-the SQL workspace navigation group.
+The sidebar brand and the Settings Updates and news section read the installed version from the server-injected version meta tag. The View releases link does not perform an update check or install software; only **Check for updates** asks GitHub (see Application updates above). Its News section is described under [Local UI](#local-ui) (Home news). Stable internal place IDs remain unchanged; sidebar places (`PLACES` in `Sidebar.tsx`, with no separate Cluster place) are Home, Server, Workload, Topology, Replication, ProxySQL, Readyset, Tuning, File transfer, Query editor, Query digest, Database diagram, Schema versions, Plans, Investigations and Learn, where Query editor, Query digest, Database diagram, Schema versions and Plans share
+the SQL workspace navigation group. The command palette's Places commands (`workspaceCommands.ts`) follow that sidebar order without Cluster and include **Topology · Cluster** right after Topology (keywords `galera`, `pxc`, `percona xtradb`, `innodb cluster`, `clusterset`, `group replication`, `wsrep`, `quorum`, `router`, `recovery`, `bootstrap`), which opens Topology on its Cluster tab.
 
 Refresh all schedules unopened sections as well as loaded ones, with three concurrent reads and a separate Full analysis phase. It preserves scope-specific large-schema consent, joins identical reads, and drops stale results. Maintenance only detects tools; refresh never starts jobs or upgrade checks,
 and imported diagrams are preserved. Parameters and Instruments read on open (one attempt per connection; Refresh retries). Parameters inline edit controls use parameter metadata to stage local changes, and **Review and apply** reviews up to 25 changes at once while **Change…** opens the single-parameter sheet (including **This session only** handoff to the Query editor). Guidance is collapsed by default. Legal scope selection, exact SQL review and
 Session editor ownership remain mandatory.
 
 Back and Forward (`main.tsx` `navHistory`, `QueryLab.tsx`), cross-link chips and `⌘K` object search (`CommandPalette.tsx`, `myflames/schema_browser.py`, `POST /api/live/object-search`):
-- **Back and Forward**: in-memory `navHistory` (capped at 100 entries) records settled places, `Server` and `Workload` views, `Plans` active plan (`selection.plan`) or `Compare` pair (`selection.compare`), and `Query editor` tab and schema-browser reveal (`selection.query = {tabId, reveal}`). `⌘[` and `⌘]` (`Ctrl+[` / `Ctrl+]`, plus `Alt+Left` / `Alt+Right` on Windows and Linux when no `<dialog open>` is active) and the top bar's Back / Forward controls step through the history. Traversal never switches the connection in use; when an entry was recorded on another connection, a notice says `"<label> was open on <entry.connectionName>; this window is on <now.name>. Nothing was switched: views read the connection in use."` Cross-links (`openServerTable`, `openDigest`, `openInstrumentsRow`, `openAudit`, `onNavigatePlace`, `SchemaVersionsPlace` `onOpenSql`, `Server` `onOpenSql` / `onOpenInvestigation`, `openObject` from `⌘K`) capture the origin via `linkOrigin()` and render a `.nav-back-chip` (**Back to `<label>`**) in the top bar that jumps back to the captured origin entry (re-inserting it if aged past 100 entries).
+- **Back and Forward**: in-memory `navHistory` (capped at 100 entries) records settled places, `Server` and `Workload` views, `Topology` tabs (`tab: TopologyTab | null`, waiting while `topologyNavigation && topologyShown.n !== topologyNavigation.n` before recording and labelled `"Topology · <tab>"` or `"Topology"` when `tab` is `null`), `Plans` active plan (`selection.plan`) or `Compare` pair (`selection.compare`), and `Query editor` tab and schema-browser reveal (`selection.query = {tabId, reveal}`). `⌘[` and `⌘]` (`Ctrl+[` / `Ctrl+]`, plus `Alt+Left` / `Alt+Right` on Windows and Linux when no `<dialog open>` is active) and the top bar's Back / Forward controls step through the history. Traversal never switches the connection in use; when an entry was recorded on another connection, a notice says `"<label> was open on <entry.connectionName>; this window is on <now.name>. Nothing was switched: views read the connection in use."` Back to Topology restores the tab via `requestTopologyTab` and focuses the map card via `focusCard`. Cross-links (`openServerTable`, `openDigest`, `openInstrumentsRow`, `openAudit`, `onNavigatePlace`, `SchemaVersionsPlace` `onOpenSql`, `Server` `onOpenSql` / `onOpenInvestigation`, `openObject` from `⌘K`) capture the origin via `linkOrigin()` and render a `.nav-back-chip` (**Back to `<label>`**) in the top bar that jumps back to the captured origin entry (re-inserting it if aged past 100 entries).
 - **`⌘K` / `Ctrl+K` recent destinations and object search**: when the search input is empty, up to five deduplicated **Recent** destinations from `navHistory` lead the list (`group: "Recent"`). Typing 2 to 128 characters filters commands (ranking commands whose `label` contains every word before keyword or group matches) and searches schema objects on the connection in use: first matching cached schema names from `useSchemaCatalog` (`group: "Database"`), then after a 250 ms debounce calling `POST /api/live/object-search` (`ui._OBJECT_SEARCH_PATHS`, read-only, saved-password helper, 2 s `query_timeout`, tagged `/*myflames:editor*/ `). `schema_browser.object_search` answers `object-search-1.0` (`{schema_version: "object-search-1.0", text, objects, limit: 50, truncated}`) from one `UNION ALL` over `information_schema.{TABLES, ROUTINES, TRIGGERS, EVENTS}` with `LIKE <hex-literal> ESCAPE '!'` (filtering `ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION')`), ordered by `BINARY obj_name, BINARY obj_schema, obj_kind`, bounded to `OBJECT_SEARCH_LIMIT = 50`. `perf_common.named_rows` reversibly escapes XML-forbidden control characters, CR (`\x0d`) and its own escape marker before parsing client XML (and preserves literal LF and tab in `<field name>` attributes), then restores them in field names and values, so object groups, search and replication errors retain exact strings rather than folding CR, stripping controls or failing the whole read (lone surrogates become U+FFFD). Choosing a database, table or view opens **Query editor** and calls `revealInSchemaBrowser` (setting the table filter to the table name so targets past the first unfiltered page are reachable in one bounded catalog read); choosing a procedure, function, trigger or event opens `SHOW CREATE {PROCEDURE|FUNCTION|TRIGGER|EVENT} <schema>.<name>` in a new query tab, selected and not run.
 
 The Settings page (`SettingsPage.tsx`, `settings.css`) is a page in the main area, not a place: while it is shown the gear carries `aria-current=page` and no place is current. The gear at the bottom of the sidebar, ⌘, (Ctrl+, on Windows and Linux) and the command palette's Settings action open it (a palette query about the editor opens it at the Query editor section); Escape and Back return to where the user was, skipping the consecutive Settings entries a reload that restored the page can leave, and focus returns to the gear. Its section list (the kit `SourceList`) holds Appearance, Query editor, Workspace, Updates and news and Client tools, with Audit log and About myflames as actions at the bottom; at 720 px and below the list sits above the controls. `main.tsx` loads the page lazily, so the settings UI and `editorSettings.ts` stay out of the entry chunk. Every control keeps its own storage and behavior; the page only lays them out. A section change focuses its heading. Each shell entry also increments `focusRequest`, so choosing the brand version while Updates and news is already open focuses that heading again. `test/settings-page.mjs` covers it.

@@ -872,7 +872,7 @@ function NotAReplica({ report, clusterKind, onOpenCluster, onOpenReadyset }: { r
   return (
     <EmptyState icon="replication" title="Not a replica"
       action={isReadyset && onOpenReadyset ? <ToolbarButton primary onClick={onOpenReadyset}>Open Readyset</ToolbarButton>
-        : member && onOpenCluster ? <ToolbarButton onClick={onOpenCluster}>Open Cluster</ToolbarButton> : undefined}>
+        : member && onOpenCluster ? <ToolbarButton onClick={onOpenCluster}>Open in Topology</ToolbarButton> : undefined}>
       {reason}
     </EmptyState>
   );
