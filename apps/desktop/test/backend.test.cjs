@@ -5,7 +5,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const path = require('node:path');
 const fs = require('node:fs');
-const { parseLaunchLine, sameOrigin, externalLink, backendEnvironment, startBackend } = require('../backend.cjs');
+const { parseLaunchLine, sameOrigin, externalLink, backendEnvironment, startBackend, BACKEND_READY_TIMEOUT_MS } = require('../backend.cjs');
 const url = 'http://127.0.0.1:54321/#launch=' + 'S'.repeat(43);
 function fixture() {
   const child = new EventEmitter(); child.pid = 12345;
@@ -331,6 +331,29 @@ test('startup timeout cleans up and never includes secret output in diagnostics'
   f.child.stderr.write('password=private\n');
   await assert.rejects(ready, error => /did not become ready/.test(error.message) && !error.message.includes('private'));
   assert.equal(f.signals[0][0], 12345);
+});
+test('the default readiness wait outlasts a slow first start and still ends', async t => {
+  // A first start after an install can take far longer than 20 s while the
+  // system checks the new files; only a backend still starting is waited for.
+  assert.equal(BACKEND_READY_TIMEOUT_MS, 120000);
+  const { timeout, ...defaults } = settings;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = promise => { const state = { done: false }; promise.then(() => { state.done = true; }, () => { state.done = true; }); return state; };
+  const slow = fixture(), ready = startBackend(defaults, slow.dependencies), slowState = settle(ready);
+  t.mock.timers.tick(60000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(slowState.done, false); assert.deepEqual(slow.signals, []);
+  slow.child.stderr.write('myflames UI: ' + url + '\n');
+  assert.equal((await ready).url, url);
+  const hung = fixture(), waiting = startBackend(defaults, hung.dependencies), hungState = settle(waiting);
+  t.mock.timers.tick(BACKEND_READY_TIMEOUT_MS - 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hungState.done, false); assert.deepEqual(hung.signals, []);
+  t.mock.timers.tick(1);
+  await assert.rejects(waiting, /did not become ready in time/);
+  assert.equal(hung.signals[0][0], 12345);
+  t.mock.timers.reset();
+  await (await ready).stop();
 });
 test('spawn failure and early exit produce useful bounded errors', async () => {
   const f = fixture(), ready = startBackend(settings, f.dependencies); f.child.pid = undefined;

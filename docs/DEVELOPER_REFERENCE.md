@@ -245,6 +245,14 @@ unauthenticated loopback DevTools endpoint), unless the launch sets
 preferences smokes use to attach. On Windows the owned-tree stop runs
 `taskkill` by absolute path from `%SystemRoot%\System32` (`C:\Windows` when
 SystemRoot is unset), never by bare name through PATH.
+At start the shell waits for the backend's launch line for up to
+`BACKEND_READY_TIMEOUT_MS` (120 s, `backend.cjs` `startBackend`). A backend that
+cannot start or exits first fails at once; only one that is still starting is
+waited for, because the first start after an install or update can take far
+longer than a normal one while the system checks the new files. When the wait
+ends without the line, the shell stops the backend and shows **Could not open
+myflames** ("The Python backend did not become ready in time."). Test:
+`apps/desktop/test/backend.test.cjs` (the default readiness wait).
 Quitting sends SIGINT to the backend's process group and waits 5 s; `backend.cjs`
 then kills the dump, restore and clone tool groups the backend listed in its
 `runtime/tool-groups-<launch id>.json` file, kills the backend's group and stops

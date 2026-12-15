@@ -352,7 +352,12 @@ function windowsTaskkillPath(env) {
   const root = (key && source[key]) || process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows';
   return path.win32.join(root, 'System32', 'taskkill.exe');
 }
-function startBackend({ command, args, cwd, env, timeout = 20000, grace = 5000, killWait = 2000, groupsFile = null, tempDirectory = null }, dependencies = {}) {
+// The longest wait for the backend's launch line. A backend that exits or
+// cannot start fails at once; this bounds only one that is still starting.
+// The first start after an install or update can take far longer than a
+// normal one while the system checks the new files, so it gets two minutes.
+const BACKEND_READY_TIMEOUT_MS = 120000;
+function startBackend({ command, args, cwd, env, timeout = BACKEND_READY_TIMEOUT_MS, grace = 5000, killWait = 2000, groupsFile = null, tempDirectory = null }, dependencies = {}) {
   const spawnChild = dependencies.spawn || spawn;
   const platform = dependencies.platform || process.platform;
   const killGroup = dependencies.killGroup || ((pid, signal) => process.kill(-pid, signal));
@@ -486,4 +491,5 @@ function startBackend({ command, args, cwd, env, timeout = 20000, grace = 5000, 
   return ready;
 }
 module.exports = { parseLaunchLine, sameOrigin, externalLink, backendEnvironment, dataPath, isolatedBackendHome, createDataFolder,
-  toolGroupsFile, readToolGroups, startBackend, windowsTaskkillPath, launchTempDirectory, sweepLegacyOptionFiles, MAX_TOOL_GROUPS };
+  toolGroupsFile, readToolGroups, startBackend, windowsTaskkillPath, launchTempDirectory, sweepLegacyOptionFiles, MAX_TOOL_GROUPS,
+  BACKEND_READY_TIMEOUT_MS };
