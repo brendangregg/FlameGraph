@@ -151,7 +151,7 @@ case "$selection" in
             ic_lane="live_topology_ic"; ic_labs="ic"
             galera_lane="live_topology_galera"; galera_labs="galera"
             pxc_lane="live_topology_pxc"; pxc_labs="pxc" ;;
-  ga)       labs="";                    ga_lane="live_writes_ga live_charset_guard" ;;
+  ga)       labs="";                    ga_lane="live_writes_ga live_charset_guard live_slow_log_ga" ;;
   charset)  if [ -r "$CREDS" ]; then
               labs="ic galera proxysql"
               proxysql_lane="live_charset_guard"; proxysql_labs="ic galera proxysql"

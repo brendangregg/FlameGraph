@@ -39,6 +39,15 @@
 .qd-summary .summary-line {
   margin-bottom: var(--space-1);
 }
+/* Keep report.cache.line visible instead of clipping it behind an ellipsis on
+   long slow-log summaries (e.g. a resolved range plus a read or rebuilt line). */
+.qd-summary .summary-line:has(.qd-cache-summary) > p:first-child {
+  white-space: normal;
+}
+.qd-summary .summary-line:has(.qd-cache-summary) .summary-text {
+  overflow: visible;
+  text-overflow: clip;
+}
 .qd-view .toolbar-field,
 .qd-view .toolbar-field .select {
   min-width: 0;
@@ -476,7 +485,10 @@
     white-space: nowrap;
   }
   .qd-range-button {
-    max-width: 180px;
+    max-width: 155px;
+  }
+  .qd-user-select {
+    max-width: 112px;
   }
 }
 
@@ -498,7 +510,70 @@
 .qd-filter-bar .toolbar-field { gap: var(--space-1-5); }
 .qd-filter-bar .toolbar-search { flex: 1 1 180px; max-width: none; }
 .qd-filter-bar .toolbar-search input { width: 100%; }
+.qd-run-button {
+  flex: none;
+}
+.qd-run-button .qd-run-key {
+  font-size: var(--text-xs);
+  line-height: 1.2;
+  padding: 0 4px;
+  min-width: 0;
+}
+.qd-run-button.primary .qd-run-key {
+  background: color-mix(in srgb, var(--accent-ink) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent-ink) 38%, transparent);
+  box-shadow: none;
+  color: var(--accent-ink);
+}
+.qd-cache-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  min-width: 0;
+}
+.qd-cache-toggle {
+  flex: none;
+  min-height: 24px;
+}
+.qd-cache-text {
+  flex: 1 1 240px;
+  min-width: 0;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.qd-cache-line {
+  color: var(--ink-secondary);
+}
+.qd-cache-sep {
+  color: var(--ink-faint);
+}
+.qd-cache-clear {
+  flex: none;
+  margin-left: auto;
+}
+.qd-cache-error {
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
+}
+.qd-dirty-line {
+  margin: 0;
+  padding: var(--space-1-5) var(--space-3) 0 var(--space-4);
+  color: var(--warn-text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
 @container view (max-width: 760px) {
-  .qd-filter-bar { gap: var(--space-2); }
-  .qd-filter-bar .toolbar-search { flex-basis: 160px; }
+  .qd-filter-bar { gap: var(--space-1-5) var(--space-2); }
+  .qd-filter-bar .toolbar-search { flex: 1 1 96px; min-width: 80px; }
+  .qd-cache-bar { padding: var(--space-1) var(--space-3); }
+  .qd-cache-clear { order: 2; }
+  .qd-cache-text { order: 3; flex: 1 0 100%; }
+  .qd-dirty-line { padding: var(--space-1-5) var(--space-3) 0; }
 }

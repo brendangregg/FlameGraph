@@ -88,7 +88,11 @@ For Performance Schema, a **Time range** (**Any time**, or **From** and **To**) 
 
 With Statement digests, **Save baseline…** in the **Refresh options** menu keeps the statement totals on this computer for that server (`server_uuid` on MySQL, or `hostname:port` on MariaDB, read with the digest list; literal values hidden, no sample statements). **Compare with baseline…** lists what is new since the baseline and what got more than 50% slower or more frequent, before and after; the information button next to the list states the rule. Growth needs at least ten calls since the baseline. After a restart or when the digest table's oldest `first_seen` timestamp moved forward (a digest table reset), only average latency is compared.
 
-The file's timestamps are interpreted in the log's own clock.
+With **Slow log table** or **Slow log file**, choose the range and filters, then click **Run** (⌘↵ on macOS, Ctrl+Enter on Windows). A change to **Rank by**, the number of statements (**Top 50**), **Time range** or **User** waits for **Run**, and the page says "Filters changed. Run to apply them." **Schema** and **Filter statements** narrow the rows already loaded at once. While a read runs, **Run** becomes **Stop**. For the table, **Stop** ends the wait at once; for a file, it asks myflames to stop reading the file. **Statement digests** still reads again when **Rank by** or the number of statements changes.
+
+**Slow log table** starts at **Last hour**. **Last hour**, **Last 24 hours** and **Today** work before the first read, using the server's own clock. The report shows the resolved range. The file's timestamps are interpreted in the log's own clock, and its quick ranges end at the newest timestamp in the report.
+
+**Build and read from cache** is on by default for both slow log sources. After a first **Run**, a **Run** with another **Rank by**, number of statements or **User**, or for a range already read, takes its entries from the cache instead of reading the source again. The page says when a report comes from the cache and whether the chosen range is in it. Save the connection to use the table's cache. **Read again** reads the source even when the cache could answer; **Clear** removes that source's local cache.
 
 With the **Slow log table** source, opening a statement also reads its **Tables** section (metadata only, no table rows).
 

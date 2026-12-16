@@ -28,6 +28,26 @@ import stat
 import uuid
 import zlib
 
+
+_PROFILE_CLEANUPS = []
+
+
+def register_profile_cleanup(callback):
+    """Features register local cleanup without importing them into storage."""
+    if callback not in _PROFILE_CLEANUPS:
+        _PROFILE_CLEANUPS.append(callback)
+
+
+def _cleanup_profile(store, profile_id):
+    # Cleanup runs after commit. An unavailable feature cache must not undo
+    # a profile edit/delete or prevent another feature's cleanup from running.
+    for callback in tuple(_PROFILE_CLEANUPS):
+        try:
+            callback(store, profile_id)
+        except Exception:
+            continue
+
+
 PROFILE_FIELDS = ('name', 'host', 'port', 'user', 'database', 'ssl_mode', 'ssl_ca', 'ssh_host', 'ssh_user',
                   'ssh_port')
 # Write safety (dbops.py): Production confirms every write, Development only
@@ -1515,6 +1535,7 @@ class WorkspaceStore:
             ref = _new_secret_ref(key, value)
             backend = secret_store.save_secret(ref, password)
         replaced = None
+        endpoint_changed = False
         try:
             conn = self._transaction()
             try:
@@ -1572,8 +1593,8 @@ class WorkspaceStore:
                 updated = _now()
                 conn.execute('INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)',
                              (key, 'profile', updated, json.dumps(value, allow_nan=False)))
-                if existing and (not _same_endpoint(value, existing)
-                                 or _endpoint_fingerprint(value) != _endpoint_fingerprint(existing)):
+                endpoint_changed = bool(existing and not _same_endpoint(value, existing))
+                if endpoint_changed or (existing and _endpoint_fingerprint(value) != _endpoint_fingerprint(existing)):
                     self._clear_remote_proof_for_profile(conn, key)
                 self._release_lone_ssh_members(conn)
                 conn.execute('COMMIT')
@@ -1587,6 +1608,8 @@ class WorkspaceStore:
             if ref:
                 _delete_quietly(ref, backend)
             raise
+        if endpoint_changed:
+            _cleanup_profile(self, key)
         if replaced and _stored_ref(key, replaced) != ref:
             _delete_quietly(_stored_ref(key, replaced), replaced.get('secret_backend'))
         return _present('profile', dict(id=key, updated_at=updated, **value))
@@ -2086,6 +2109,7 @@ class WorkspaceStore:
         if self.path.exists():
             if kind == 'profile':
                 self._remove_profile_secret(str(key), delete_record=True)
+                _cleanup_profile(self, str(key))
                 return {'deleted': True}
             with closing(self._connect()) as conn, conn:
                 count = conn.execute('DELETE FROM records WHERE id=? AND kind=?', (str(key), kind)).rowcount

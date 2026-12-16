@@ -1778,6 +1778,7 @@
       "python": [
         "myflames/baselines.py",
         "myflames/discover.py",
+        "myflames/slow_log_cache.py",
         "myflames/slow_queries.py",
         "myflames/slowlog.py",
         "myflames/slowlog_api.py"
@@ -1805,6 +1806,9 @@
         "test/test_sensitive_budget_digest.py",
         "test/test_sensitive_workload_text.py",
         "test/test_sensitive_workload_text2.py",
+        "test/test_slow_log_cache.py",
+        "test/test_slow_log_cache_equivalence.py",
+        "test/test_slow_log_cache_security.py",
         "test/test_slowlog.py"
       ],
       "suites": [

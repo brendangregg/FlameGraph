@@ -205,8 +205,12 @@ def _discover_response(path, payload, workspace=None):
         discover.check_digest_tables(payload.get("schema"), payload.get("text"))
     if path == "/api/live/slow-log":
         from .slow_queries import check_request
+        from .slowlog_api import _boolean, _saved_id, cache_store
         check_request(payload.get("from"), payload.get("to"), payload.get("order") or "total",
-                      payload.get("limit", 50), payload.get("user"), payload.get("database"))
+                      payload.get("limit", 50), payload.get("user"), payload.get("database"), payload.get("quick"))
+        use_cache, refresh = _boolean(payload, "cache"), _boolean(payload, "refresh")
+        table_cache = cache_store(workspace) if use_cache else None
+        profile_id = _saved_id(payload.get("connection"), workspace.store) if use_cache else None
     if path == "/api/live/sessions/history":
         from .sessions import check_history_id
         check_history_id(payload.get("id"))
@@ -217,13 +221,16 @@ def _discover_response(path, payload, workspace=None):
     elif path == "/api/live/explain-connection":
         # MariaDB waits up to 30 s for the target thread to answer SHOW EXPLAIN.
         options["query_timeout"] = 40
+    elif path == "/api/live/slow-log":
+        # Let the server's 120 s execution limit report the stopped read.
+        options["query_timeout"] = 130
     elif path in ("/api/live/indexes", "/api/live/tables", "/api/live/report", "/api/live/extensions"):
         # A server-wide information_schema.STATISTICS read is slow on MariaDB.
         options["query_timeout"] = 60
     elif path in ("/api/live/io", "/api/live/config", "/api/live/innodb", "/api/live/error-log", "/api/live/cluster",
                   "/api/live/proxysql", "/api/live/proxysql/digests", "/api/live/readyset",
                   "/api/live/readyset/explain-cache", "/api/live/readyset/export-caches",
-                  "/api/live/watch/capture", "/api/live/digest-tables", "/api/live/slow-log"):
+                  "/api/live/watch/capture", "/api/live/digest-tables"):
         options["query_timeout"] = 30
     if path in ("/api/live/indexes", "/api/live/tables", "/api/live/report"):
         # schemas: a list (the picker), or the older single schema; none means
@@ -252,7 +259,8 @@ def _discover_response(path, payload, workspace=None):
                 from .slow_queries import slow_log_table_report
                 return slow_log_table_report(conn, payload.get("from"), payload.get("to"), payload.get("user"),
                                              payload.get("database"), payload.get("order") or "total",
-                                             payload.get("limit", 50))
+                                             payload.get("limit", 50), quick=payload.get("quick"),
+                                             cache=table_cache, refresh=refresh, profile_id=profile_id)
             if path == "/api/live/digest-tables":
                 return discover.digest_tables(conn, payload.get("schema"), payload.get("text"))
             if path == "/api/live/digest-histogram":
@@ -4202,6 +4210,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         from .workspace_store import WorkspaceStore
         from .live import LiveJobs
         self.store = WorkspaceStore(store_path)
+        from . import slow_log_cache  # Register profile cleanup before any slow-log request.
         from . import connector
         self.store.migrate_client_choices()
         connector.set_client_choices({e: self.store.client_choice(e) for e in ('mysql', 'mariadb')})

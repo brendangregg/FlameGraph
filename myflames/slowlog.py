@@ -663,10 +663,11 @@ class ParseStats(object):
 
 class Entry(object):
     """One logged statement."""
-    __slots__ = ("line", "time", "zone", "timestamp", "user", "host", "thread_id", "db", "query_us", "lock_us",
+    __slots__ = ("offset", "line", "time", "zone", "timestamp", "user", "host", "thread_id", "db", "query_us", "lock_us",
                  "values", "flags", "text", "truncated", "admin")
 
     def __init__(self):
+        self.offset = 0
         self.line = 0
         self.time = None
         self.zone = None
@@ -722,6 +723,7 @@ class Parser(object):
         self.seen_time = False
         self.waiting = []
         self.waiting_chars = 0
+        self.line_offset = 0
 
     # Lines outside any entry are reported once per run.
     def _stray(self, number):
@@ -742,9 +744,11 @@ class Parser(object):
         self._close()
         self._flush_stray()
         self.current = _Pending(number)
+        self.current.entry.offset = self.line_offset
         return self.current
 
-    def line(self, number, text, long_line=False):
+    def line(self, number, text, long_line=False, offset=0):
+        self.line_offset = offset
         stats = self.stats
         stats.lines = number
         if long_line:
@@ -836,6 +840,7 @@ class Parser(object):
                 return
             if text.startswith(_ADMIN):
                 current.entry.admin = True
+                current.entry.truncated = long_line
                 current.phase = "text"
                 self._text(current, text[len(_ADMIN):])
                 return
@@ -844,6 +849,8 @@ class Parser(object):
             if not current.parts and text.startswith(_ADMIN):
                 current.entry.admin = True
                 text = text[len(_ADMIN):]
+            if current.entry.admin and long_line:
+                current.entry.truncated = True
             self._text(current, text)
             return
         if text.strip():
@@ -916,9 +923,20 @@ class Parser(object):
                 stats.present.add(name)
         if entry.thread_id is None and "Thread_id" in pairs and pairs["Thread_id"].isdigit():
             entry.thread_id = int(pairs["Thread_id"])
-        text = "\n".join(pending.parts).strip()
+        text = "\n".join(pending.parts)
+        if entry.admin and (entry.truncated or not pending.parts or not pending.parts[0].strip() or
+                            any(part.strip() for part in pending.parts[1:])):
+            # An SQL comment can imitate the administrator prefix. Only a
+            # complete, non-empty command line is an admin entry. Inspect
+            # raw lines before stripping away evidence of following SQL.
+            entry.admin = False
+            text = _ADMIN + text
+        text = text.strip()
         if text.endswith(";"):
             text = text[:-1].rstrip()
+        if len(text) > MAX_TEXT_CHARS:
+            text = text[:MAX_TEXT_CHARS]
+            entry.truncated = True
         if not text:
             stats.problem(entry.line, "Entry skipped: no statement text.")
             return
@@ -1341,7 +1359,7 @@ def build_report(aggregator, stats, source, order="total", limit=DEFAULT_LIMIT, 
         "clock": clock,
         "time_meaning": time_meaning(engine, source.get("kind") == "table"),
         "range": {"from": aggregator.range_from, "to": aggregator.range_to,
-                  "applied": bool(aggregator.range_from or aggregator.range_to)},
+                  "applied": bool(aggregator.range_from or aggregator.range_to), "quick": None},
         "filters": {"user": aggregator.user, "database": aggregator.database},
         "order": order,
         "limit": limit,
@@ -1422,6 +1440,7 @@ def iter_lines(stream, stats, progress=None, stop=None, every=4096, every_bytes=
         if progress is not None:
             progress(stats.bytes)
     while True:
+        line_offset = stats.bytes
         raw = stream.readline(MAX_LINE_BYTES + 1)
         if not raw:
             break
@@ -1442,11 +1461,12 @@ def iter_lines(stream, stats, progress=None, stop=None, every=4096, every_bytes=
                     break
         if number % every == 0 or stats.bytes - checked[0] >= every_bytes:
             check()
+        stats.line_offset = line_offset
         yield number, raw.decode("utf-8", "replace").rstrip("\r\n"), long_line
 
 
 def read_stream(stream, source, range_from=None, range_to=None, user=None, database=None, order="total",
-                limit=DEFAULT_LIMIT, progress=None, stop=None):
+                limit=DEFAULT_LIMIT, progress=None, stop=None, on_entry=None, on_complete=None):
     """Read a whole log from a binary stream into a ``slow-log-1.0`` report.
 
     *range_from* and *range_to* are the user's values (see
@@ -1455,9 +1475,15 @@ def read_stream(stream, source, range_from=None, range_to=None, user=None, datab
     low, high = check_range(range_from, range_to)
     stats = ParseStats()
     aggregator = Aggregator(low, high, user, database)
-    parser = Parser(aggregator.add, stats)
+    def consume(entry):
+        aggregator.add(entry)
+        if on_entry is not None:
+            on_entry(entry)
+    parser = Parser(consume, stats)
+    if stop is not None and stop():
+        raise Stopped()
     for number, text, long_line in iter_lines(stream, stats, progress, stop):
-        parser.line(number, text, long_line)
+        parser.line(number, text, long_line, getattr(stats, "line_offset", 0))
     parser.finish()
     if progress is not None:
         progress(stats.bytes)
@@ -1472,8 +1498,14 @@ def read_stream(stream, source, range_from=None, range_to=None, user=None, datab
     if engine == "mariadb" and "full_scan" in stats.present:
         notes.append("MariaDB writes the Full_scan line only for statements with a full scan, a temporary table or "
                      "a filesort, in sessions with log_slow_verbosity=query_plan: other statements count as No.")
-    return build_report(aggregator, stats, source, order, limit, engine, version, flavor, product,
-                        extra_notes=notes)
+    metadata = dict(engine=engine, server_version=version, flavor=flavor,
+                    server_product=product, extra_notes=notes)
+    report = build_report(aggregator, stats, source, order, limit, **metadata)
+    if stop is not None and stop():
+        raise Stopped()
+    if on_complete is not None:
+        on_complete(stats, metadata)
+    return report
 
 
 def check_path(path, label=None):
@@ -1518,11 +1550,16 @@ def file_source(path, name=None):
 
 
 def read_file(path, range_from=None, range_to=None, user=None, database=None, order="total",
-              limit=DEFAULT_LIMIT, progress=None, stop=None, label=None, identity=None):
+              limit=DEFAULT_LIMIT, progress=None, stop=None, label=None, identity=None,
+              cache=None, refresh=False, on_entry=None, on_complete=None):
     """Read the slow log at *path* (checked with :func:`check_path`; *label*
     names it in messages instead of its path). With *identity* (the device
     and inode recorded when the file was chosen), the reopen never follows a
     swapped-in link or blocks on a FIFO: a different file is FILE_CHANGED."""
+    if cache is not None:
+        return cache.file_report(path, refresh=refresh, range_from=range_from, range_to=range_to,
+                                 user=user, database=database, order=order, limit=limit,
+                                 progress=progress, stop=stop, label=label, identity=identity)
     check_options(order, limit, user, database)
     check_range(range_from, range_to)
     resolved = check_path(path, label)
@@ -1534,7 +1571,8 @@ def read_file(path, range_from=None, range_to=None, user=None, database=None, or
         else:
             stream = open(resolved, "rb")
         with stream:
-            return read_stream(stream, source, range_from, range_to, user, database, order, limit, progress, stop)
+            return read_stream(stream, source, range_from, range_to, user, database, order, limit, progress, stop,
+                               on_entry, on_complete)
     except OSError as exc:
         raise ValueError("The file cannot be read (%s)." % (exc.strerror or exc))
 

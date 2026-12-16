@@ -35,7 +35,7 @@ CSV_IMPORT_PATHS = ('/api/import/csv/choose', '/api/import/csv/open-path', '/api
 CSV_IMPORT_WRITE_PATHS = ('/api/import/csv/apply',)
 #: Slow log files (slowlog_api.py).
 SLOW_LOG_PATHS = ('/api/slow-log/choose', '/api/slow-log/open-path', '/api/slow-log/read',
-                  '/api/slow-log/progress', '/api/slow-log/stop')
+                  '/api/slow-log/progress', '/api/slow-log/stop', '/api/slow-log/cache')
 
 #: (module, attribute, tuple) per feature route table: the handler module
 #: must publish the same tuple and answer each of its paths through its

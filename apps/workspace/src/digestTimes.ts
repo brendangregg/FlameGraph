@@ -15,7 +15,17 @@ export const QUICK_RANGES: [QuickRange, string][] = [["hour", "Last hour"], ["da
 const TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?$/;
 
 export function rangeActive(range: TimeRange) {
-  return !!(range.from || range.to);
+  return !!(range.from || range.to || range.quick);
+}
+
+/** Whether two range choices name the same picker selection. */
+export function sameRange(a: TimeRange, b: TimeRange): boolean {
+  return (a.quick || "") === (b.quick || "") && (a.from || "") === (b.from || "") && (a.to || "") === (b.to || "");
+}
+
+/** The visible label of a quick range kind ("Last hour", "Last 24 hours", "Today"). */
+export function quickLabel(kind: QuickRange): string {
+  return QUICK_RANGES.find(([k]) => k === kind)?.[1] || kind;
 }
 
 function parts(value: string) {
@@ -60,7 +70,7 @@ export function rangeProblem(range: TimeRange): string {
 /** Performance Schema keeps one running total per statement: a range can
  * only keep statements whose first and last seen times overlap it. */
 export function overlaps(first: string | null | undefined, last: string | null | undefined, range: TimeRange) {
-  if (!rangeActive(range)) return true;
+  if (!range.from && !range.to) return true;
   const low = timeKey(range.from);
   const high = timeKey(range.to, true);
   const firstKey = timeKey(first || "");
@@ -106,6 +116,25 @@ function clockText(value: string): string {
   const p = parts(value.replace(" ", "T").slice(0, 19));
   if (!p) return value;
   return p.at.toLocaleTimeString(undefined, { timeZone: "UTC", hour: "numeric", minute: "2-digit", ...(p.s ? { second: "2-digit" } : {}) });
+}
+
+/** A quick range with the times the server resolved it to ("Last hour · 10:02 AM to 11:02 AM"),
+ * or the kind alone when no bounds exist yet ("Last hour"). */
+export function quickResolvedText(
+  kind: QuickRange,
+  from: string | null | undefined,
+  to: string | null | undefined,
+): string {
+  const label = quickLabel(kind);
+  const f = from ? inputValue(from) : "";
+  const t = to ? inputValue(to) : "";
+  if (f && t) {
+    const sameDay = f.slice(0, 10) === t.slice(0, 10);
+    return `${label} · ${sameDay ? `${clockText(f)} to ${clockText(t)}` : `${wallText(f)} to ${wallText(t)}`}`;
+  }
+  if (f) return `${label} · From ${wallText(f)}`;
+  if (t) return `${label} · Until ${wallText(t)}`;
+  return label;
 }
 
 /** The range as the toolbar button and the summary say it. */
