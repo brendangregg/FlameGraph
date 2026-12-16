@@ -1,6 +1,6 @@
 # myflames release notes
 
-- [myflames 3.7.2 (2026-12-15)](3.7.2.md)
+- [myflames 3.7.2 (2026-12-16)](3.7.2.md)
 - [myflames 3.7.1 (2026-12-09)](3.7.1.md)
 - [myflames 3.7.0 (2026-12-01)](3.7.0.md)
 - [myflames 3.6.0 (2026-11-29)](3.6.0.md)

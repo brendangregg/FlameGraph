@@ -13,42 +13,42 @@
       "tests": [
         {
           "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 12605,
-          "skipped": 32,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
           "outcome": "pass",
-          "result": "Ran 12605 tests in 308.744s, OK (skipped=32), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/e580ff24/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 19 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
         },
         {
           "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 19,
           "skipped": 1,
           "outcome": "pass",
-          "result": "Ran 19 tests in 26.603s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/e580ff24/integration.log)."
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
         },
         {
-          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/e580ff24/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 191,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/e580ff24/browser.log)."
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
         },
         {
           "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 128,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Desktop shell tests: 128 tests, 128 passed, 0 failed (log local/rel372/evidence/e580ff24/desktop-tests.log)."
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
         }
       ],
       "live": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "outcome": "pass",
-          "driver": "scripts/live-tests.sh all (throwaway HOME, vault backend; record local/rel372/evidence/e580ff24/liveev-all.json, log local/rel372/evidence/e580ff24/live-all.log): Cluster actions plans and node commands on the InnoDB Cluster, Galera and Percona XtraDB Cluster labs",
+          "driver": "scripts/live-tests.sh all (throwaway HOME, vault backend; record local/rel372/evidence/6617c7e9/liveev-all.json, log local/rel372/evidence/6617c7e9/live-all.log): Cluster actions plans and node commands on the InnoDB Cluster, Galera and Percona XtraDB Cluster labs",
           "servers": [
             "galera lab: 11.8.10-MariaDB-ubu2404-log (Docker, galera-1, galera-2, galera-3)",
             "ic lab: 8.4.13, mysqlrouter (Docker, ic-1, ic-2, ic-3, ic-router)",
@@ -61,24 +61,12 @@
           ],
           "checks": [
             {
-              "action": "live_galera_recovery.GaleraRecoveryTest.test_01_bootstrap_after_isolation",
-              "outcome": "pass in 32.2 s"
-            },
-            {
-              "action": "live_galera_recovery.GaleraRecoveryTest.test_02_full_outage_recovery_advice",
-              "outcome": "pass in 39.0 s"
-            },
-            {
-              "action": "live_recovery_quit.RecoveryQuitLiveTest.test_01_clean_quit_marks_ssh_recovery_unknown_and_leaves_no_ssh",
-              "outcome": "pass in 29.1 s"
-            },
-            {
               "action": "live_topology_galera.TopologyGaleraTest.test_01_group_saved",
               "outcome": "pass in 0.0 s"
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_02_map_galera_cluster",
-              "outcome": "pass in 1.5 s"
+              "outcome": "pass in 1.1 s"
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_03_members_all_synced",
@@ -86,11 +74,11 @@
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_04_parameters_accounts_plugins",
-              "outcome": "pass in 2.6 s"
+              "outcome": "pass in 2.3 s"
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_05_rolling_change_global_and_restore",
-              "outcome": "pass in 22.5 s"
+              "outcome": "pass in 18.4 s"
             },
             {
               "action": "live_topology_ic.TopologyICTest.test_01_group_saved",
@@ -98,11 +86,11 @@
             },
             {
               "action": "live_topology_ic.TopologyICTest.test_02_map_cluster_and_router_alias",
-              "outcome": "pass in 2.3 s"
+              "outcome": "pass in 1.9 s"
             },
             {
               "action": "live_topology_ic.TopologyICTest.test_03_map_proxysql_routes",
-              "outcome": "pass in 2.0 s"
+              "outcome": "pass in 2.1 s"
             },
             {
               "action": "live_topology_ic.TopologyICTest.test_04_members",
@@ -110,11 +98,11 @@
             },
             {
               "action": "live_topology_ic.TopologyICTest.test_05_parameters_accounts_plugins",
-              "outcome": "pass in 3.9 s"
+              "outcome": "pass in 3.2 s"
             },
             {
               "action": "live_topology_ic.TopologyICTest.test_06_rolling_change_persist_and_restore",
-              "outcome": "pass in 35.5 s"
+              "outcome": "pass in 27.6 s"
             },
             {
               "action": "live_pxc_actions.PxcMemberActionsTest.test_01_group_saved",
@@ -122,15 +110,15 @@
             },
             {
               "action": "live_pxc_actions.PxcMemberActionsTest.test_02_desync_and_resync_on_the_peers_own_connection",
-              "outcome": "pass in 3.5 s"
+              "outcome": "pass in 3.0 s"
             },
             {
               "action": "live_pxc_actions.PxcMemberActionsTest.test_03_maintenance_on_and_off",
-              "outcome": "pass in 4.8 s"
+              "outcome": "pass in 4.2 s"
             },
             {
               "action": "live_pxc_bootstrap.PxcPeerRoutedBootstrapLiveTest.test_01_peer_routed_bootstrap_and_refusal_after_other_node_bootstrapped",
-              "outcome": "pass in 18.9 s"
+              "outcome": "pass in 17.6 s"
             },
             {
               "action": "live_topology_pxc.TopologyPxcTest.test_01_group_saved",
@@ -138,42 +126,42 @@
             },
             {
               "action": "live_topology_pxc.TopologyPxcTest.test_02_map_pxc_cluster",
-              "outcome": "pass in 1.4 s"
+              "outcome": "pass in 1.0 s"
             },
             {
               "action": "live_topology_pxc.TopologyPxcTest.test_03_members_all_synced",
-              "outcome": "pass in 0.7 s"
+              "outcome": "pass in 0.5 s"
             },
             {
               "action": "live_topology_pxc.TopologyPxcTest.test_04_parameters_accounts_plugins",
-              "outcome": "pass in 2.9 s"
+              "outcome": "pass in 2.3 s"
             },
             {
               "action": "live_topology_pxc.TopologyPxcTest.test_05_rolling_change_global_and_restore",
-              "outcome": "pass in 21.6 s"
+              "outcome": "pass in 18.1 s"
             },
             {
               "action": "live_remote_service_actions.RemoteServiceActionsLiveTest.test_01_mysql80_restart_replay_stop_start_and_refusals",
-              "outcome": "pass in 18.5 s"
+              "outcome": "pass in 16.0 s"
             },
             {
               "action": "live_remote_service_actions.RemoteServiceActionsLiveTest.test_02_mariadb1011_warning_proof_refusal",
-              "outcome": "pass in 3.5 s"
+              "outcome": "pass in 3.3 s"
             },
             {
               "action": "live_remote_service_actions.RemoteServiceActionsLiveTest.test_03_failed_verification_does_not_record_last_proved",
-              "outcome": "pass in 3.5 s"
+              "outcome": "pass in 3.4 s"
             },
             {
               "action": "live_remote_service_actions.RemoteServiceActionsLiveTest.test_04_ssh_port_edit_clears_proof_and_refuses_actions",
-              "outcome": "pass in 2.7 s"
+              "outcome": "pass in 2.3 s"
             }
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "outcome": "pass",
-          "driver": "scripts/live-tests.sh remote-clusters (throwaway HOME, vault backend; record local/rel372/evidence/e580ff24/liveev-remote-clusters.json, log local/rel372/evidence/e580ff24/live-remote-clusters.log): Cluster actions over SSH on systemd Galera and InnoDB Cluster hosts",
+          "driver": "scripts/live-tests.sh remote-clusters (throwaway HOME, vault backend; record local/rel372/evidence/6617c7e9/liveev-remote-clusters.json, log local/rel372/evidence/6617c7e9/live-remote-clusters.log): Cluster actions over SSH on systemd Galera and InnoDB Cluster hosts",
           "servers": [
             "Cluster actions over SSH on systemd Galera and InnoDB Cluster hosts"
           ],
@@ -183,31 +171,31 @@
           "checks": [
             {
               "action": "live_remote_cluster_actions.RemoteGaleraActionsLiveTest.test_01_galera_rolling_restart",
-              "outcome": "pass in 27.0 s"
+              "outcome": "pass in 26.8 s"
             },
             {
               "action": "live_remote_cluster_actions.RemoteGaleraActionsLiveTest.test_02_galera_stop_quorum_refusal_and_rejoin",
-              "outcome": "pass in 22.6 s"
+              "outcome": "pass in 22.9 s"
             },
             {
               "action": "live_remote_cluster_actions.RemoteGaleraActionsLiveTest.test_03_galera_ordered_full_stop_bootstrap_and_safe_zero_refusal",
-              "outcome": "pass in 32.8 s"
+              "outcome": "pass in 32.5 s"
             },
             {
               "action": "live_remote_cluster_actions.RemoteICActionsLiveTest.test_01_ic_secondary_restart",
-              "outcome": "pass in 15.4 s"
+              "outcome": "pass in 17.7 s"
             },
             {
               "action": "live_remote_cluster_actions.RemoteICActionsLiveTest.test_02_ic_primary_restart_with_failover",
-              "outcome": "pass in 15.4 s"
+              "outcome": "pass in 17.7 s"
             },
             {
               "action": "live_remote_cluster_actions.RemoteICActionsLiveTest.test_03_ic_quorum_start_on_boot_and_nosudo_refusals",
-              "outcome": "pass in 14.0 s"
+              "outcome": "pass in 13.9 s"
             },
             {
               "action": "live_remote_cluster_lab.RemoteGaleraLabSmokeTest.test_01_all_nodes_sql_galera_systemd_and_sudo",
-              "outcome": "pass in 2.6 s"
+              "outcome": "pass in 2.4 s"
             },
             {
               "action": "live_remote_cluster_lab.RemoteGaleraLabSmokeTest.test_02_phase1_remote_management_check",
@@ -215,18 +203,18 @@
             },
             {
               "action": "live_remote_cluster_lab.RemoteICLabSmokeTest.test_01_all_nodes_sql_ic_systemd_sudo_and_mysqlsh",
-              "outcome": "pass in 3.4 s"
+              "outcome": "pass in 3.0 s"
             },
             {
               "action": "live_remote_cluster_lab.RemoteICLabSmokeTest.test_02_phase1_remote_management_check",
-              "outcome": "pass in 2.8 s"
+              "outcome": "pass in 2.9 s"
             }
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "outcome": "pass",
-          "driver": "scripts/live-tests.sh galera-systemd (throwaway HOME, vault backend; record local/rel372/evidence/e580ff24/liveev-galera-systemd.json, log local/rel372/evidence/e580ff24/live-galera-systemd.log): Recover a stopped cluster on a systemd Galera cluster",
+          "driver": "scripts/live-tests.sh galera-systemd (throwaway HOME, vault backend; record local/rel372/evidence/6617c7e9/liveev-galera-systemd.json, log local/rel372/evidence/6617c7e9/live-galera-systemd.log): Recover a stopped cluster on a systemd Galera cluster",
           "servers": [
             "Recover a stopped cluster on a systemd Galera cluster"
           ],
@@ -236,26 +224,26 @@
           "checks": [
             {
               "action": "live_galera_systemd_recovery.GaleraSystemdRecoveryLiveTest.test_01_effective_config_and_run_mode_gates",
-              "outcome": "pass in 21.3 s"
+              "outcome": "pass in 20.0 s"
             },
             {
               "action": "live_galera_systemd_recovery.GaleraSystemdRecoveryLiveTest.test_02_full_crash_recover_and_restart_all_over_ssh",
-              "outcome": "pass in 19.0 s"
+              "outcome": "pass in 16.7 s"
             },
             {
               "action": "live_galera_systemd_recovery.GaleraSystemdRecoveryLiveTest.test_03_clean_shutdown_bootstrap_over_ssh",
-              "outcome": "pass in 16.0 s"
+              "outcome": "pass in 15.8 s"
             },
             {
               "action": "live_galera_systemd_recovery.GaleraSystemdRecoveryLiveTest.test_04_mixed_outage_safe_flag_edit_and_bootstrap_over_ssh",
-              "outcome": "pass in 18.0 s"
+              "outcome": "pass in 17.1 s"
             }
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "outcome": "pass",
-          "driver": "scripts/live-tests.sh galera (throwaway HOME, vault backend; record local/rel372/evidence/e580ff24/liveev-galera.json, log local/rel372/evidence/e580ff24/live-galera.log): Galera recovery with the SSH sidecars (Recovery advisor and Recover a stopped cluster)",
+          "driver": "scripts/live-tests.sh galera (throwaway HOME, vault backend; record local/rel372/evidence/6617c7e9/liveev-galera.json, log local/rel372/evidence/6617c7e9/live-galera.log): Galera recovery with the SSH sidecars (Recovery advisor and Recover a stopped cluster)",
           "servers": [
             "galera lab: 11.8.10-MariaDB-ubu2404-log (Docker, galera-1, galera-2, galera-3)",
             "ic lab: 8.4.13, mysqlrouter (Docker, ic-1, ic-2, ic-3, ic-router)",
@@ -267,68 +255,56 @@
           ],
           "checks": [
             {
-              "action": "live_galera_recovery.GaleraRecoveryTest.test_01_bootstrap_after_isolation",
-              "outcome": "pass in 35.9 s"
-            },
-            {
-              "action": "live_galera_recovery.GaleraRecoveryTest.test_02_full_outage_recovery_advice",
-              "outcome": "pass in 30.8 s"
-            },
-            {
-              "action": "live_recovery_quit.RecoveryQuitLiveTest.test_01_clean_quit_marks_ssh_recovery_unknown_and_leaves_no_ssh",
-              "outcome": "pass in 23.1 s"
-            },
-            {
               "action": "live_topology_galera.TopologyGaleraTest.test_01_group_saved",
               "outcome": "pass in 0.0 s"
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_02_map_galera_cluster",
-              "outcome": "pass in 1.0 s"
+              "outcome": "pass in 0.9 s"
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_03_members_all_synced",
-              "outcome": "pass in 0.5 s"
+              "outcome": "pass in 0.4 s"
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_04_parameters_accounts_plugins",
-              "outcome": "pass in 2.3 s"
+              "outcome": "pass in 1.9 s"
             },
             {
               "action": "live_topology_galera.TopologyGaleraTest.test_05_rolling_change_global_and_restore",
-              "outcome": "pass in 19.8 s"
+              "outcome": "pass in 18.2 s"
             }
           ]
         }
       ],
       "layout": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "view": "topology-cluster-actions: Topology > Cluster actions on a three-node Galera topology: per-node Restart…, Stop… and Start…, Rolling restart…, Bootstrap Primary… and Recovery (e580ff24 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "topology-cluster-actions: Topology > Cluster actions on a three-node Galera topology: per-node Restart…, Stop… and Start…, Rolling restart…, Bootstrap Primary… and Recovery (6617c7e9 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
           "looked_at": true,
           "shots": [
             {
               "width": 1440,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-1440-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-1440-light.png",
               "sha256": "f10c9152e59fae89233f91f57c0502356ab85a575124c5a431339b19d4b92594"
             },
             {
               "width": 1440,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-1440-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-1440-dark.png",
               "sha256": "79a34e83d7e3aa2302afa4be1f5c3e292f2bf251b9eebe15c3b86cf3d7b39bac"
             },
             {
               "width": 720,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-720-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-720-light.png",
               "sha256": "0929046d95338cc35008b526300980d7b7ee4f48b4f59c37b7ce54ed2e558fcc"
             },
             {
               "width": 720,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-720-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-720-dark.png",
               "sha256": "8dddc8a069f1f9d049646a34c82769f3952f9e033e7a1697c682fd97ea1fcc60"
             }
           ]
@@ -336,23 +312,23 @@
       ],
       "reviews": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "reviewer": "PR #145 code reviews from two providers (review and re-review at maximum effort): no finding on the merged diff; the release gate fixes landed in PR #151 and #152.",
           "verdict": "ship"
         }
@@ -369,96 +345,96 @@
       "tests": [
         {
           "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 12605,
-          "skipped": 32,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
           "outcome": "pass",
-          "result": "Ran 12605 tests in 308.744s, OK (skipped=32), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/e580ff24/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 19 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
         },
         {
           "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 19,
           "skipped": 1,
           "outcome": "pass",
-          "result": "Ran 19 tests in 26.603s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/e580ff24/integration.log)."
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
         },
         {
-          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/e580ff24/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 191,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/e580ff24/browser.log)."
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
         },
         {
           "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 128,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Desktop shell tests: 128 tests, 128 passed, 0 failed (log local/rel372/evidence/e580ff24/desktop-tests.log)."
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
         }
       ],
       "layout": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "view": "connections-grid: Home > Connections, Grid: tiles grouped by topology (InnoDB Cluster with Router hosts, replication, Galera) and loose connections, linked SSH hosts folded (e580ff24 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "connections-grid: Home > Connections, Grid: tiles grouped by topology (InnoDB Cluster with Router hosts, replication, Galera) and loose connections, linked SSH hosts folded (6617c7e9 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
           "looked_at": true,
           "shots": [
             {
               "width": 1440,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/connections-grid/connections-grid-1440-light.png",
+              "file": "local/rel372/shots/6617c7e9/connections-grid/connections-grid-1440-light.png",
               "sha256": "1f3aa369bafb7c284eae119fc140a02a257c54cc3c4396cff5200f097b298e1a"
             },
             {
               "width": 1440,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/connections-grid/connections-grid-1440-dark.png",
-              "sha256": "454bf241b79ca4c2d3f191a13d191020670d03c1acfd8bcbc86eb0942b23f4be"
+              "file": "local/rel372/shots/6617c7e9/connections-grid/connections-grid-1440-dark.png",
+              "sha256": "ec8dfc06bb98ede958a540c09086b54063785a314fbdb10acdcfef0474506d9d"
             },
             {
               "width": 720,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/connections-grid/connections-grid-720-light.png",
+              "file": "local/rel372/shots/6617c7e9/connections-grid/connections-grid-720-light.png",
               "sha256": "3f97a9f5c288373295e5e83529b6b94c7c984577e89ccf419f8721bcef79e96f"
             },
             {
               "width": 720,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/connections-grid/connections-grid-720-dark.png",
+              "file": "local/rel372/shots/6617c7e9/connections-grid/connections-grid-720-dark.png",
               "sha256": "f21a420f740ec75d0219727f59b29e822883f5f2e12d37eea30e01c84aa2849d"
             }
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "view": "connections-stack: Home > Connections, Stack: one topology arranged by role with each linked SSH host under its database tile (e580ff24 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "connections-stack: Home > Connections, Stack: one topology arranged by role with each linked SSH host under its database tile (6617c7e9 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
           "looked_at": true,
           "shots": [
             {
               "width": 1440,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/connections-stack/connections-stack-1440-light.png",
+              "file": "local/rel372/shots/6617c7e9/connections-stack/connections-stack-1440-light.png",
               "sha256": "144089fa32d68343222365538189f9a52d64109825834fe98eea02b216d767e3"
             },
             {
               "width": 1440,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/connections-stack/connections-stack-1440-dark.png",
+              "file": "local/rel372/shots/6617c7e9/connections-stack/connections-stack-1440-dark.png",
               "sha256": "93c6edc3f8e058e9e122cf9b57a8868dcaa8bfeb7d7857de9f11497730fcb223"
             },
             {
               "width": 720,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/connections-stack/connections-stack-720-light.png",
+              "file": "local/rel372/shots/6617c7e9/connections-stack/connections-stack-720-light.png",
               "sha256": "556aac5e9fa48e6df3a1b1677d51ab0cc511b223e28a2c1f13f3c69f0189a4d9"
             },
             {
               "width": 720,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/connections-stack/connections-stack-720-dark.png",
+              "file": "local/rel372/shots/6617c7e9/connections-stack/connections-stack-720-dark.png",
               "sha256": "a2e713a594ef6e89dd907fcec9be26e28a40838d3927ca050a2a624e9ca3639b"
             }
           ]
@@ -466,23 +442,23 @@
       ],
       "reviews": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "reviewer": "PR #145 code reviews from two providers (review and re-review at maximum effort): no finding on the merged diff; the release gate fixes landed in PR #151 and #152.",
           "verdict": "ship"
         }
@@ -499,89 +475,89 @@
       "tests": [
         {
           "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 12605,
-          "skipped": 32,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
           "outcome": "pass",
-          "result": "Ran 12605 tests in 308.744s, OK (skipped=32), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/e580ff24/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 19 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
         },
         {
           "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 19,
           "skipped": 1,
           "outcome": "pass",
-          "result": "Ran 19 tests in 26.603s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/e580ff24/integration.log)."
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
         },
         {
-          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/e580ff24/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 191,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/e580ff24/browser.log)."
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
         },
         {
           "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 128,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Desktop shell tests: 128 tests, 128 passed, 0 failed (log local/rel372/evidence/e580ff24/desktop-tests.log)."
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
         }
       ],
       "layout": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "view": "home-topology-inspector: Home > Connections, topology inspector: Cluster actions opens Topology on Cluster actions; no host command buttons in Home (e580ff24 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "home-topology-inspector: Home > Connections, topology inspector: Cluster actions opens Topology on Cluster actions; no host command buttons in Home (6617c7e9 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
           "looked_at": true,
           "shots": [
             {
               "width": 1440,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/home-topology-inspector/home-topology-inspector-1440-light.png",
-              "sha256": "a8a9f8f301b388777770dd07050118cfd73860798f51cf5133288fa960c97348"
+              "file": "local/rel372/shots/6617c7e9/home-topology-inspector/home-topology-inspector-1440-light.png",
+              "sha256": "0203b626bb540a2e27799a24d6b6dda8c183b5ce600a1bb1d836b8cc55b09c4c"
             },
             {
               "width": 1440,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/home-topology-inspector/home-topology-inspector-1440-dark.png",
-              "sha256": "0bfbfbc74f56d9304742b997c98f1686479678e7139152603c794ae2b7d518ba"
+              "file": "local/rel372/shots/6617c7e9/home-topology-inspector/home-topology-inspector-1440-dark.png",
+              "sha256": "481314f9e68a9b4183033bb30ec3e1d83c8300c9efc25f777a26a473b8ed72e6"
             },
             {
               "width": 720,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/home-topology-inspector/home-topology-inspector-720-light.png",
-              "sha256": "09effab5772bab1d8ba969f5bf97fe8db780084d48dd24855d6aef1a369f4b54"
+              "file": "local/rel372/shots/6617c7e9/home-topology-inspector/home-topology-inspector-720-light.png",
+              "sha256": "738f7c198a119f9d65c955a18ffbf2bb1f2867d84e52640918f356cbe725c4f2"
             },
             {
               "width": 720,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/home-topology-inspector/home-topology-inspector-720-dark.png",
-              "sha256": "3a8717015e6fd066cce32b91257196848cbc688f6635eeffcd46aa3e73fd173d"
+              "file": "local/rel372/shots/6617c7e9/home-topology-inspector/home-topology-inspector-720-dark.png",
+              "sha256": "a03d4671238d78ae13f7c5a9c04c0e529d16920520072906f4886cd27e1146b4"
             }
           ]
         }
       ],
       "reviews": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "reviewer": "PR #145 code reviews from two providers (review and re-review at maximum effort): no finding on the merged diff; the release gate fixes landed in PR #151 and #152.",
           "verdict": "ship"
         }
@@ -598,96 +574,96 @@
       "tests": [
         {
           "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 12605,
-          "skipped": 32,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
           "outcome": "pass",
-          "result": "Ran 12605 tests in 308.744s, OK (skipped=32), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/e580ff24/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 19 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
         },
         {
           "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 19,
           "skipped": 1,
           "outcome": "pass",
-          "result": "Ran 19 tests in 26.603s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/e580ff24/integration.log)."
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
         },
         {
-          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/e580ff24/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 191,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/e580ff24/browser.log)."
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
         },
         {
           "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 128,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Desktop shell tests: 128 tests, 128 passed, 0 failed (log local/rel372/evidence/e580ff24/desktop-tests.log)."
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
         }
       ],
       "layout": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "view": "topology-cluster-tab: Topology > Cluster on the same topology: SQL cluster changes stay on the Cluster tab; service commands and recovery link to Cluster actions (e580ff24 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "topology-cluster-tab: Topology > Cluster on the same topology: SQL cluster changes stay on the Cluster tab; service commands and recovery link to Cluster actions (6617c7e9 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
           "looked_at": true,
           "shots": [
             {
               "width": 1440,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-1440-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-1440-light.png",
               "sha256": "df6001d0f0657c4842441f8a16fb56c79f987d0742fc1bbc62d93d2ce0006945"
             },
             {
               "width": 1440,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-1440-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-1440-dark.png",
               "sha256": "7976d95da69912bb6be810511172cc55c05f0330b7c36d30978c0ca2c2f7391d"
             },
             {
               "width": 720,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-720-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-720-light.png",
               "sha256": "6a77899f9e550012c860b4b396cc129083371593941a46be104bab6b217c1c19"
             },
             {
               "width": 720,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-720-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-720-dark.png",
               "sha256": "9748bd4b97b5cb9d091b9b29645065f0463a18ee16e83188865d97517b8f29eb"
             }
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "view": "topology-cluster-actions: Topology > Cluster actions on a three-node Galera topology: per-node Restart…, Stop… and Start…, Rolling restart…, Bootstrap Primary… and Recovery (e580ff24 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "topology-cluster-actions: Topology > Cluster actions on a three-node Galera topology: per-node Restart…, Stop… and Start…, Rolling restart…, Bootstrap Primary… and Recovery (6617c7e9 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
           "looked_at": true,
           "shots": [
             {
               "width": 1440,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-1440-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-1440-light.png",
               "sha256": "f10c9152e59fae89233f91f57c0502356ab85a575124c5a431339b19d4b92594"
             },
             {
               "width": 1440,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-1440-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-1440-dark.png",
               "sha256": "79a34e83d7e3aa2302afa4be1f5c3e292f2bf251b9eebe15c3b86cf3d7b39bac"
             },
             {
               "width": 720,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-720-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-720-light.png",
               "sha256": "0929046d95338cc35008b526300980d7b7ee4f48b4f59c37b7ce54ed2e558fcc"
             },
             {
               "width": 720,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-actions/topology-cluster-actions-720-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-actions/topology-cluster-actions-720-dark.png",
               "sha256": "8dddc8a069f1f9d049646a34c82769f3952f9e033e7a1697c682fd97ea1fcc60"
             }
           ]
@@ -695,23 +671,23 @@
       ],
       "reviews": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "reviewer": "PR #145 code reviews from two providers (review and re-review at maximum effort): no finding on the merged diff; the release gate fixes landed in PR #151 and #152.",
           "verdict": "ship"
         }
@@ -728,65 +704,65 @@
       "tests": [
         {
           "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 12605,
-          "skipped": 32,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
           "outcome": "pass",
-          "result": "Ran 12605 tests in 308.744s, OK (skipped=32), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/e580ff24/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 19 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
         },
         {
           "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 19,
           "skipped": 1,
           "outcome": "pass",
-          "result": "Ran 19 tests in 26.603s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/e580ff24/integration.log)."
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
         },
         {
-          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/e580ff24/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 191,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/e580ff24/browser.log)."
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
         },
         {
           "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 128,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Desktop shell tests: 128 tests, 128 passed, 0 failed (log local/rel372/evidence/e580ff24/desktop-tests.log)."
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
         }
       ],
       "layout": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "view": "topology-cluster-tab: Topology > Cluster on the same topology: SQL cluster changes stay on the Cluster tab; service commands and recovery link to Cluster actions (e580ff24 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "topology-cluster-tab: Topology > Cluster on the same topology: SQL cluster changes stay on the Cluster tab; service commands and recovery link to Cluster actions (6617c7e9 build, mocked reads from recorded MariaDB 11.8 Galera fixtures, throwaway HOME; looked at every shot)",
           "looked_at": true,
           "shots": [
             {
               "width": 1440,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-1440-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-1440-light.png",
               "sha256": "df6001d0f0657c4842441f8a16fb56c79f987d0742fc1bbc62d93d2ce0006945"
             },
             {
               "width": 1440,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-1440-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-1440-dark.png",
               "sha256": "7976d95da69912bb6be810511172cc55c05f0330b7c36d30978c0ca2c2f7391d"
             },
             {
               "width": 720,
               "theme": "light",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-720-light.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-720-light.png",
               "sha256": "6a77899f9e550012c860b4b396cc129083371593941a46be104bab6b217c1c19"
             },
             {
               "width": 720,
               "theme": "dark",
-              "file": "local/rel372/shots/e580ff24/topology-cluster-tab/topology-cluster-tab-720-dark.png",
+              "file": "local/rel372/shots/6617c7e9/topology-cluster-tab/topology-cluster-tab-720-dark.png",
               "sha256": "9748bd4b97b5cb9d091b9b29645065f0463a18ee16e83188865d97517b8f29eb"
             }
           ]
@@ -794,23 +770,23 @@
       ],
       "reviews": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "reviewer": "PR #145 code reviews from two providers (review and re-review at maximum effort): no finding on the merged diff; the release gate fixes landed in PR #151 and #152.",
           "verdict": "ship"
         }
@@ -826,56 +802,56 @@
       "tests": [
         {
           "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 12605,
-          "skipped": 32,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
           "outcome": "pass",
-          "result": "Ran 12605 tests in 308.744s, OK (skipped=32), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/e580ff24/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 19 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
         },
         {
           "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 19,
           "skipped": 1,
           "outcome": "pass",
-          "result": "Ran 19 tests in 26.603s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/e580ff24/integration.log)."
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
         },
         {
-          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/e580ff24/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 191,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/e580ff24/browser.log)."
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
         },
         {
           "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 128,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Desktop shell tests: 128 tests, 128 passed, 0 failed (log local/rel372/evidence/e580ff24/desktop-tests.log)."
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
         }
       ],
       "reviews": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "reviewer": "PR #152 code reviews from two providers of the Store submission wait and the GitHub installer wording (the change from PR #142): ship after five rounds, the last with no finding.",
           "verdict": "ship"
         }
@@ -891,57 +867,797 @@
       "tests": [
         {
           "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 12605,
-          "skipped": 32,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
           "outcome": "pass",
-          "result": "Ran 12605 tests in 308.744s, OK (skipped=32), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/e580ff24/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 19 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
         },
         {
           "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 19,
           "skipped": 1,
           "outcome": "pass",
-          "result": "Ran 19 tests in 26.603s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/e580ff24/integration.log)."
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
         },
         {
-          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/e580ff24/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "executed": 191,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/e580ff24/browser.log)."
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
         },
         {
           "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "executed": 128,
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
           "skipped": 0,
           "outcome": "pass",
-          "result": "Desktop shell tests: 128 tests, 128 passed, 0 failed (log local/rel372/evidence/e580ff24/desktop-tests.log)."
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
         }
       ],
       "reviews": [
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
-          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md).",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
           "verdict": "ship-with-follow-ups",
           "follow_ups": [
             "Low follow-ups are tracked outside the repository."
           ]
         },
         {
-          "commit": "e580ff24d62df8498d774b48aedcdc15d0467a30",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
           "reviewer": "PR #151 and #152 code reviews from two providers of the Cluster stop member restore, its label and the reset (history-nav-unit.mjs, each new test mutation-checked): ship, the last round with no finding.",
+          "verdict": "ship"
+        }
+      ]
+    },
+    {
+      "entry": "Fixed an issue where myflames could fail to open on its first start after an install or update on a busy computer",
+      "section": "Bug fixes",
+      "needs": [
+        "tests",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+        },
+        {
+          "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 19,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
+        },
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 191,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
+        },
+        {
+          "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
+        }
+      ],
+      "reviews": [
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "PR #154 code reviews from two providers at maximum effort of the 120 s backend readiness wait, the smoke budgets and the Windows starting notice; their findings (smoke budget, test hardening, a close in the same turn as an open, CRLF in a source test) were fixed and the fix diffs re-reviewed: ship, the last round with no finding. The new tests were mutation-checked. The first Windows install check reproduced the 20 s failure once on a busy guest.",
+          "verdict": "ship"
+        }
+      ]
+    },
+    {
+      "entry": "Adds a local cache to Query digest for Slow log table and Slow log file",
+      "section": "New features",
+      "needs": [
+        "tests",
+        "live",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+        },
+        {
+          "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 19,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
+        },
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 191,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
+        },
+        {
+          "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
+        }
+      ],
+      "live": [
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "outcome": "pass",
+          "driver": "scripts/live-tests.sh ga (throwaway HOME, vault backend; record local/rel372/evidence/6617c7e9/liveev-ga.json, log local/rel372/evidence/6617c7e9/live-ga.log): Query digest Slow log table reads (Last hour resolved on the server, a quick range with From refused, the row read and the span read stopped by the server read limit) on every GA MySQL, Percona Server and MariaDB server",
+          "servers": [
+            "Query digest Slow log table reads (Last hour resolved on the server, a quick range with From refused, the row read and the span read stopped by the server read limit) on every GA MySQL, Percona Server and MariaDB server"
+          ],
+          "tools": [
+            "myflames backend in-process with the mysql or mariadb client, MySQL Shell and OpenSSH on the Mac"
+          ],
+          "checks": [
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.4 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            }
+          ]
+        }
+      ],
+      "layout": [
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "query-digest-table-empty: Query digest, Slow log table before a read: Last hour chosen, Run with its shortcut, Build and read from cache and the empty cache line (6617c7e9 build, mocked reads from recorded slow log fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-1440-light.png",
+              "sha256": "6276d53e5cd844db510b55f7dd0a117c0afd5826e91a96fab93e7c9c0f09b6fa"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-1440-dark.png",
+              "sha256": "347598929fdfb3159e904ce410275601d9b89c8fd4b840c8d4ff6999d686cca4"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-720-light.png",
+              "sha256": "7ecbf1dbe7bf5f15b1070d69b129b3524c4050416984ff3b53f19a43d0332a58"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-720-dark.png",
+              "sha256": "53473c864d292e28b78406eafdebcd6c6b0477139e64398069bace714d4c05fe"
+            }
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "query-digest-table-list: Query digest, Slow log table after Run: the report, and the summary saying the read came from the server and was saved to the cache (6617c7e9 build, mocked reads from recorded slow log fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-1440-light.png",
+              "sha256": "3ed9ba58727efcd9bb792bcf844dc1c09e0caa2e6bf090813be2824502c1af4d"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-1440-dark.png",
+              "sha256": "c86190d39e3e427e020820ddd824b62cea9487f91c64d24c7b92b878c3c31e7b"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-720-light.png",
+              "sha256": "baacbe33fedba1cdc6177b8c145ab36a4887fd10a8fe864796bf37147ae69df8"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-720-dark.png",
+              "sha256": "cccf23dec85aa8aded70507fd076093a2b08b922e62082e41464940bf2e50c8d"
+            }
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "query-digest-file-list: Query digest, Slow log file after Run: the report and the file's cache line (6617c7e9 build, mocked reads from recorded slow log fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-file-list/query-digest-file-list-1440-light.png",
+              "sha256": "97fc4b2f0945e461286d1df3d26e3ad2af36dde244f6d3b81e271404d1c93faa"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-file-list/query-digest-file-list-1440-dark.png",
+              "sha256": "8f38117a3928f4574439b91c9b6cda5ba2be34e5801af2993312122c752adb4a"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-file-list/query-digest-file-list-720-light.png",
+              "sha256": "0c7304fe9913591f63d17a046a1d7b745178b4f866a50dd7226ff1a33e174091"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-file-list/query-digest-file-list-720-dark.png",
+              "sha256": "9d8ac9f382fc92a2751f332c33b97221549f5f3bc9cbbc070d70ac17419e4bb4"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "Query digest change reviews from two providers: a backend correctness review and an engine review (the read-limit hint, its error numbers and the scan filter checked against the MySQL and MariaDB source), and a front-end review; every finding was fixed with a paired test and each fix diff re-reviewed: ship.",
+          "verdict": "ship"
+        }
+      ]
+    },
+    {
+      "entry": "Query digest reads the slow log sources only when you click Run",
+      "section": "Improvements",
+      "needs": [
+        "tests",
+        "live",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 12781,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 12781 tests in 299.153s, OK (skipped=31), clean tree; the receipt covers all 317 modules exactly once (log local/rel372/evidence/6617c7e9/fullsuite.log). Unexpected skips: test_lifecycle test_group_alive_until_its_leader_can_be_reaped, which reads /proc (Linux only; it runs in CI), and the connector integration classes when they cannot start. The 9 connector integration tests did not run here: their throwaway MySQL 8.4 and MariaDB 11.4 containers could not bind a host port while the live labs were starting; they ran on their own with MYFLAMES_REQUIRE_LIVE=1 (next entry)."
+        },
+        {
+          "command": "MYFLAMES_REQUIRE_LIVE=1 python3 -m unittest discover -s test -p test_connector_integration.py -v (throwaway HOME, vault backend; a class that cannot start fails instead of skipping)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 19,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "Ran 19 tests in 24.800s, OK (skipped=1): the connector and collectors against throwaway MySQL 8.4 and MariaDB 11.4 containers; the skip is the MySQL Shell marker test on the MariaDB class, which applies to MySQL only (log local/rel372/evidence/6617c7e9/integration.log)."
+        },
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt local/rel372/evidence/6617c7e9/browser-receipt.json (after npm run build; throwaway HOME, vault backend)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 191,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "Suites: 191 passed, 0 flaky, 0 failed, 0 timed out; 191/191 ran, no retries, clean tree (log local/rel372/evidence/6617c7e9/browser.log)."
+        },
+        {
+          "command": "npm ci && node --test test/*.test.cjs (apps/desktop)",
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "executed": 131,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "Desktop shell tests: 131 tests, 131 passed, 0 failed (log local/rel372/evidence/6617c7e9/desktop-tests.log)."
+        }
+      ],
+      "live": [
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "outcome": "pass",
+          "driver": "scripts/live-tests.sh ga (throwaway HOME, vault backend; record local/rel372/evidence/6617c7e9/liveev-ga.json, log local/rel372/evidence/6617c7e9/live-ga.log): Query digest Slow log table reads (Last hour resolved on the server, a quick range with From refused, the row read and the span read stopped by the server read limit) on every GA MySQL, Percona Server and MariaDB server",
+          "servers": [
+            "Query digest Slow log table reads (Last hour resolved on the server, a quick range with From refused, the row read and the span read stopped by the server read limit) on every GA MySQL, Percona Server and MariaDB server"
+          ],
+          "tools": [
+            "myflames backend in-process with the mysql or mariadb client, MySQL Shell and OpenSSH on the Mac"
+          ],
+          "checks": [
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB1011SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB114SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB118SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB123SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MariaDB130SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.4 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL57SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL80SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL84SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.MySQL97SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona80SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_hour_reads_the_newest_fixture_rows",
+              "outcome": "pass in 0.3 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_quick_and_from_are_refused",
+              "outcome": "pass in 0.0 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_row_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.2 s"
+            },
+            {
+              "action": "live_slow_log_ga.Percona84SlowLogTest.test_span_read_stops_at_one_millisecond_limit",
+              "outcome": "pass in 0.1 s"
+            }
+          ]
+        }
+      ],
+      "layout": [
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "query-digest-table-empty: Query digest, Slow log table before a read: Last hour chosen, Run with its shortcut, Build and read from cache and the empty cache line (6617c7e9 build, mocked reads from recorded slow log fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-1440-light.png",
+              "sha256": "6276d53e5cd844db510b55f7dd0a117c0afd5826e91a96fab93e7c9c0f09b6fa"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-1440-dark.png",
+              "sha256": "347598929fdfb3159e904ce410275601d9b89c8fd4b840c8d4ff6999d686cca4"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-720-light.png",
+              "sha256": "7ecbf1dbe7bf5f15b1070d69b129b3524c4050416984ff3b53f19a43d0332a58"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-empty/query-digest-table-empty-720-dark.png",
+              "sha256": "53473c864d292e28b78406eafdebcd6c6b0477139e64398069bace714d4c05fe"
+            }
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "view": "query-digest-table-list: Query digest, Slow log table after Run: the report, and the summary saying the read came from the server and was saved to the cache (6617c7e9 build, mocked reads from recorded slow log fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-1440-light.png",
+              "sha256": "3ed9ba58727efcd9bb792bcf844dc1c09e0caa2e6bf090813be2824502c1af4d"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-1440-dark.png",
+              "sha256": "c86190d39e3e427e020820ddd824b62cea9487f91c64d24c7b92b878c3c31e7b"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-720-light.png",
+              "sha256": "baacbe33fedba1cdc6177b8c145ab36a4887fd10a8fe864796bf37147ae69df8"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel372/shots/6617c7e9/query-digest-table-list/query-digest-table-list-720-dark.png",
+              "sha256": "cccf23dec85aa8aded70507fd076093a2b08b922e62082e41464940bf2e50c8d"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release review gate: three independent reviewers at maximum effort over the merged release (fda3ac27 and the release commit); every code and documentation finding fixed in PR #152, whose fix diff was re-reviewed in five rounds until no finding was left (local/rel372/review-ledger.md). The desktop startup fix from the Windows install check (PR #154) was reviewed by two providers at maximum effort, fixed once and confirmed by a re-review of the fix diff. The Query digest slow log change (PR #154) was reviewed by two providers for correctness, engine facts, the front end and the documentation; its findings were fixed in rounds, each confirmed by the other provider, and the last round left Low findings only.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "3.7.2 release security gate (effort max): part A over every change since 3.7.1 (46044bd6..07d8e010, PR #145 after its own gate) with the release commit, part B over PRs #146 to #151, and the PR #152 fix round, whose one Low finding was closed with abuse-case tests and confirmed on the final tree; each part passed with Low findings at most (local/rel372/SEC-gate-*.md, SEC-FIX372.md). The desktop startup fix (PR #154) passed its own security gate with Low findings. The Query digest slow log change (Run and Stop, quick ranges resolved on the server, the server read limit and the local cache) passed a security gate by two independent reviewers in parallel; every finding above Low was fixed with an abuse-case test, the fix diffs were re-reviewed by the other reviewer, and the last confirmation passed with Low findings only.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ]
+        },
+        {
+          "commit": "6617c7e945fa7076ea905b11cb3044ea6c0e7c86",
+          "reviewer": "Query digest change reviews from two providers: a backend correctness review and an engine review (the read-limit hint, its error numbers and the scan filter checked against the MySQL and MariaDB source), and a front-end review; every finding was fixed with a paired test and each fix diff re-reviewed: ship.",
           "verdict": "ship"
         }
       ]
