@@ -420,7 +420,7 @@ class TestTimes(unittest.TestCase):
         self.assertEqual(inside['totals']['executions'], 2)
         self.assertEqual(inside['totals']['out_of_range'], 1)
         self.assertEqual(inside['range'], {'from': '2026-10-31 10:00:05.000000', 'to': '2026-10-31 10:30:59.999999',
-                                           'applied': True})
+                                           'applied': True, 'quick': None})
         # The span and the anchor describe the whole log, whatever the range.
         self.assertEqual(inside['span']['first'], '2026-10-31 10:00:00.250000')
         self.assertEqual(inside['anchor'], '2026-10-31 10:30:00.000000')
@@ -667,12 +667,13 @@ class FakeConn(object):
         if body.startswith('SELECT @@version'):
             return '%s\t1\n' % self.server_version()
         if 'NOW(6)' in body:
-            return '2026-10-31 11:30:00.000000\tSYSTEM\t-03\t-180\t%s\tON\t0.000000\n' % self.log_output
+            identity = 'db-host\t3306' if self.engine == 'mariadb' else 'first-server'
+            return '2026-10-31 11:30:00.000000\tSYSTEM\t-03\t-180\t%s\tON\t0.000000\t%s\n' % (self.log_output, identity)
         if self.fail:
             raise ConnectorError(self.fail)
         if 'MIN(start_time)' in body:
             return '\t'.join(self.span) + '\n'
-        if body.startswith('SELECT OCTET_LENGTH('):
+        if 'OCTET_LENGTH(' in body:
             return ''.join('%d\n' % len(str(row[-1]).encode('utf-8')) for row in self.rows)
         escaped = []
         for row in self.rows:
@@ -953,6 +954,260 @@ class TestCli(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Choose a limit'):
             slowlog.check_options('total', 0, None, None)
 
+
+
+class TestTableQuickRangesAndReadLimit(unittest.TestCase):
+    """Server-clock ranges and statement limits, paired with the legacy reads."""
+
+    class Connection(FakeConn):
+        """A batch client that understands both engines' statement limits."""
+
+        def __init__(self, rows=None, version='8.4.13', now='2026-11-01 00:15:16.123456',
+                     span_count='100000', fail_at=None, error=None, comment='MySQL Community Server - GPL',
+                     query_timeout=None):
+            FakeConn.__init__(self, rows or [])
+            self.version = version
+            self.now = now
+            self.span_count = span_count
+            self.fail_at = fail_at
+            self.error = error
+            self.comment = comment
+            if query_timeout is not None:
+                self.query_timeout = query_timeout
+            self.timeouts = []
+
+        def server_version(self):
+            return self.version
+
+        def server_version_comment(self):
+            return self.comment
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def run(self, sql, extra_flags=None, timeout=None):
+            self.sent.append(sql)
+            self.timeouts.append((sql, timeout))
+            assert sql.startswith(slow_queries.TAG), sql
+            assert extra_flags == ['--comments'], extra_flags
+            body = sql[len(slow_queries.TAG):]
+            if body.startswith('SELECT @@version'):
+                return self.version + '\t1\n'
+            if 'NOW(6)' in body:
+                if self.fail_at == 'context':
+                    raise ConnectorError('The context read failed.')
+                identity = 'db-host\t3306' if '@@hostname' in body else 'first-server'
+                return '%s\tSYSTEM\t-03\t-180\tTABLE\tON\t0\t%s\n' % (self.now or 'NULL', identity)
+            stage = ('span' if 'MIN(start_time)' in body else
+                     'length' if 'OCTET_LENGTH(' in body else 'rows')
+            if stage == self.fail_at:
+                raise ConnectorError(self.error)
+            if stage == 'span':
+                return '2026-10-01 00:00:00.000000\t2026-11-01 01:00:00.000000\t%s\n' % self.span_count
+            if stage == 'length':
+                return ''.join('%d\n' % len(str(row[-1]).encode('utf-8')) for row in self.rows)
+            return '\n'.join('\t'.join('NULL' if c is None else str(c) for c in row)
+                             for row in self.rows)
+
+    def test_quick_kinds_cross_dates_and_keep_microseconds(self):
+        high = '2026-11-01 00:15:16.123456'
+        for quick, low in (('hour', '2026-10-31 23:15:16.123456'),
+                           ('day', '2026-10-31 00:15:16.123456'),
+                           ('today', '2026-11-01 00:00:00.000000')):
+            with self.subTest(quick=quick):
+                rows = [table_row(at, 'a', '00:00:00.001000', 'SELECT 1')
+                        for at in ('2026-11-01 00:15:16.123457', high, low,
+                                   '2026-10-30 23:59:59.999999')]
+                conn = self.Connection(rows)
+                report = slow_queries.slow_log_table_report(conn, quick=quick)
+                self.assertEqual(report['range'], {'from': low, 'to': high, 'applied': True, 'quick': quick})
+                self.assertEqual(report['anchor'], high)
+                self.assertEqual(report['totals']['executions'], 2, 'both bounds are inclusive')
+                reads = [sql for sql in conn.sent if 'ORDER BY start_time DESC' in sql]
+                self.assertEqual(len(reads), 2, 'the length and row reads use the same range')
+                for sql in reads:
+                    self.assertIn("start_time >= '%s'" % low, sql)
+                    self.assertIn("start_time <= '%s'" % high, sql)
+                span_sql = [sql for sql in conn.sent if 'MIN(start_time)' in sql]
+                self.assertEqual(len(span_sql), 1)
+                self.assertIn('WHERE ' + slow_queries._SCAN_FILTER, span_sql[0])
+                self.assertNotIn("start_time >=", span_sql[0])
+                self.assertNotIn("start_time <=", span_sql[0])
+
+    def test_quick_rejects_either_explicit_bound_before_connecting(self):
+        for field in ('from', 'to'):
+            for quick in ('hour', 'day', 'today'):
+                with self.subTest(field=field, quick=quick):
+                    payload = {'connection': {'host': '127.0.0.1', 'user': 'root'},
+                               'quick': quick, field: '2026-10-31'}
+                    with mock.patch('myflames.connector.MySQLConnection', side_effect=AssertionError('connected')):
+                        with self.assertRaises(ValueError) as caught:
+                            ui.api_response('/api/live/slow-log', payload, SimpleNamespace())
+                    self.assertEqual(str(caught.exception), 'Choose a quick range or From and To, not both.')
+
+    def test_unknown_quick_is_refused(self):
+        for quick in ('week', '', False, 1, [], {}):
+            with self.subTest(quick=quick):
+                with self.assertRaises(ValueError) as caught:
+                    slow_queries.check_request(quick=quick)
+                self.assertEqual(str(caught.exception), 'Choose Last hour, Last 24 hours or Today.')
+
+    def test_request_keeps_explicit_ranges_and_allows_empty_quick_bounds(self):
+        self.assertEqual(slow_queries.check_request('2026-10-31', '2026-11-01'),
+                         ('2026-10-31 00:00:00.000000', '2026-11-01 23:59:59.999999'))
+        for low, high in ((None, None), ('', None), (None, ''), ('', '')):
+            self.assertEqual(slow_queries.check_request(low, high, quick='hour'), (None, None))
+        report = slow_queries.slow_log_table_report(self.Connection(span_count='0'))
+        self.assertEqual(report['range'], {'from': None, 'to': None, 'applied': False, 'quick': None})
+
+    def test_quick_requires_a_readable_now_and_never_reads_the_table_without_it(self):
+        for now, fail_at in ((None, None), ('not a time', None), ('2026-02-30 00:00:00.000000', None),
+                             (None, 'context')):
+            with self.subTest(now=now, fail_at=fail_at):
+                conn = self.Connection(now=now, fail_at=fail_at)
+                with self.assertRaises(ValueError) as caught:
+                    slow_queries.slow_log_table_report(conn, quick='hour')
+                self.assertEqual(str(caught.exception), 'The server time could not be read, so a quick range '
+                                 'cannot be used. Enter From and To.')
+                self.assertFalse(any('FROM mysql.slow_log' in sql for sql in conn.sent))
+        # An explicit range still works when the optional context read fails.
+        report = slow_queries.slow_log_table_report(self.Connection(fail_at='context'), '2026-10-31')
+        self.assertTrue(report['range']['applied'])
+
+    def test_limit_syntax_and_version_gate_on_all_three_table_reads(self):
+        cases = [('8.4.13', 'MySQL', 'SELECT /*+ MAX_EXECUTION_TIME(120000) */ '),
+                 ('5.7.44', 'MySQL', 'SELECT /*+ MAX_EXECUTION_TIME(120000) */ '),
+                 ('5.7.7', 'MySQL', 'SELECT /*+ MAX_EXECUTION_TIME(120000) */ '),
+                 ('5.7.6', 'MySQL', 'SELECT '),
+                 ('8.4.13-13', 'Percona Server', 'SELECT /*+ MAX_EXECUTION_TIME(120000) */ '),
+                 ('8.4.13-villagesql-0.0.8', 'VillageSQL', 'SELECT /*+ MAX_EXECUTION_TIME(120000) */ '),
+                 ('11.4.13-MariaDB', 'MariaDB', 'SET STATEMENT max_statement_time=120 FOR SELECT ')]
+        for version, comment, prefix in cases:
+            with self.subTest(version=version):
+                conn = self.Connection(version=version, comment=comment)
+                slow_queries.slow_log_table_report(conn)
+                reads = [sql[len(slow_queries.TAG):] for sql in conn.sent if 'FROM mysql.slow_log' in sql]
+                self.assertEqual(len(reads), 3)
+                for sql in reads:
+                    self.assertTrue(sql.startswith(prefix), sql)
+                    self.assertIn('WHERE ' + slow_queries._SCAN_FILTER, sql)
+                    if version == '5.7.6':
+                        self.assertNotIn('MAX_EXECUTION_TIME', sql)
+                span_sql = [sql for sql in reads if 'MIN(start_time)' in sql]
+                self.assertEqual(len(span_sql), 1)
+                self.assertIn('WHERE ' + slow_queries._SCAN_FILTER, span_sql[0])
+                context = [sql[len(slow_queries.TAG):] for sql in conn.sent if 'NOW(6)' in sql]
+                self.assertEqual(context, [slow_queries._CONTEXT_SQL])
+
+    def test_span_sql_carries_filter_predicate_per_engine(self):
+        cases = [
+            ('8.4.13', 'MySQL Community Server - GPL'),
+            ('8.0.46', 'MySQL Community Server - GPL'),
+            ('5.7.44', 'MySQL Community Server - GPL'),
+            ('8.4.13-13', 'Percona Server (GPL)'),
+            ('8.4.13-villagesql-0.0.8', 'VillageSQL Server'),
+            ('10.11.9-MariaDB', 'mariadb.org binary distribution'),
+            ('11.4.13-MariaDB', 'mariadb.org binary distribution'),
+            ('12.3.1-MariaDB', 'mariadb.org binary distribution'),
+        ]
+        for version, comment in cases:
+            with self.subTest(version=version):
+                conn = self.Connection(version=version, comment=comment)
+                slow_queries.slow_log_table_report(conn, '2026-10-31 10:00', '2026-10-31 11:00')
+                span_reads = [sql for sql in conn.sent if 'MIN(start_time)' in sql]
+                self.assertEqual(len(span_reads), 1)
+                self.assertIn('WHERE ' + slow_queries._SCAN_FILTER, span_reads[0])
+                self.assertNotIn("start_time >=", span_reads[0])
+                self.assertNotIn("start_time <=", span_reads[0])
+
+    def test_fractional_seconds_and_millisecond_hints(self):
+        for version, prefix in (('11.4.13-MariaDB', 'SET STATEMENT max_statement_time=0.001 FOR SELECT '),
+                                ('8.4.13', 'SELECT /*+ MAX_EXECUTION_TIME(1) */ ')):
+            with self.subTest(version=version):
+                conn = self.Connection(version=version)
+                slow_queries.slow_log_table_report(conn, read_limit_ms=1)
+                for sql in conn.sent:
+                    if 'FROM mysql.slow_log' in sql:
+                        self.assertTrue(sql[len(slow_queries.TAG):].startswith(prefix), sql)
+
+    def test_server_timeouts_on_every_table_read_have_the_limit_message(self):
+        expected_120 = ('The read stopped after 120 s. mysql.slow_log has no index, so each read scans '
+                        'the whole table: a narrower range shortens the sort, not the scan. '
+                        'For a large table, read the slow log file instead.')
+        expected_1ms = ('The read stopped after 0.001 s. mysql.slow_log has no index, so each read scans '
+                        'the whole table: a narrower range shortens the sort, not the scan. '
+                        'For a large table, read the slow log file instead.')
+        cases = (
+            ('8.4.13', 'mysql client exited 1: ERROR 3024 (HY000): '
+                       'Query execution was interrupted, maximum statement execution time exceeded'),
+            ('8.4.13', 'ERROR 3024 (HY000): localized or shortened timeout message'),
+            ('5.7.44', 'mysql client exited 1: ERROR 1028 (HY000) at line 1: '
+                       'Sort aborted: Query execution was interrupted, maximum statement execution time exceeded'),
+            ('8.0.18', 'ERROR 1028 (HY000): '
+                       'Sort aborted: Query execution was interrupted, maximum statement execution time exceeded'),
+            ('11.4.13-MariaDB', 'mysql client exited 1: ERROR 1969 (70100): '
+                                'Query execution was interrupted (max_statement_time exceeded)'),
+            ('12.2.2-MariaDB', 'mysql client exited 1: ERROR 1969 (70100): '
+                               'Query was interrupted: execution time limit 120.0 sec exceeded'),
+            ('12.3.1-MariaDB', 'ERROR 1969 (70100): arbitrary localized message'),
+        )
+        for version, error in cases:
+            for stage in ('span', 'length', 'rows'):
+                with self.subTest(version=version, stage=stage, error=error):
+                    conn = self.Connection(version=version, fail_at=stage, error=error)
+                    with self.assertRaises(ValueError) as caught:
+                        slow_queries.slow_log_table_report(conn)
+                    self.assertEqual(str(caught.exception), expected_120)
+        conn = self.Connection(fail_at='span', error='ERROR 3024 (HY000): timeout')
+        with self.assertRaises(ValueError) as caught:
+            slow_queries.slow_log_table_report(conn, read_limit_ms=1)
+        self.assertEqual(str(caught.exception), expected_1ms)
+
+    def test_1028_without_execution_time_message_is_not_reported_as_limit(self):
+        for error in ('ERROR 1028 (HY000): Sort aborted: Out of sort memory, consider increasing server sort buffer size',
+                      'ERROR 1028 (HY000): Sort aborted: Query execution was interrupted',
+                      'ERROR 10280 (HY000): maximum statement execution time exceeded'):
+            with self.subTest(error=error):
+                conn = self.Connection(version='5.7.44', fail_at='rows', error=error)
+                with self.assertRaises(ValueError) as caught:
+                    slow_queries.slow_log_table_report(conn)
+                self.assertTrue(str(caught.exception).startswith('Could not read mysql.slow_log: '),
+                                str(caught.exception))
+                self.assertIn(error, str(caught.exception))
+
+    def test_client_timeout_never_undercuts_server_read_limit_plus_margin(self):
+        # Default MySQLConnection query_timeout (30 s) must be raised above 120 s.
+        conn = self.Connection(query_timeout=30)
+        slow_queries.slow_log_table_report(conn)
+        scan_timeouts = [t for sql, t in conn.timeouts if 'FROM mysql.slow_log' in sql]
+        self.assertEqual(scan_timeouts, [130, 130, 130])
+        self.assertEqual(conn.query_timeout, 30, 'caller connection state is not mutated')
+        # A custom read_limit_ms above ui.py's 130 s raises the per-statement timeout too.
+        large = self.Connection(query_timeout=130)
+        slow_queries.slow_log_table_report(large, read_limit_ms=180000)
+        self.assertEqual([t for sql, t in large.timeouts if 'FROM mysql.slow_log' in sql], [190, 190, 190])
+        # When query_timeout already covers read_limit_ms + margin, text_rows uses it as-is.
+        enough = self.Connection(query_timeout=130)
+        slow_queries.slow_log_table_report(enough)
+        self.assertEqual([t for sql, t in enough.timeouts if 'FROM mysql.slow_log' in sql], [None, None, None])
+
+    def test_transport_timeout_is_not_reported_as_the_server_limit(self):
+        conn = self.Connection(fail_at='span', error='Query timed out after 130s.')
+        with self.assertRaisesRegex(ValueError, 'Could not read mysql.slow_log: Query timed out after 130s'):
+            slow_queries.slow_log_table_report(conn)
+
+    def test_endpoint_uses_130_seconds_and_forwards_quick(self):
+        conn = self.Connection()
+        with mock.patch.object(ui, '_group_guarded_connection', return_value=conn) as connect:
+            report = ui.api_response('/api/live/slow-log',
+                                     {'connection': {'host': '127.0.0.1', 'user': 'root'}, 'quick': 'hour'},
+                                     SimpleNamespace())
+        self.assertEqual(connect.call_args[0][0]['query_timeout'], 130)
+        self.assertEqual(report['range']['quick'], 'hour')
+        self.assertEqual(report['range']['from'], '2026-10-31 23:15:16.123456')
 
 
 if __name__ == '__main__':

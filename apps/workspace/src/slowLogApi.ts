@@ -4,9 +4,49 @@
 // slow-log-1.0 (docs/schemas/slow-log-1.0.json); a file read with a
 // progress_id reports slow-log-progress-1.0. Python writes every number and
 // sentence; the view lays them out.
-import { api, type Connection, type DigestHistogramBucket, type TopStatement } from "./api";
+import { api, type Connection, type DigestHistogramBucket } from "./api";
+import type { QuickRange } from "./digestTimes";
 
 export type SlowLogOrder = "total" | "count" | "avg" | "max" | "p95" | "lock" | "examined" | "sent";
+export type SlowLogQuick = QuickRange;
+export type SlowLogCacheInterval = { from: string | null; to: string | null };
+export type SlowLogCacheState = "hit" | "read" | "rebuilt" | "too_large" | "unavailable" | "off";
+export type SlowLogReportCache = {
+  state: SlowLogCacheState;
+  /** When the cached data was read from the source, UTC ISO string, or null. */
+  read_at: string | null;
+  /** Table intervals in server clock keys; empty array for a file. */
+  coverage: SlowLogCacheInterval[];
+  rows: number;
+  /** Sentence written by Python for the report summary. */
+  line: string;
+};
+export type SlowLogCacheAction = "status" | "clear";
+export type SlowLogCacheStatusState = "empty" | "ready" | "changed" | "too_large" | "off" | "unavailable";
+export type SlowLogCacheRequest =
+  | {
+      action: SlowLogCacheAction;
+      source: "table";
+      connection: Connection;
+      from?: string | null;
+      to?: string | null;
+      quick?: SlowLogQuick | null;
+    }
+  | {
+      action: SlowLogCacheAction;
+      source: "file";
+      file_id: string;
+    };
+export type SlowLogCacheStatus = {
+  state: SlowLogCacheStatusState;
+  coverage: SlowLogCacheInterval[];
+  rows: number;
+  bytes: number;
+  read_at: string | null;
+  covers: boolean | null;
+  line: string;
+  hint: string;
+};
 export type SlowLogName = { name: string; count: number };
 export type SlowLogSample = {
   text: string;
@@ -21,29 +61,54 @@ export type SlowLogSample = {
   /** The entry's first line in the file; null for the table. */
   line: number | null;
 };
-/** One statement shape: a TopStatement (so the table, the inspector and the
- * Query editor read it the same way) plus what a slow log adds. */
-export type SlowLogStatement = Omit<TopStatement, "no_index_used" | "no_good_index_used" | "tmp_disk_tables" | "sort_merge_passes" | "rows_examined" | "rows_sent"> & {
+/** One slow-log-1.0 statement (docs/schemas/slow-log-1.0.json): optional log
+ * metrics are explicitly nullable when the log format or server omits them. */
+export type SlowLogStatement = {
   digest: null;
   fingerprint_id: string;
-  rows_sent: number;
-  rows_examined: number;
+  digest_text: string;
+  schema: string | null;
+  count: number;
+  total_ms: number;
+  avg_ms: number;
   min_ms: number;
+  max_ms: number;
+  p95_ms: number | null;
+  p99_ms: number | null;
+  p999_ms: number | null;
+  lock_time_ms: number | null;
+  rows_sent: number | null;
+  rows_examined: number | null;
+  examined_per_sent: number | null;
   rows_affected: number | null;
   bytes_sent: number | null;
   no_index_used: null;
   no_good_index_used: null;
+  tmp_tables: number | null;
   tmp_disk_tables: number | null;
   sort_merge_passes: number | null;
+  select_scan: number | null;
+  select_full_join: number | null;
+  select_range_check: null;
   filesort: number | null;
   filesort_on_disk: number | null;
   errors: number | null;
   killed: number | null;
+  sample_text: string | null;
+  sample_truncated: boolean;
   sample: SlowLogSample | null;
+  first_seen: string | null;
+  last_seen: string | null;
   users: SlowLogName[];
   hosts: SlowLogName[];
   histogram: DigestHistogramBucket[];
   admin: boolean;
+  flags: string[];
+  cpu_ms: null;
+  new: boolean;
+  capture_problem: string | null;
+  analysis_sql: string | null;
+  analysis_warning: string;
   source: "slow_log_file" | "mysql.slow_log";
 };
 export type SlowLogClock = {
@@ -60,12 +125,14 @@ export type SlowLogReport = {
   schema_version: "slow-log-1.0";
   source: SlowLogFileSource | SlowLogTableSource;
   engine: "mysql" | "mariadb" | null;
-  flavor: string | null;
-  server_product: string | null; server_base?: string | null;
+  flavor: "mysql" | "percona" | "villagesql" | "mariadb" | null;
+  server_product: string | null;
+  server_base?: "mysql" | "percona" | null;
   server_version: string | null;
   clock: SlowLogClock;
   time_meaning: { event: "end" | "start" | null; text: string };
-  range: { from: string | null; to: string | null; applied: boolean };
+  range: { from: string | null; to: string | null; quick?: SlowLogQuick | null; applied: boolean };
+  cache?: SlowLogReportCache;
   filters: { user: string | null; database: string | null };
   order: SlowLogOrder;
   limit: number;
@@ -101,17 +168,29 @@ export type SlowLogProgress = {
 export type SlowLogQuery = {
   order: SlowLogOrder;
   limit: number;
-  /** "YYYY-MM-DDTHH:MM[:SS]" or "" (no bound), in the source's clock. */
+  /** "YYYY-MM-DDTHH:MM[:SS]" or "YYYY-MM-DD HH:MM:SS.ffffff" or "" (no bound), in the source's clock. */
   from: string;
   to: string;
   /** "" for every user. */
   user: string;
+  /** Optional default database filter ("" or null for every database). */
+  database?: string | null;
+  /** Table source only: server-resolved quick range; from and to are sent as null when set. */
+  quick?: SlowLogQuick | null;
+  /** Read from and save to the local slow-log cache. */
+  cache?: boolean;
+  /** Skip the cache lookup and read the source again (saves when cache is true). */
+  refresh?: boolean;
 };
 
-function body(query: SlowLogQuery) {
+function commonBody(query: SlowLogQuery) {
   return {
-    order: query.order, limit: query.limit,
-    from: query.from || null, to: query.to || null, user: query.user || null,
+    order: query.order,
+    limit: query.limit,
+    user: query.user || null,
+    ...(query.database !== undefined ? { database: query.database || null } : {}),
+    cache: Boolean(query.cache),
+    refresh: Boolean(query.refresh),
   };
 }
 
@@ -121,14 +200,47 @@ export const chooseSlowLog = () => api<SlowLogChoice>("slow-log/choose", {});
 export const openSlowLogPath = (path: string) => api<SlowLogFile>("slow-log/open-path", { path });
 /** Read the whole file into a report; progress_id lets slowLogProgress and stopSlowLog follow it. */
 export const readSlowLog = (file: SlowLogFile, query: SlowLogQuery, progressId: string, signal?: AbortSignal) =>
-  api<SlowLogReport>("slow-log/read", { file_id: file.file_id, progress_id: progressId, ...body(query) }, signal);
+  api<SlowLogReport>("slow-log/read", {
+    file_id: file.file_id,
+    progress_id: progressId,
+    from: query.from || null,
+    to: query.to || null,
+    ...commonBody(query),
+  }, signal);
 export const slowLogProgress = (progressId: string, signal?: AbortSignal) =>
   api<SlowLogProgress>("slow-log/progress", { progress_id: progressId }, signal);
 export const stopSlowLog = (progressId: string) =>
   api<{ stop_requested: boolean; message: string }>("slow-log/stop", { progress_id: progressId });
 /** mysql.slow_log of the connection in use, inside the range. */
-export const readSlowLogTable = (connection: Connection, query: SlowLogQuery, signal?: AbortSignal) =>
-  api<SlowLogReport>("live/slow-log", { connection, ...body(query) }, signal);
+export const readSlowLogTable = (connection: Connection, query: SlowLogQuery, signal?: AbortSignal) => {
+  const quick = query.quick ?? null;
+  return api<SlowLogReport>("live/slow-log", {
+    connection,
+    from: quick ? null : (query.from || null),
+    to: quick ? null : (query.to || null),
+    quick,
+    ...commonBody(query),
+  }, signal);
+};
+/** Local cache status or clear (never connects to a server). */
+export const slowLogCache = (request: SlowLogCacheRequest, signal?: AbortSignal) => {
+  if (request.source === "table") {
+    const quick = request.quick ?? null;
+    return api<SlowLogCacheStatus>("slow-log/cache", {
+      action: request.action,
+      source: "table",
+      connection: request.connection,
+      from: quick ? null : (request.from || null),
+      to: quick ? null : (request.to || null),
+      quick,
+    }, signal);
+  }
+  return api<SlowLogCacheStatus>("slow-log/cache", {
+    action: request.action,
+    source: "file",
+    file_id: request.file_id,
+  }, signal);
+};
 
 /** A random id for one read's progress (8 to 64 characters of [A-Za-z0-9_-]). */
 export function progressId() {

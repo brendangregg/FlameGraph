@@ -352,7 +352,37 @@ function windowsTaskkillPath(env) {
   const root = (key && source[key]) || process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows';
   return path.win32.join(root, 'System32', 'taskkill.exe');
 }
-function startBackend({ command, args, cwd, env, timeout = 20000, grace = 5000, killWait = 2000, groupsFile = null, tempDirectory = null }, dependencies = {}) {
+// The longest wait for the backend's launch line. A backend that exits or
+// cannot start fails at once; this bounds only one that is still starting.
+// The first start after an install or update can take far longer than a
+// normal one while the system checks the new files, so it gets two minutes.
+const BACKEND_READY_TIMEOUT_MS = 120000;
+// There is no window while the backend starts. On Windows a running app with
+// no window shows nothing at all, so a notice says myflames is still starting:
+// after `delay` ms of waiting, or at once when the user opens myflames again.
+// show(signal) opens it; the signal closes it when startup ends either way.
+// Other platforms (and the smokes) pass another platform and never show it.
+const STARTING_NOTICE_DELAY_MS = 10000;
+function startingNotice({ platform, show, delay = STARTING_NOTICE_DELAY_MS }, timers = { setTimeout, clearTimeout }) {
+  let timer = null, showing = null, done = platform !== 'win32';
+  function open() {
+    if (done || showing) return;
+    timers.clearTimeout(timer); timer = null;
+    const current = showing = new AbortController();
+    // close() in the same turn wins: no notice after startup ended.
+    Promise.resolve().then(() => { if (!done && !current.signal.aborted) return show(current.signal); }).catch(() => {})
+      .finally(() => { if (showing === current) showing = null; });
+  }
+  return {
+    arm() { if (!done && !showing && timer === null) timer = timers.setTimeout(open, delay); },
+    secondInstance: open,
+    close() {
+      done = true; timers.clearTimeout(timer); timer = null;
+      if (showing) showing.abort();
+    },
+  };
+}
+function startBackend({ command, args, cwd, env, timeout = BACKEND_READY_TIMEOUT_MS, grace = 5000, killWait = 2000, groupsFile = null, tempDirectory = null }, dependencies = {}) {
   const spawnChild = dependencies.spawn || spawn;
   const platform = dependencies.platform || process.platform;
   const killGroup = dependencies.killGroup || ((pid, signal) => process.kill(-pid, signal));
@@ -486,4 +516,5 @@ function startBackend({ command, args, cwd, env, timeout = 20000, grace = 5000, 
   return ready;
 }
 module.exports = { parseLaunchLine, sameOrigin, externalLink, backendEnvironment, dataPath, isolatedBackendHome, createDataFolder,
-  toolGroupsFile, readToolGroups, startBackend, windowsTaskkillPath, launchTempDirectory, sweepLegacyOptionFiles, MAX_TOOL_GROUPS };
+  toolGroupsFile, readToolGroups, startBackend, windowsTaskkillPath, launchTempDirectory, sweepLegacyOptionFiles, MAX_TOOL_GROUPS,
+  BACKEND_READY_TIMEOUT_MS, STARTING_NOTICE_DELAY_MS, startingNotice };

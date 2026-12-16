@@ -114,12 +114,19 @@
     "flavor": {
       "enum": [
         "mysql",
-        "percona", "villagesql",
+        "percona",
+        "villagesql",
         "mariadb",
         null
       ]
     },
-    "server_base": {"enum": ["mysql", "percona", null]},
+    "server_base": {
+      "enum": [
+        "mysql",
+        "percona",
+        null
+      ]
+    },
     "server_product": {
       "type": [
         "string",
@@ -216,6 +223,14 @@
         },
         "applied": {
           "type": "boolean"
+        },
+        "quick": {
+          "enum": [
+            "hour",
+            "day",
+            "today",
+            null
+          ]
         }
       }
     },
@@ -468,6 +483,67 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/statement"
+      }
+    },
+    "cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "read_at",
+        "coverage",
+        "rows",
+        "line"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "hit",
+            "read",
+            "rebuilt",
+            "too_large",
+            "unavailable",
+            "off"
+          ]
+        },
+        "read_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "to"
+            ],
+            "properties": {
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "line": {
+          "type": "string"
+        }
       }
     }
   },

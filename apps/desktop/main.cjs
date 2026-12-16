@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { backendEnvironment, startBackend, sameOrigin, externalLink, isolatedBackendHome, createDataFolder, toolGroupsFile, launchTempDirectory } = require('./backend.cjs');
+const { backendEnvironment, startBackend, sameOrigin, externalLink, isolatedBackendHome, createDataFolder, toolGroupsFile, launchTempDirectory, startingNotice } = require('./backend.cjs');
 const { SmokePhases } = require('./smoke-timing.cjs');
 const updater = require('./updater.cjs');
 const { guardWebContents, allowSessionRequest, allowFullscreen } = require('./web-contents-guard.cjs');
@@ -73,6 +73,12 @@ let backend, launching, window, quitting = false, exiting = false, fatal = false
 // macOS restart that lets Squirrel.Mac quit the app itself.
 let preparedUpdate = null, preparing = null, restartingForUpdate = false;
 const smoke = process.argv.includes('--smoke') && (!app.isPackaged || process.env.MYFLAMES_DESKTOP_SMOKE === '1');
+// A notice while the backend starts with no window yet: Windows only (see
+// startingNotice), never in the smokes. Closed when startup ends either way.
+const starting = startingNotice({ platform: smoke ? 'smoke' : process.platform,
+  show: signal => dialog.showMessageBox({ type: 'info', title: 'myflames', message: 'myflames is still starting',
+    detail: 'The window opens as soon as it is ready. The first start after an install or update can take up to two minutes.',
+    buttons: ['OK'], defaultId: 0, noLink: true, signal }) });
 // A packaged app must never open the unauthenticated loopback DevTools
 // endpoint these Chromium switches create. The packaged smokes attach through
 // it, so they set MYFLAMES_DESKTOP_AUTOMATION=1 as the explicit opt-in; any
@@ -96,7 +102,7 @@ else {
   // An autoUpdater error with no listener would throw in the main process;
   // prepareMac listens while it works, and this keeps any later one harmless.
   autoUpdater.on('error', () => {});
-  app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } });
+  app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } else starting.secondInstance(); });
   app.on('window-all-closed', () => { if (!restartingForUpdate) app.quit(); });
   // Every quit waits for the backend and its tools to stop: a second Quit
   // while it waits is held too. Only Squirrel.Mac's own quit (exiting) passes.
@@ -105,6 +111,7 @@ else {
     event.preventDefault();
     if (quitting) return;
     quitting = true;
+    starting.close();
     stopBackend().finally(() => { installOnQuit(); app.exit(fatal ? 1 : 0); });
   });
   app.whenReady().then(start).catch(fail);
@@ -181,6 +188,7 @@ function installOnQuit() {
   } catch { /* offered again at the next start */ }
 }
 function fail(error) {
+  starting.close();
   if (quitting) return;
   fatal = true;
   const message = error instanceof Error ? error.message : 'The desktop workspace could not start.';
@@ -213,6 +221,7 @@ async function start() {
   fs.mkdirSync(env.HOME, { recursive: true, mode: 0o700 });
   const root = path.resolve(__dirname, '../..');
   const binary = path.join(process.resourcesPath, 'backend', 'myflames-backend' + (process.platform === 'win32' ? '.exe' : ''));
+  starting.arm();
   launching = startBackend({
     command: app.isPackaged ? binary : (process.env.MYFLAMES_DESKTOP_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')),
     args: [...(app.isPackaged ? [] : ['-m', 'myflames']), 'ui', '--port', '0', '--no-browser'],
@@ -226,6 +235,7 @@ async function start() {
     tempDirectory: launchTempDirectory(machineDirectory),
   });
   backend = await launching;
+  starting.close();
   if (quitting) { await backend.stop(); return; }
   if (backend.child.exitCode !== null || backend.child.signalCode !== null) throw new Error('The local backend exited during startup.');
   backend.child.once('exit', () => { if (!quitting) fail(new Error('The local backend stopped. Reopen myflames to start a fresh session.')); });

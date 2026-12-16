@@ -26,7 +26,15 @@
  "range": {
   "from": null,
   "to": null,
+  "quick": null,
   "applied": false
+ },
+ "cache": {
+  "state": "read",
+  "read_at": "2026-10-31T12:56:00Z",
+  "coverage": [],
+  "rows": 22,
+  "line": "Read from the file at 12:56 · saved to the cache"
  },
  "filters": {
   "user": null,

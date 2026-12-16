@@ -199,8 +199,11 @@ try {
   const qd = '[data-view="query-digest"]';
   for (const table of [false, true]) {
     if (table) {
-      const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/live/slow-log');
+      // The slow log sources read only on Run (3.7.2), not on a Source change.
       await page.select(`${qd} select[aria-label="Source"]`, 'table');
+      await page.waitForSelector(`${qd} button[data-action="run"]`);
+      const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/live/slow-log');
+      await page.click(`${qd} button[data-action="run"]`);
       await response;
     }
     await page.waitForFunction((tableSource) => {

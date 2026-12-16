@@ -7,18 +7,19 @@ import { connectionLabel, useConnectionReads, type Bound } from "./binding";
 import { useOpenRead, useViewOnScreen } from "./viewOnScreen";
 import { copyFeedback, copyToClipboardResult } from "./clipboard";
 import {
-  ActionButton, ActionStatus, ConfirmSheet, DataTable, Disclosure, EmptyState, ExportMenu, Fields, IDLE_ACTION, InfoPopover,
+  ActionButton, ActionStatus, Checkbox, ConfirmSheet, DataTable, Disclosure, EmptyState, ExportMenu, Fields, IDLE_ACTION, InfoPopover,
   InspectorContext, InspectorSection, Pill, SearchField, Select, SummaryLine, ViewLayout, ViewStatus,
   errorText, storedInspectorWidth, useAction, useWindowStatus, type ActionState, type Column, type InspectorContent,
   type InspectorShared,
 } from "./kit";
+import { MAC } from "./platform";
 import { CompactNumber, bytes, compact, count } from "./PerfShared";
 import { durationText } from "./duration";
 import { csvCell } from "./reportTableExport";
 import { engineName } from "./OpsShared";
 import { InstrumentsLink, InstrumentsLinkContext } from "./Instruments";
 import { binLow, boundText, latencyBins, latencySummary, rangeText, BINS_PER_DECADE, type LatencyBins } from "./latencyHistogram";
-import { ANY_TIME, inputValue, overlaps, rangeActive, rangeText as timeRangeText, wallText, type TimeRange } from "./digestTimes";
+import { ANY_TIME, inputValue, overlaps, quickResolvedText, rangeActive, rangeText as timeRangeText, sameRange, wallText, type TimeRange } from "./digestTimes";
 import { TimeRangeButton } from "./DigestRange";
 import { baselineMismatch, compareDigests, growthText, perSecondText, savedAtText, type DigestChange } from "./baselineCompare";
 import { readingServerOf, type DigestBaselinePayload, type DigestReading, type ReadingServer } from "./baselinesApi";
@@ -26,8 +27,8 @@ import {
   BaselineBar, BaselineMenu, CompareBaselineSheet, SaveBaselineSheet, defaultBaselineName, type ActiveBaseline,
 } from "./Baselines";
 import {
-  chooseSlowLog, openSlowLogPath, progressId, readSlowLog, readSlowLogTable, slowLogProgress, stopSlowLog,
-  type SlowLogFile, type SlowLogOrder, type SlowLogProgress, type SlowLogQuery, type SlowLogReport, type SlowLogStatement,
+  chooseSlowLog, openSlowLogPath, progressId, readSlowLog, readSlowLogTable, slowLogCache, slowLogProgress, stopSlowLog,
+  type SlowLogCacheStatus, type SlowLogFile, type SlowLogOrder, type SlowLogProgress, type SlowLogQuery, type SlowLogQuick, type SlowLogReport, type SlowLogStatement,
 } from "./slowLogApi";
 import { StatementInspector } from "./StatementInspector";
 import { TopActions, type LabSettings } from "./SlowQueries";
@@ -101,7 +102,8 @@ function Ms({ value }: { value: number | null | undefined }) {
   return <span title={`${formatNumber(value, { maximumFractionDigits: 20 })} ms`}>{time(value)}</span>;
 }
 
-function ratio(examined: number, sent: number) {
+function ratio(examined: number | null | undefined, sent: number | null | undefined) {
+  if (examined == null || sent == null) return "—";
   if (sent <= 0) return examined > 0 ? `${number(examined)}:0` : "—";
   return `${count(examined / sent)}:1`;
 }
@@ -466,6 +468,27 @@ export function digestReading(r: DigestReport): DigestReading {
 
 type FileRead = { loading: string; error: string; doneAt?: number; progress: SlowLogProgress | null; stopped?: string };
 const FILE_IDLE: FileRead = { loading: "", error: "", progress: null };
+/** Default range for mysql.slow_log: Last hour, resolved on the server at Run. */
+const TABLE_DEFAULT_RANGE: TimeRange = { from: "", to: "", quick: "hour" };
+const RUN_SHORTCUT = MAC ? "⌘↵" : "Ctrl+Enter";
+const RUN_ARIA_SHORTCUT = "Control+Enter Meta+Enter";
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el) return false;
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+  if (el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')) return true;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+type AppliedSlowFilters = {
+  order: SlowLogOrder;
+  limit: number;
+  user: string;
+  database: string;
+  range: TimeRange;
+  resolvedFrom: string | null;
+  resolvedTo: string | null;
+};
 
 export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnalyze, onOpenSql, settings, disabled = false, onOpenInstruments, onOpenIndexes }: QueryDigestProps) {
   const [source, setSource] = useState<DigestSource>("pfs");
@@ -501,12 +524,79 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
   const pathId = useId();
   const pathInput = useRef<HTMLInputElement>(null);
   const isFile = source === "file";
+  const isSlow = source !== "pfs";
+  // Which source owns the current useConnectionReads slot (pfs or table).
+  const [readsFor, setReadsFor] = useState<"pfs" | "table" | null>(null);
+  const [tableStopped, setTableStopped] = useState("");
+  const [slowRefreshing, setSlowRefreshing] = useState(false);
+  const tableRunSeq = useRef(0);
+  // Filter snapshots that produced the shown slow-log reports, so any later
+  // change shows "Filters changed. Run to apply them." and non-range changes
+  // reuse the resolved bounds with quick: null.
+  const [appliedTable, setAppliedTable] = useState<{ key: string; filters: AppliedSlowFilters } | null>(null);
+  const [appliedFile, setAppliedFile] = useState<{ fileId: string; filters: AppliedSlowFilters } | null>(null);
+  // Local cache checkbox per slow-log source (on by default, kept for this session).
+  const [cacheBySource, setCacheBySource] = useState<{ table: boolean; file: boolean }>({ table: true, file: true });
+  // Cache status and error are bound to the target they were fetched for so
+  // switching connections or sources never displays another target's cache bar.
+  const [cacheState, setCacheState] = useState<{ target: string; status: SlowLogCacheStatus } | null>(null);
+  const [cacheClearing, setCacheClearing] = useState(false);
+  const [cacheErrorState, setCacheErrorState] = useState<{ target: string; message: string } | null>(null);
+  const [cacheRefreshSeq, setCacheRefreshSeq] = useState(0);
+  const cacheGen = useRef(0);
+  const cacheCtl = useRef<AbortController | null>(null);
+  const cacheToggleId = useId();
+  const connectionRef = useRef(connection);
+  connectionRef.current = connection;
+  const cacheTarget = source === "table"
+    ? `table:${reads.key}`
+    : source === "file" && file
+      ? `file:${file.file_id}`
+      : "";
+  const cacheStatus = cacheState && cacheState.target === cacheTarget ? cacheState.status : null;
+  const cacheError = cacheErrorState && cacheErrorState.target === cacheTarget ? cacheErrorState.message : "";
   // Statement digests and the slow log table share one read slot: a report
   // is shown only under the Source it was read for, never under the other.
   const sourceBound = !isFile && bound?.report.kind === source ? bound : null;
   const report = isFile ? fileReport : sourceBound?.report;
   const other = sourceBound && sourceBound.key !== reads.key ? sourceBound.label : null;
   const actionsOff = disabled || (isFile ? !fileReport : !sourceBound || !!other);
+  const cacheOn = source === "table" ? cacheBySource.table : source === "file" ? cacheBySource.file : false;
+  const pfsLoading = source === "pfs" && readsFor === "pfs" && !!reads.loading;
+  const tableLoading = source === "table" && readsFor === "table" && !!reads.loading;
+  const fileLoading = isFile && !!fileRead.loading;
+  const slowLoading = source === "table" ? tableLoading : fileLoading;
+  const activeReadsError = readsFor === source ? reads.error : "";
+  const activeReadsErrorCode = readsFor === source ? reads.errorCode : "";
+  const currentApplied = source === "table"
+    ? (sourceBound && !other && appliedTable && appliedTable.key === reads.key ? appliedTable.filters : null)
+    : source === "file"
+      ? (fileReport && file && appliedFile && appliedFile.fileId === file.file_id ? appliedFile.filters : null)
+      : null;
+  const slowDatabase = source === "table" ? (connection.database || "") : "";
+  const rangeMatchesApplied = !!currentApplied && sameRange(range, currentApplied.range);
+  const nonRangeChanged = !!currentApplied && (
+    slowOrder !== currentApplied.order
+    || limit !== currentApplied.limit
+    || runBy !== currentApplied.user
+    || slowDatabase !== currentApplied.database
+  );
+  const filtersChanged = isSlow && !!currentApplied && (!rangeMatchesApplied || nonRangeChanged);
+  const nonRangeOnlyChanged = isSlow && !!currentApplied && rangeMatchesApplied && nonRangeChanged;
+  // Effective table range selection shared by Run and local cache status: when
+  // only non-range filters changed after a report, both use its resolved bounds
+  // with quick: null so cache coverage matches what the next Run will request.
+  const effectiveTableRange = useMemo(() => {
+    if (source !== "table") return { quick: null as SlowLogQuick | null, from: null as string | null, to: null as string | null };
+    const reuseResolved = nonRangeOnlyChanged && !!currentApplied;
+    const quick = reuseResolved ? null : (range.quick ?? null);
+    const from = reuseResolved ? (currentApplied.resolvedFrom || null) : (quick ? null : (range.from || null));
+    const to = reuseResolved ? (currentApplied.resolvedTo || null) : (quick ? null : (range.to || null));
+    return { quick, from, to };
+  }, [source, nonRangeOnlyChanged, currentApplied, range.quick, range.from, range.to]);
+  const tableResolvedRange = source === "table" && rangeMatchesApplied && currentApplied
+    ? { from: currentApplied.resolvedFrom, to: currentApplied.resolvedTo, quick: range.quick ?? null }
+    : null;
   const [selectedKey, setSelectedKey] = useState("");
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState(storedInspectorWidth);
@@ -597,15 +687,89 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
   const [exportNote, setExportNote] = useState("");
   // Freeze the preview and its origin while open, even if a read finishes behind it.
   const [preview, setPreview] = useState({ text: "", filename: "" });
-  const slowQuery: SlowLogQuery = { order: slowOrder, limit, from: range.from, to: range.to, user: runBy };
-  const params = source === "table"
-    ? `query-digest:table:${slowOrder}:${limit}:${range.from}:${range.to}:${runBy}`
-    : `query-digest:${filter}:${limit}:1:${connection.database || ""}`;
-  const load = () => {
-    if (isFile) { void readFile(); return; }
-    return reads.run(params, source === "table" ? "Reading mysql.slow_log…" : "Reading statement digests…",
+  const pfsParams = `query-digest:${filter}:${limit}:1:${connection.database || ""}`;
+  function buildSlowQuery(targetSource: "table" | "file", refresh = false): {
+    query: SlowLogQuery;
+    submitted: Omit<AppliedSlowFilters, "resolvedFrom" | "resolvedTo">;
+  } {
+    const submitted = {
+      order: slowOrder,
+      limit,
+      user: runBy,
+      database: targetSource === "table" ? (connection.database || "") : "",
+      range: { ...range },
+    };
+    if (targetSource === "table") {
+      // When only Rank by, Top N, User or Database changed after a report,
+      // Run uses the effective range (resolved bounds with quick: null) so the
+      // local cache can answer. Read again (refresh) resolves the picker again.
+      const useQuick = refresh ? (range.quick ?? null) : effectiveTableRange.quick;
+      const useFrom = refresh ? (useQuick ? "" : range.from) : (effectiveTableRange.from || "");
+      const useTo = refresh ? (useQuick ? "" : range.to) : (effectiveTableRange.to || "");
+      return {
+        submitted,
+        query: {
+          order: slowOrder,
+          limit,
+          user: runBy,
+          quick: useQuick,
+          from: useFrom,
+          to: useTo,
+          cache: cacheBySource.table,
+          refresh,
+        },
+      };
+    }
+    return {
+      submitted,
+      query: {
+        order: slowOrder,
+        limit,
+        user: runBy,
+        from: range.from,
+        to: range.to,
+        cache: cacheBySource.file,
+        refresh,
+      },
+    };
+  }
+  const load = (options?: { refresh?: boolean }) => {
+    if (isFile) { void readFile(file, options); return; }
+    const targetSource: "pfs" | "table" = source === "table" ? "table" : "pfs";
+    const refresh = Boolean(options?.refresh);
+    if (targetSource === "table") {
+      const { query, submitted } = buildSlowQuery("table", refresh);
+      const tableParams = `query-digest:table:${query.order}:${query.limit}:${query.quick || ""}:${query.from}:${query.to}:${query.user}:${submitted.database}:${query.cache ? 1 : 0}:${refresh ? 1 : 0}`;
+      const seq = ++tableRunSeq.current;
+      setReadsFor("table");
+      setTableStopped("");
+      setSlowRefreshing(refresh);
+      return reads.run(tableParams, "Reading mysql.slow_log…",
+        async (c, signal): Promise<DigestReport> => fromSlow(await readSlowLogTable(c, query, signal), "table"),
+        (result) => {
+          if (sourceNow.current !== "table") return;
+          if (result.key !== boundKey.current) setSchemaFilter("");
+          setBound(result);
+          setAppliedTable({
+            key: result.key,
+            filters: {
+              ...submitted,
+              resolvedFrom: result.report.slow?.range.from ?? null,
+              resolvedTo: result.report.slow?.range.to ?? null,
+            },
+          });
+          setCacheRefreshSeq((n) => n + 1);
+          setSelectedKey("");
+          setInspectorOpen(false);
+        },
+        { force: true },
+      ).finally(() => {
+        if (tableRunSeq.current === seq) setSlowRefreshing(false);
+      });
+    }
+    setReadsFor("pfs");
+    return reads.run(pfsParams, "Reading statement digests…",
       async (c, signal): Promise<DigestReport> => {
-        if (source === "table") return fromSlow(await readSlowLogTable(c, slowQuery, signal), "table");
         // with_identity: the server's identity read with the digests, so a
         // baseline is filed under (and compared with) the server they came from.
         const res = await api<TopReport>("live/top", { connection: c, order: filter as TopOrder, limit, extra_metrics: true, with_identity: true }, signal);
@@ -617,33 +781,120 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
           cpu: "cpu" in res ? res.cpu : undefined, read_at: new Date().toISOString(), limit, reading_server: readingServerOf(res),
         };
       }, (result) => {
+        if (sourceNow.current !== "pfs") return;
         // Another connection's databases differ: its statements start with All schemas.
-        const here = sourceNow.current === result.report.kind;
-        if (here && result.key !== boundKey.current) setSchemaFilter("");
+        if (result.key !== boundKey.current) setSchemaFilter("");
         setBound(result);
-        if (here) { setSelectedKey(""); setInspectorOpen(false); }
+        setSelectedKey("");
+        setInspectorOpen(false);
       });
   };
   const onScreen = useViewOnScreen();
-  useOpenRead({ key: reads.key, reportKey: bound?.key, ready: !isFile, busy: !!reads.loading || reads.running(), read: () => { void load(); } });
-  const choices = useRef(params);
+  // Only Statement digests reads automatically on open and on filter changes;
+  // the two slow log sources read only when the user clicks Run or Read again.
+  useOpenRead({ key: reads.key, reportKey: source === "pfs" ? sourceBound?.key : undefined, ready: source === "pfs", busy: !!reads.loading || reads.running(), read: () => { void load(); } });
+  const pfsChoices = useRef(pfsParams);
+  const prevSource = useRef<DigestSource>(source);
   useEffect(() => {
-    if (!isFile && onScreen && choices.current !== params) { choices.current = params; void load(); }
-  }, [params, onScreen, isFile]);
-  // The file is read again when its choices change, only while on screen.
-  const fileParams = file ? JSON.stringify([file.file_id, slowOrder, limit, range.from, range.to, runBy]) : "";
-  const fileChoices = useRef("");
-  useEffect(() => {
-    if (isFile && onScreen && fileParams && fileChoices.current !== fileParams) { fileChoices.current = fileParams; void readFile(); }
-  }, [fileParams, onScreen, isFile]);
+    if (!onScreen) return;
+    const switched = prevSource.current !== source;
+    prevSource.current = source;
+    if (source !== "pfs") return;
+    if (pfsChoices.current !== pfsParams || (switched && !sourceBound)) {
+      pfsChoices.current = pfsParams;
+      void load();
+    }
+  }, [pfsParams, onScreen, source]);
   useEffect(() => () => stopFile(true), []);
+  // Local cache status (never connects to a server; never sent for Statement digests).
+  useEffect(() => {
+    cacheCtl.current?.abort();
+    cacheCtl.current = null;
+    const gen = ++cacheGen.current;
+    setCacheErrorState((prev) => (prev && prev.target === cacheTarget ? null : prev));
+    setCacheClearing(false);
+    if (!onScreen || source === "pfs" || !cacheOn || !cacheTarget) {
+      setCacheState(null);
+      return;
+    }
+    setCacheState((prev) => (prev && prev.target === cacheTarget ? prev : null));
+    const controller = new AbortController();
+    cacheCtl.current = controller;
+    const target = cacheTarget;
+    const req = source === "table"
+      ? {
+          action: "status" as const,
+          source: "table" as const,
+          connection: connectionRef.current,
+          from: effectiveTableRange.from,
+          to: effectiveTableRange.to,
+          quick: effectiveTableRange.quick,
+        }
+      : {
+          action: "status" as const,
+          source: "file" as const,
+          file_id: file!.file_id,
+        };
+    void slowLogCache(req, controller.signal).then(
+      (res) => {
+        if (controller.signal.aborted || cacheGen.current !== gen) return;
+        setCacheState({ target, status: res });
+      },
+      () => {
+        if (controller.signal.aborted || cacheGen.current !== gen) return;
+        setCacheState((prev) => (prev && prev.target === target ? null : prev));
+      },
+    );
+    return () => {
+      controller.abort();
+      if (cacheCtl.current === controller) cacheCtl.current = null;
+    };
+  }, [onScreen, source, cacheTarget, file?.file_id, effectiveTableRange.from, effectiveTableRange.to, effectiveTableRange.quick, cacheOn, cacheRefreshSeq]);
+  async function clearCache() {
+    if (cacheClearing || source === "pfs" || !cacheTarget || (source === "file" && !file)) return;
+    cacheCtl.current?.abort();
+    cacheCtl.current = null;
+    const gen = ++cacheGen.current;
+    const target = cacheTarget;
+    const hadFocus = document.activeElement?.closest(".qd-cache-clear") !== null;
+    setCacheClearing(true);
+    setCacheErrorState(null);
+    const req = source === "table"
+      ? {
+          action: "clear" as const,
+          source: "table" as const,
+          connection: connectionRef.current,
+          from: effectiveTableRange.from,
+          to: effectiveTableRange.to,
+          quick: effectiveTableRange.quick,
+        }
+      : {
+          action: "clear" as const,
+          source: "file" as const,
+          file_id: file!.file_id,
+        };
+    try {
+      const res = await slowLogCache(req);
+      if (cacheGen.current !== gen) return;
+      setCacheState({ target, status: res });
+      if (hadFocus) window.requestAnimationFrame(() => document.getElementById(cacheToggleId)?.focus());
+    } catch (e) {
+      if (cacheGen.current !== gen) return;
+      setCacheErrorState({ target, message: errorText(e) });
+    } finally {
+      if (cacheGen.current === gen) setCacheClearing(false);
+    }
+  }
   /** Read the chosen file into a report, following its progress. */
-  async function readFile(target = file) {
+  async function readFile(target = file, options?: { refresh?: boolean }) {
     if (!target) return;
+    const refresh = Boolean(options?.refresh);
+    const { query, submitted } = buildSlowQuery("file", refresh);
     stopFile(true);
     const controller = new AbortController();
     const id = progressId();
     fileCtl.current = { controller, id };
+    setSlowRefreshing(refresh);
     setFileRead({ loading: `Reading ${target.name}…`, error: "", progress: null });
     const poll = window.setInterval(() => {
       slowLogProgress(id, controller.signal).then((p) => {
@@ -651,9 +902,18 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
       }, () => undefined);
     }, 500);
     try {
-      const res = await readSlowLog(target, slowQuery, id, controller.signal);
+      const res = await readSlowLog(target, query, id, controller.signal);
       if (fileCtl.current?.id !== id) return;
       setFileReport(fromSlow(res, "file"));
+      setAppliedFile({
+        fileId: target.file_id,
+        filters: {
+          ...submitted,
+          resolvedFrom: res.range.from ?? null,
+          resolvedTo: res.range.to ?? null,
+        },
+      });
+      setCacheRefreshSeq((n) => n + 1);
       setFileRead({ loading: "", error: "", progress: null, doneAt: Date.now() });
       if (sourceNow.current === "file") { setSelectedKey(""); setInspectorOpen(false); }
     } catch (e) {
@@ -661,7 +921,10 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
       setFileRead({ loading: "", error: errorText(e), progress: null });
     } finally {
       window.clearInterval(poll);
-      if (fileCtl.current?.id === id) fileCtl.current = null;
+      if (fileCtl.current?.id === id) {
+        fileCtl.current = null;
+        setSlowRefreshing(false);
+      }
     }
   }
   /** Stop the file read on its way (the server stops reading too). */
@@ -671,13 +934,32 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
     fileCtl.current = null;
     void stopSlowLog(running.id).catch(() => undefined);
     running.controller.abort();
-    if (!quiet) setFileRead({ loading: "", error: "", progress: null, stopped: "Stopped reading the file. The view keeps what it showed before." });
+    if (!quiet) {
+      setSlowRefreshing(false);
+      setFileRead({
+        loading: "", error: "", progress: null,
+        stopped: fileReport ? "Stopped reading the file. The view keeps what it showed before." : "Stopped reading the file.",
+      });
+    }
+  }
+  /** Stop the table read on its way. */
+  function stopTable() {
+    tableRunSeq.current += 1;
+    reads.stop();
+    setSlowRefreshing(false);
+    setTableStopped(sourceBound ? "Stopped reading mysql.slow_log. The view keeps what it showed before." : "Stopped reading mysql.slow_log.");
+  }
+  function stopSlow() {
+    if (isFile) stopFile();
+    else stopTable();
   }
   function adopt(chosen: SlowLogFile) {
     // Another file: its clock, users and schemas are its own, and the last
-    // file's statements go (its read follows from the effect below).
+    // file's statements go. Nothing reads until Run.
+    stopFile(true);
     setFile(chosen); setRange(ANY_TIME); setRunBy(""); setSchemaFilter("");
-    setFileReport(null); setSelectedKey(""); setInspectorOpen(false);
+    setFileReport(null); setAppliedFile(null); setFileRead(FILE_IDLE);
+    setSelectedKey(""); setInspectorOpen(false);
     setPathShown(false); setPathError("");
   }
   async function chooseFile() {
@@ -713,10 +995,52 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
   }
   // The typed path field takes focus when it appears (asked for, or after the chooser failed).
   useEffect(() => { if (pathShown) pathInput.current?.focus(); }, [pathShown]);
+  // Run shortcut (⌘↵ on macOS, Ctrl+Enter elsewhere) for the slow log sources.
+  const canRunShortcut = useRef(false);
+  canRunShortcut.current = isSlow && !slowLoading && !(isFile && !file);
+  const runShortcut = useRef<() => void>(() => {});
+  runShortcut.current = () => {
+    if (!canRunShortcut.current) return;
+    void load();
+  };
+  useEffect(() => {
+    if (!onScreen || !isSlow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key !== "Enter") return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      if ([...document.querySelectorAll('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]')]
+        .some((d) => d.getClientRects().length > 0)) return;
+      if (!canRunShortcut.current) return;
+      e.preventDefault();
+      runShortcut.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onScreen, isSlow]);
   function changeSource(next: DigestSource) {
     if (next === source) return;
+    // Cancel any in-flight shared connection read when leaving its source so a
+    // late response cannot replace the displayed source's report.
+    if (source === "table" || source === "pfs") {
+      if (source === "pfs" && readsFor === "pfs" && reads.running()) {
+        pfsChoices.current = "";
+      }
+      if (source === "table") {
+        tableRunSeq.current += 1;
+        setSlowRefreshing(false);
+      }
+      reads.stop();
+      reads.clearError();
+      setReadsFor(null);
+    }
     // Each source has its own clock and users: start the range and the user over.
-    setSource(next); setRange(ANY_TIME); setRunBy(""); setSelectedKey(""); setInspectorOpen(false);
+    // Slow log table starts at Last hour; Statement digests and Slow log file keep Any time.
+    setSource(next);
+    setRange(next === "table" ? TABLE_DEFAULT_RANGE : ANY_TIME);
+    setRunBy("");
+    setSelectedKey("");
+    setInspectorOpen(false);
+    setTableStopped("");
   }
   const current = isFile ? null : bound?.key === reads.key ? report : null;
   useWindowStatus(`digest:${reads.key}`, {
@@ -867,9 +1191,9 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
       sort: ({ statement: s }: DigestRow) => cpu.collected === false ? null : s.cpu_ms ?? null,
       render: ({ statement: s }: DigestRow) => <CpuTime statement={s} collected={cpu.collected} /> }] : []),
     { key: "ratio", label: "Rows examined per row sent", num: true,
-      sort: ({ statement: s }) => s.rows_sent > 0 ? s.rows_examined / s.rows_sent : s.rows_examined > 0 ? Number.MAX_VALUE : null,
+      sort: ({ statement: s }) => s.rows_examined == null || s.rows_sent == null ? null : s.rows_sent > 0 ? s.rows_examined / s.rows_sent : s.rows_examined > 0 ? Number.MAX_VALUE : null,
       render: ({ statement: s }) => {
-        const high = s.rows_sent > 0 ? s.rows_examined / s.rows_sent : s.rows_examined > 0 ? Infinity : 0;
+        const high = s.rows_examined == null || s.rows_sent == null ? 0 : s.rows_sent > 0 ? s.rows_examined / s.rows_sent : s.rows_examined > 0 ? Infinity : 0;
         return <span className={high >= 1000 ? "qd-ratio-danger" : high >= 50 ? "qd-ratio-warn" : undefined}>{ratio(s.rows_examined, s.rows_sent)}</span>;
       } },
   ];
@@ -1004,7 +1328,7 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
         ...(s.p95_ms != null ? [`# P95: ${time(s.p95_ms)} · P99: ${time(s.p99_ms)} · P99.9: ${time(s.p999_ms)}`] : []),
         ...(cpu ? [`# CPU time: ${cpu.collected === false ? "not collected (events_statements_cpu consumer is off)" : cpu.collected === null && !s.cpu_ms ? "unknown" : time(s.cpu_ms)}`] : []),
         `# Lock time: ${s.lock_time_ms == null ? "unknown" : time(s.lock_time_ms)}`,
-        `# Rows examined: ${number(s.rows_examined)} · Rows sent: ${number(s.rows_sent)} · Ratio: ${ratio(s.rows_examined, s.rows_sent)}`,
+        `# Rows examined: ${s.rows_examined == null ? "unknown" : number(s.rows_examined)} · Rows sent: ${s.rows_sent == null ? "unknown" : number(s.rows_sent)} · Ratio: ${ratio(s.rows_examined, s.rows_sent)}`,
         `# Temp tables: ${s.tmp_tables == null ? "unknown" : count(s.tmp_tables)} · On disk: ${s.tmp_disk_tables == null ? "unknown" : count(s.tmp_disk_tables)}`,
         `# Full scans: ${s.select_scan == null ? "unknown" : count(s.select_scan)} · Full joins: ${s.select_full_join == null ? "unknown" : count(s.select_full_join)}`,
         `# First seen: ${s.first_seen || "unknown"} · Last seen: ${s.last_seen || "unknown"}`,
@@ -1021,7 +1345,7 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
     return [header, ...rows.map(({ statement: s, rank }) => {
       const x = slow ? slowOf(s) : null;
       return [rank, s.digest, s.schema, s.count, s.total_ms, s.avg_ms,
-        s.max_ms, s.lock_time_ms, s.rows_examined, s.rows_sent, s.rows_sent > 0 ? s.rows_examined / s.rows_sent : null,
+        s.max_ms, s.lock_time_ms, s.rows_examined, s.rows_sent, s.rows_examined != null && s.rows_sent != null && s.rows_sent > 0 ? s.rows_examined / s.rows_sent : null,
         s.tmp_disk_tables, s.tmp_tables, s.select_scan, s.select_full_join, s.digest_text, s.sample_text,
         s.p95_ms, s.p99_ms, s.p999_ms, cpu && cpu.collected !== false ? s.cpu_ms : null, s.first_seen, s.new ? "yes" : "",
         s.last_seen, x ? x.min_ms : null, x ? x.users.map((u) => `${u.name || "(none)"}:${u.count}`).join(" ") : null,
@@ -1039,7 +1363,8 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
     {report.kind === "pfs" && age != null &&
       <> · <span title={`Counted since the server started ${durationText(age)} ago, or since the digest table was last reset.`}>since {durationText(age)} ago</span></>}
     {slow && slow.range.applied && <> · <span title={`${slow.range.from || "the start"} to ${slow.range.to || "the end"} (${slow.clock.label || "as written"})`}>
-      {timeRangeText({ from: inputValue(slow.range.from), to: inputValue(slow.range.to) })}</span></>}
+      {slow.range.quick ? quickResolvedText(slow.range.quick, slow.range.from, slow.range.to) : timeRangeText({ from: inputValue(slow.range.from), to: inputValue(slow.range.to) })}</span></>}
+    {slow?.cache?.line && <> · <span className="qd-cache-summary">{slow.cache.line}</span></>}
     {shown.length !== rows.length ? ` · ${shown.length} shown` : ""}
     {comparison && activeBaseline && <span className="baseline-summary" data-baseline-summary>
       {" "}· {comparison.newCount} new, {comparison.grewCount} grew by more than 50% since <bdi>{activeBaseline.baseline.name}</bdi>,
@@ -1061,12 +1386,19 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
   }, [slow, runBy]);
   const fileProgress = fileRead.progress;
   const emptyFile = isFile && !file;
+  const canClearCache = !!cacheStatus && (cacheStatus.state === "ready" || cacheStatus.state === "changed" || cacheStatus.rows > 0 || cacheStatus.bytes > 0);
   return <InspectorContext.Provider value={shared}>
     <InstrumentsLinkContext.Provider value={onOpenInstruments || null}>
     <div className="qd-place" ref={root} data-source={source}>
       <ViewLayout id="query-digest" title="Query digest" className="qd-view" detailBackLabel=""
-        otherConnection={other} inspector={inspector} onRefresh={() => { void load(); }} loading={!!reads.loading || !!fileRead.loading}
-        refreshDisabled={isFile && !file}
+        otherConnection={other}
+        otherAction={source === "table" && other ? { label: "Run", text: `From ${other}. Run to read this server.`, onClick: () => { void load(); } } : undefined}
+        inspector={inspector}
+        onRefresh={() => { void load(isSlow ? { refresh: true } : undefined); }}
+        refreshLabel={isSlow ? "Read again" : "Refresh"}
+        refreshBusyLabel={isSlow ? "Reading…" : "Refreshing…"}
+        loading={isSlow ? slowRefreshing : pfsLoading}
+        refreshDisabled={isSlow ? (!report || !!other || emptyFile || (slowLoading && !slowRefreshing)) : false}
         refreshMenu={<BaselineMenu saveReason={baselineReason} compareReason={baselineReason}
           onSave={() => { if (pfsReport) setBaselineSheet({ kind: "save", connection: { ...connection }, report: digestReading(pfsReport) }); }}
           onCompare={openBaselines} />}
@@ -1087,15 +1419,61 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
           <Select label="Statements to load" value={limit} options={[[20, "Top 20"], [50, "Top 50"], [100, "Top 100"]]} onChange={(v) => setLimit(Number(v))} />
           <span className="qd-toolbar-break" aria-hidden="true" />
           <TimeRangeButton value={range} onChange={setRange} anchor={anchor} clock={clockLabel(report)} scope={rangeScope}
-            disabled={emptyFile} />
-          {source !== "pfs" && <Select label="User" value={runBy} options={userOptions} disabled={!slow} onChange={setRunBy} />}
+            serverQuick={source === "table"} resolved={tableResolvedRange} disabled={emptyFile} />
+          {isSlow && <Select label="User" className="qd-user-select" value={runBy} options={userOptions} disabled={!slow} onChange={setRunBy} />}
+          {isSlow && <ActionButton
+            primary={!slowLoading}
+            icon={slowLoading ? "stop" : "run"}
+            className="qd-run-button"
+            data-action={slowLoading ? "stop" : "run"}
+            disabled={!slowLoading && emptyFile}
+            aria-keyshortcuts={slowLoading ? undefined : RUN_ARIA_SHORTCUT}
+            title={slowLoading
+              ? (isFile ? "Stop reading the file" : "Stop reading mysql.slow_log")
+              : `Run (${RUN_SHORTCUT})`}
+            onClick={() => {
+              if (slowLoading) stopSlow();
+              else void load();
+            }}
+          >
+            {slowLoading ? "Stop" : <>Run <kbd className="qd-run-key" aria-hidden="true">{RUN_SHORTCUT}</kbd></>}
+          </ActionButton>}
           <SearchField label="Filter statements" placeholder="Filter statements" value={search} onChange={setSearch} />
           <ExportMenu label="Export query digest" disabled={!report} formats={[
             { key: "text", label: "Text report", onSelect: () => { setPreview({ text: textReport(), filename: filename("txt") }); setExportOpen(true); } },
             { key: "csv", label: "CSV", onSelect: () => { const name = filename("csv"); downloadFile(name, csvReport(), "text/csv"); setExportNote(`Saved ${name}.`); } },
           ]} />
         </div>}
-        status={<>{summary && <div className="qd-summary">{summary}</div>}
+        status={<>{isSlow && <div className="qd-cache-bar" data-cache-state={cacheOn ? (cacheStatus?.state || "idle") : "off-by-user"}>
+            <Checkbox
+              id={cacheToggleId}
+              className="qd-cache-toggle"
+              checked={cacheOn}
+              onChange={(checked) => setCacheBySource((prev) => ({ ...prev, [source]: checked }))}
+            >
+              Build and read from cache
+            </Checkbox>
+            {cacheOn && cacheStatus && <>
+              {(cacheStatus.line || cacheStatus.hint) && <span className="qd-cache-text" role="status">
+                {cacheStatus.line && <span className="qd-cache-line">{cacheStatus.line}</span>}
+                {cacheStatus.line && cacheStatus.hint && <span className="qd-cache-sep" aria-hidden="true"> · </span>}
+                {cacheStatus.hint && <span className="qd-cache-hint">{cacheStatus.hint}</span>}
+              </span>}
+              {canClearCache && <ActionButton
+                small
+                className="qd-cache-clear"
+                data-action="clear-cache"
+                busy={cacheClearing}
+                busyLabel="Clearing…"
+                onClick={() => { void clearCache(); }}
+              >
+                Clear
+              </ActionButton>}
+            </>}
+            {cacheOn && cacheError && <span className="qd-cache-error" role="alert">{cacheError}</span>}
+          </div>}
+          {filtersChanged && <p className="qd-dirty-line" role="status">Filters changed. Run to apply them.</p>}
+          {summary && <div className="qd-summary">{summary}</div>}
           <ActionStatus className="baseline-status" state={baselineSaved} onDismiss={baselineSaved.reset} />
           {comparing && activeBaseline && pfsReport && <BaselineBar name={activeBaseline.baseline.name}
             savedAt={savedAtText(activeBaseline.baseline.created_at)} now={pfsReport.read_at ? savedAtText(pfsReport.read_at) : "this reading"}
@@ -1120,12 +1498,17 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
           {isFile && <ActionStatus className="qd-file-line" state={choosing} />}
           {isFile ? <ViewStatus loading={fileRead.loading} error={fileRead.error} onStop={() => stopFile()} onRetry={() => { void readFile(); }}
             doneAt={fileRead.doneAt} slowAfter={2000} slowText="Reading the whole file." />
-            : <ViewStatus loading={reads.loading} error={reads.error} errorCode={reads.errorCode} onStop={reads.stop} onRetry={() => { void load(); }} doneAt={reads.doneAt} />}
+            : <ViewStatus loading={source === "table" ? (tableLoading ? reads.loading : "") : (pfsLoading ? reads.loading : "")}
+                error={activeReadsError} errorCode={activeReadsErrorCode}
+                onStop={source === "table" ? stopTable : reads.stop}
+                onRetry={() => { void load(); }}
+                doneAt={readsFor === source ? reads.doneAt : 0} />}
           {isFile && fileRead.loading && fileProgress && fileProgress.percent != null && <p className="qd-file-progress">
             <progress max={100} value={fileProgress.percent} aria-label={`Read ${fileProgress.percent}% of the file`} />
             <span>{fileProgress.percent.toFixed(0)}% · {bytes(fileProgress.bytes_read)} of {bytes(fileProgress.bytes_total)}</span>
           </p>}
           {isFile && fileRead.stopped && !fileRead.loading && <p className="qd-feedback" role="status">{fileRead.stopped}</p>}
+          {source === "table" && tableStopped && !tableLoading && <p className="qd-feedback" role="status">{tableStopped}</p>}
           {exportNote && <p className="qd-feedback" role="status">{exportNote}</p>}
         </>}>
         {emptyFile ? <div className="qd-file-empty">
@@ -1147,9 +1530,12 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
               {pathError || "The full path of a slow query log on this computer (at most 4 GiB)."}
             </p>
           </form>}
-        </div> : isFile && !fileReport ? <EmptyState icon="import" title={fileRead.loading ? `Reading ${file?.name}…` : fileRead.error ? `Could not read ${file?.name}` : `${file?.name} is not read yet`}
+        </div> : isFile && !fileReport ? <EmptyState icon="import" title={fileRead.loading ? `Reading ${file?.name}…` : fileRead.error ? `Could not read ${file?.name}` : file?.name || "Slow log file"}
           action={fileRead.loading ? undefined : <div className="qd-file-actions">{openAnother}</div>}>
-          {fileRead.loading ? "The whole file is read on this computer; the progress shows above." : "Read it again with Refresh, or choose another file."}
+          {fileRead.loading ? "The whole file is read on this computer; the progress shows above." : "Choose the range and filters, then Run."}
+        </EmptyState> : source === "table" && !report ? <EmptyState icon="statements"
+          title={tableLoading ? "Reading mysql.slow_log…" : activeReadsError ? "Could not read mysql.slow_log" : "Slow log table"}>
+          {tableLoading ? "Reading rows in the chosen range." : "Choose the range and filters, then Run."}
         </EmptyState> : comparison && activeBaseline ? <section className="baseline-changes" aria-labelledby="qd-baseline-h" data-baseline-changes>
           <div className="baseline-changes-head">
             <h3 id="qd-baseline-h">Since the baseline</h3>
@@ -1184,7 +1570,7 @@ export function QueryDigestView({ connection, onOpenInEditor, onExplain, onAnaly
               {filtered && rows.length ? (pfsRange ? "No loaded statement was seen in this range. Change the range, the schema or the filter." : "Change the schema or the filter to show other loaded statements.")
                 : reads.loading || fileRead.loading ? "Reading statements…"
                   : slow && slow.range.applied ? `The log has entries from ${wallText(slow.span.first, true) || "—"} to ${wallText(slow.span.last, true) || "—"}. Change the range.`
-                    : isFile ? "This file has no slow log entries." : "Refresh to read the selected source again."}
+                    : isFile ? "This file has no slow log entries." : source === "table" ? "mysql.slow_log has no slow log entries." : "Refresh to read the selected source again."}
             </EmptyState>} />
           {others && shareBase > 0 && <p className="qd-others">
             {`${number(others.digests)} other ${others.digests === 1 ? "statement" : "statements"} · ${percent(others.total_ms, shareBase)} of total time · ${compact(others.executions)} ${others.executions === 1 ? "call" : "calls"}`}

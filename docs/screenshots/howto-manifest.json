@@ -114,15 +114,15 @@
       }
     },
     "digest-baseline": {
-      "app_version": "3.6.0",
+      "app_version": "3.7.2",
       "file": "howto-digest-baseline.gif",
-      "recorded_at": "2026-11-29T23:08:17Z",
+      "recorded_at": "2026-12-15T23:35:19Z",
       "sources": {
         "apps/workspace/src/Baselines.tsx": "8c335d410514bf54bf4a91e3c95cf2b4efdcd93cf9ea97a8e7cdcacd3f9afdf0",
-        "apps/workspace/src/QueryDigest.tsx": "f2b3f7d67435b9435ac6ddba0acfedbdf7c32087f331fcd88f8789a3cfce0a25",
+        "apps/workspace/src/QueryDigest.tsx": "917512daeaf8fca531be55d066ef9301ad48dfbbefe7a1e3fcd8188d5d4c46cf",
         "apps/workspace/src/baselines.css": "7509be36548f6c6419bdb3fd7e81426c48aae294b4c5799d335d0bbf23c72ccf",
         "apps/workspace/src/baselinesApi.ts": "b36d8537160dc32c5057e0eef17a1d9a675898e65d49e4c7ed7dd952af16be8e",
-        "apps/workspace/src/query-digest.css": "a77bfcd00e1c205c0e637621bb347c6b0dca1dd32705c3376a776636403c8def"
+        "apps/workspace/src/query-digest.css": "7f8ece997bf9c4c3f9c173d6a5bb63b027bf6c4b3b9887d7e1b8a5765cb2420b"
       }
     },
     "edit-table-rows": {

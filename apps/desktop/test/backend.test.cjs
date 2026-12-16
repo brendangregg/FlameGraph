@@ -5,7 +5,8 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const path = require('node:path');
 const fs = require('node:fs');
-const { parseLaunchLine, sameOrigin, externalLink, backendEnvironment, startBackend } = require('../backend.cjs');
+const { parseLaunchLine, sameOrigin, externalLink, backendEnvironment, startBackend, BACKEND_READY_TIMEOUT_MS,
+  STARTING_NOTICE_DELAY_MS, startingNotice } = require('../backend.cjs');
 const url = 'http://127.0.0.1:54321/#launch=' + 'S'.repeat(43);
 function fixture() {
   const child = new EventEmitter(); child.pid = 12345;
@@ -331,6 +332,100 @@ test('startup timeout cleans up and never includes secret output in diagnostics'
   f.child.stderr.write('password=private\n');
   await assert.rejects(ready, error => /did not become ready/.test(error.message) && !error.message.includes('private'));
   assert.equal(f.signals[0][0], 12345);
+});
+test('the default readiness wait outlasts a slow first start and still ends', async t => {
+  // A first start after an install can take far longer than 20 s while the
+  // system checks the new files; only a backend still starting is waited for.
+  assert.equal(BACKEND_READY_TIMEOUT_MS, 120000);
+  const { timeout, ...defaults } = settings;
+  const settle = promise => { const state = { done: false }; promise.then(() => { state.done = true; }, () => { state.done = true; }); return state; };
+  // Bounded turns of the event loop: a regression fails here instead of hanging.
+  const turns = async (state, count) => { for (let i = 0; i < count && !state.done; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+  let ready;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const slow = fixture(), slowState = settle(ready = startBackend(defaults, slow.dependencies));
+    t.mock.timers.tick(60000);
+    await turns(slowState, 5);
+    assert.equal(slowState.done, false); assert.deepEqual(slow.signals, []);
+    slow.child.stderr.write('myflames UI: ' + url + '\n');
+    await turns(slowState, 20);
+    assert.equal(slowState.done, true);
+    assert.equal((await ready).url, url);
+    const hung = fixture(), waiting = startBackend(defaults, hung.dependencies), hungState = settle(waiting);
+    t.mock.timers.tick(BACKEND_READY_TIMEOUT_MS - 1);
+    await turns(hungState, 5);
+    assert.equal(hungState.done, false); assert.deepEqual(hung.signals, []);
+    t.mock.timers.tick(1);
+    await turns(hungState, 20);
+    assert.equal(hungState.done, true, 'the readiness wait ends at BACKEND_READY_TIMEOUT_MS');
+    await assert.rejects(waiting, /did not become ready in time/);
+    assert.equal(hung.signals[0][0], 12345);
+  } finally {
+    t.mock.timers.reset();
+  }
+  await (await ready).stop();
+});
+test('the starting notice shows on Windows only, after the delay or on a second launch, and closes itself', async () => {
+  const fakeTimers = () => {
+    const pending = new Map(); let next = 1;
+    return { pending, timers: { setTimeout: (fn, ms) => { const id = next++; pending.set(id, { fn, ms }); return id; },
+      clearTimeout: id => { pending.delete(id); } },
+      fire() { const entries = [...pending.entries()]; pending.clear(); for (const [, entry] of entries) entry.fn(); } };
+  };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(STARTING_NOTICE_DELAY_MS, 10000);
+  for (const platform of ['darwin', 'linux', 'smoke']) {
+    const clock = fakeTimers(), shown = [];
+    const notice = startingNotice({ platform, show: signal => { shown.push(signal); return new Promise(() => {}); } }, clock.timers);
+    notice.arm(); notice.secondInstance(); clock.fire(); await flush();
+    assert.equal(shown.length, 0, platform); assert.equal(clock.pending.size, 0, platform);
+  }
+  // Windows: the delay opens it once; the end of startup closes it.
+  let clock = fakeTimers(), shown = [];
+  let notice = startingNotice({ platform: 'win32', show: signal => { shown.push(signal); return new Promise(() => {}); } }, clock.timers);
+  notice.arm(); notice.arm();
+  assert.equal(clock.pending.size, 1); assert.equal([...clock.pending.values()][0].ms, STARTING_NOTICE_DELAY_MS);
+  clock.fire(); await flush();
+  assert.equal(shown.length, 1); assert.equal(shown[0].aborted, false);
+  notice.secondInstance(); await flush();
+  assert.equal(shown.length, 1, 'one notice at a time');
+  notice.close();
+  assert.equal(shown[0].aborted, true);
+  notice.arm(); notice.secondInstance(); clock.fire(); await flush();
+  assert.equal(shown.length, 1, 'never again after startup ended');
+  // A second launch opens it at once and cancels the delay; once dismissed it can open again.
+  clock = fakeTimers(); shown = []; const dismiss = [];
+  notice = startingNotice({ platform: 'win32', show: signal => { shown.push(signal); return new Promise(resolve => dismiss.push(resolve)); } }, clock.timers);
+  notice.arm(); notice.secondInstance(); await flush();
+  assert.equal(shown.length, 1); assert.equal(clock.pending.size, 0);
+  dismiss[0]({ response: 0 }); await flush(); await flush();
+  notice.secondInstance(); await flush();
+  assert.equal(shown.length, 2);
+  // Startup that ends before the delay cancels it, and a close in the same turn as an open wins.
+  clock = fakeTimers(); shown = [];
+  notice = startingNotice({ platform: 'win32', show: signal => { shown.push(signal); return new Promise(() => {}); } }, clock.timers);
+  notice.arm(); assert.equal(clock.pending.size, 1);
+  notice.close(); assert.equal(clock.pending.size, 0);
+  clock.fire(); await flush(); assert.equal(shown.length, 0);
+  notice = startingNotice({ platform: 'win32', show: signal => { shown.push(signal); return new Promise(() => {}); } }, clock.timers);
+  notice.secondInstance(); notice.close(); await flush();
+  assert.equal(shown.length, 0);
+  // A failing dialog never throws out of the notice.
+  const broken = startingNotice({ platform: 'win32', show: () => { throw new Error('no dialog'); } }, fakeTimers().timers);
+  broken.secondInstance(); await flush(); broken.close();
+});
+test('main.cjs opens the starting notice while launching and closes it when startup ends', () => {
+  // A Windows checkout can have CRLF line endings.
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(source, /startingNotice\(\{ platform: smoke \? 'smoke' : process\.platform,/);
+  assert.match(source, /app\.on\('second-instance', \(\) => \{ if \(window\) \{[^\n]*\} else starting\.secondInstance\(\); \}\);/);
+  const arm = source.indexOf('starting.arm();'), launch = source.indexOf('launching = startBackend({');
+  assert.ok(arm >= 0 && launch > arm);
+  assert.ok(source.indexOf('backend = await launching;\n  starting.close();') > 0);
+  assert.match(source, /function fail\(error\) \{\n  starting\.close\(\);/);
+  assert.match(source, /quitting = true;\n    starting\.close\(\);/);
+  assert.match(source, /signal \}\) \}\);/);
 });
 test('spawn failure and early exit produce useful bounded errors', async () => {
   const f = fixture(), ready = startBackend(settings, f.dependencies); f.child.pid = undefined;

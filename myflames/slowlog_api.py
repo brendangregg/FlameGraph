@@ -12,12 +12,13 @@ after that). ``/api/slow-log/read`` reads the whole file into a
 connects to a server; files are only read.
 """
 import collections
+import os
 import re
 import sys
 import threading
 import time
 
-from . import slowlog
+from . import slowlog, slow_log_cache
 from .ui_routes import SLOW_LOG_PATHS as PATHS
 PROGRESS_SCHEMA = "slow-log-progress-1.0"
 FILE_LIMIT = 16
@@ -144,6 +145,8 @@ class SlowLogFiles(object):
         entry = {"file_id": secrets.token_urlsafe(18), "path": path, "name": source["name"],
                  "size": source["size_bytes"], "modified": source["modified"], "added": time.monotonic(),
                  "identity": file_picker.file_identity(path)}
+        entry["cache_path"] = os.path.realpath(path)
+        entry["cache_key"] = slow_log_cache.registered_key(entry["cache_path"], entry["identity"])
         with self.lock:
             self._prune()
             while len(self.files) >= FILE_LIMIT:
@@ -211,8 +214,66 @@ def _limit(value):
     return value
 
 
+def cache_store(workspace):
+    """One cache instance also remembers a too-large read for status polling."""
+    with _CREATE_LOCK:
+        cache = getattr(workspace, "slow_log_cache", None)
+        if cache is None:
+            cache = workspace.slow_log_cache = slow_log_cache.SlowLogCache(workspace.store)
+        return cache
+
+
+def _boolean(payload, name):
+    value = payload.get(name, False)
+    if not isinstance(value, bool):
+        raise ValueError(name + " must be true or false.")
+    return value
+
+
+def _saved_id(connection, store):
+    """Resolve local metadata only: do not fetch a password or open a client."""
+    from .live import connection_options
+    from .workspace_store import _same_endpoint
+    clean = connection_options(connection)
+    key = connection.get("profile_id")
+    if key in (None, ""):
+        return None
+    if not isinstance(key, str) or len(key) > 200:
+        raise ValueError("Invalid connection field: profile_id")
+    profile = store.get("profile", key)
+    if profile is None or not _same_endpoint(clean, profile):
+        return None
+    return key
+
+
+def _cache_response(payload, workspace, files):
+    action, source = payload.get("action"), payload.get("source")
+    if action not in ("status", "clear"):
+        raise ValueError("Choose status or clear for the cache.")
+    if source not in ("file", "table"):
+        raise ValueError("Choose file or table for the cache source.")
+    cache = cache_store(workspace)
+    if source == "file":
+        entry = files.file(payload.get("file_id"))
+        return (cache.clear_file(entry["path"], identity=entry["identity"],
+                                 key=entry["cache_key"], resolved=entry["cache_path"]) if action == "clear" else
+                cache.file_status(entry["path"], identity=entry["identity"]))
+    quick = payload.get("quick")
+    if quick not in (None, "hour", "day", "today"):
+        raise ValueError("Choose Last hour, Last 24 hours or Today.")
+    if quick and (payload.get("from") or payload.get("to")):
+        raise ValueError("Choose a quick range or From and To, not both.")
+    slowlog.check_range(payload.get("from"), payload.get("to"))
+    key = _saved_id(payload.get("connection"), workspace.store)
+    if action == "clear":
+        return cache.clear_table(key)
+    return cache.table_status(key, payload.get("from"), payload.get("to"), quick)
+
+
 def response(path, payload, workspace):
     files = registry(workspace)
+    if path == "/api/slow-log/cache":
+        return _cache_response(payload, workspace, files)
     if path == "/api/slow-log/choose":
         chosen = choose_file()
         if chosen["cancelled"]:
@@ -221,6 +282,8 @@ def response(path, payload, workspace):
     if path == "/api/slow-log/open-path":
         return files.add_file(slowlog.check_path(payload.get("path")))
     if path == "/api/slow-log/read":
+        use_cache = _boolean(payload, "cache")
+        refresh = _boolean(payload, "refresh")
         order = payload.get("order") or "total"
         limit = _limit(payload.get("limit"))
         user = payload.get("user")
@@ -235,7 +298,8 @@ def response(path, payload, workspace):
             report = slowlog.read_file(entry["path"], payload.get("from"), payload.get("to"), user, database,
                                        order, limit, progress=progress.update,
                                        stop=lambda: progress.stop_requested, label=entry["name"],
-                                       identity=entry["identity"])
+                                       identity=entry["identity"],
+                                       cache=cache_store(workspace) if use_cache else None, refresh=refresh)
             report["source"]["file_id"] = entry["file_id"]
             report["source"]["name"] = entry["name"]
             phase = "done"

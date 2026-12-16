@@ -4,6 +4,10 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { OutputCollector } = require('./smoke-output.cjs');
+const { BACKEND_READY_TIMEOUT_MS } = require('../backend.cjs');
+// The shell waits up to BACKEND_READY_TIMEOUT_MS for a backend that is still
+// starting (a first start after an install); the rest of the smoke gets 45 s.
+const SMOKE_LIMIT_MS = BACKEND_READY_TIMEOUT_MS + 45000;
 (async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'myflames-desktop-smoke-'));
   // A packaged app is a macOS .app bundle or the Windows win-unpacked folder.
@@ -29,11 +33,12 @@ const { OutputCollector } = require('./smoke-output.cjs');
   // Chromium diagnostics can be noisy. Keep them private unless startup fails.
   child.stderr.on('data', chunk => { diagnostics.push(chunk); });
   let killedByTimer = false;
-  const timeout = setTimeout(() => { killedByTimer = true; child.kill('SIGTERM'); }, 45000);
+  const timeout = setTimeout(() => { killedByTimer = true; child.kill('SIGTERM'); }, SMOKE_LIMIT_MS);
   try {
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
-    if (code !== 0) {
-      throw new Error(`Desktop smoke did not complete successfully${killedByTimer ? ' (stopped after 45 s)' : ''}.\nApp stdout: ${output.end()}\nDiagnostics: ${diagnostics.end()}`);
+    // A stopped app can still exit 0 (it handles SIGTERM as a quit).
+    if (code !== 0 || killedByTimer) {
+      throw new Error(`Desktop smoke did not complete successfully${killedByTimer ? ` (stopped after ${SMOKE_LIMIT_MS / 1000} s)` : ''}.\nApp stdout: ${output.end()}\nDiagnostics: ${diagnostics.end()}`);
     }
     const report = JSON.parse(await fs.readFile(path.join(home, 'smoke.json'), 'utf8'));
     if (!report.ready || !report.shellNavigation || !report.completion || !report.undoRedo || !report.authenticated || !report.reloadAuthenticated || !report.preload || !report.sandbox || report.nodeIntegration) throw new Error('Desktop isolation checks failed.');

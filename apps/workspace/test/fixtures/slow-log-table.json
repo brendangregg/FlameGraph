@@ -24,9 +24,22 @@
   "text": "MySQL stores the time it logged each statement, after the statement ended, in start_time."
  },
  "range": {
-  "from": "2026-10-31 09:00:00.000000",
-  "to": null,
+  "from": "2026-10-31 09:27:34.471884",
+  "to": "2026-10-31 10:27:34.471884",
+  "quick": "hour",
   "applied": true
+ },
+ "cache": {
+  "state": "read",
+  "read_at": "2026-10-31T13:27:34Z",
+  "coverage": [
+   {
+    "from": "2026-10-31 09:27:34.471884",
+    "to": "2026-10-31 10:27:34.471884"
+   }
+  ],
+  "rows": 83,
+  "line": "Read from the server at 10:27 · saved to the cache"
  },
  "filters": {
   "user": null,

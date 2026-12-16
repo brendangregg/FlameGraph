@@ -8,7 +8,7 @@ import { useId, useState } from "react";
 import { Icon } from "./components";
 import { Popover, closePopovers } from "./kit";
 import {
-  ANY_TIME, QUICK_RANGES, inputValue, quickRange, rangeActive, rangeProblem, rangeText, wallText,
+  ANY_TIME, QUICK_RANGES, inputValue, quickRange, quickResolvedText, rangeActive, rangeProblem, rangeText, wallText,
   type QuickRange, type TimeRange,
 } from "./digestTimes";
 
@@ -21,12 +21,19 @@ type RangeProps = {
   clock: string;
   /** One sentence: what a range does for this source. */
   scope: string;
+  /** Server-resolved quick ranges (Slow log table): usable before any report,
+   * storing quick with empty from and to until Run resolves them. */
+  serverQuick?: boolean;
+  /** The report's resolved range for the active choice (shown beside quick label). */
+  resolved?: { from: string | null; to: string | null; quick?: QuickRange | null } | null;
 };
 
 export function TimeRangeButton({ disabled = false, ...props }: RangeProps & { disabled?: boolean }) {
   const id = useId();
-  const { value, clock } = props;
-  const label = rangeText(value);
+  const { value, clock, resolved } = props;
+  const label = value.quick && resolved && (resolved.from || resolved.to)
+    ? quickResolvedText(value.quick, resolved.from, resolved.to)
+    : rangeText(value);
   const active = rangeActive(value);
   return <Popover label="Time range" className="qd-range-anchor" buttonClassName={`button qd-range-button${active ? " is-active" : ""}`}
     buttonTitle={active ? `Time range: ${label} (${clock})` : `Time range: any time (${clock})`} disabled={disabled} width={340}
@@ -38,9 +45,9 @@ export function TimeRangeButton({ disabled = false, ...props }: RangeProps & { d
 
 /** The dialog's form: mounted each time the dialog opens, so its fields
  * start from the range in use (an edit left unapplied is dropped). */
-function RangeForm({ id, value, onChange, anchor, clock, scope }: RangeProps & { id: string }) {
-  const [from, setFrom] = useState(() => inputValue(value.from));
-  const [to, setTo] = useState(() => inputValue(value.to));
+function RangeForm({ id, value, onChange, anchor, clock, scope, serverQuick = false, resolved }: RangeProps & { id: string }) {
+  const [from, setFrom] = useState(() => inputValue(value.from || resolved?.from));
+  const [to, setTo] = useState(() => inputValue(value.to || resolved?.to));
   const [error, setError] = useState("");
   const active = rangeActive(value);
   function apply(next: TimeRange) {
@@ -51,6 +58,10 @@ function RangeForm({ id, value, onChange, anchor, clock, scope }: RangeProps & {
     closePopovers();
   }
   function quick(kind: QuickRange) {
+    if (serverQuick) {
+      apply({ from: "", to: "", quick: kind });
+      return;
+    }
     const next = quickRange(kind, anchor);
     if (next) apply(next);
   }
@@ -59,8 +70,11 @@ function RangeForm({ id, value, onChange, anchor, clock, scope }: RangeProps & {
     <div className="qd-range-quick" role="group" aria-label="Quick ranges">
       <button type="button" className="button small" aria-pressed={!active} onClick={() => apply(ANY_TIME)}>Any time</button>
       {QUICK_RANGES.map(([kind, text]) => <button key={kind} type="button" className="button small"
-        aria-pressed={value.quick === kind} disabled={!anchor}
-        title={anchor ? `Ends at ${wallText(anchor, true)}, the newest time in this report` : "Load a report first: quick ranges end at its newest time"}
+        aria-pressed={value.quick === kind} disabled={!serverQuick && !anchor}
+        title={serverQuick
+          ? "Resolved against the server's clock when you Run"
+          : anchor ? `Ends at ${wallText(anchor, true)}, the newest time in this report`
+            : "Load a report first: quick ranges end at its newest time"}
         onClick={() => quick(kind)}>{text}</button>)}
     </div>
     <div className="qd-range-fields">
