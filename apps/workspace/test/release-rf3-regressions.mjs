@@ -175,7 +175,9 @@ for (const status of [undefined, 400, 503]) test(`bulk attempted write HTTP ${st
 
 // Use the actual report projection and footer call for both response shapes.
 const digest = source('../src/QueryDigest.tsx');
-const load = find(digest, n => ts.isCallExpression(n) && n.expression.getText() === 'reads.run');
+// The Statement digests read (the slow log table read is another reads.run call).
+const load = find(digest, n => ts.isCallExpression(n) && n.expression.getText() === 'reads.run' &&
+  n.arguments[0]?.getText() === 'pfsParams');
 const footer = find(digest, n => ts.isCallExpression(n) && n.expression.getText() === 'useWindowStatus');
 const current = find(digest, n => ts.isVariableDeclaration(n) && n.name.getText() === 'current');
 const villageSQLLabel = run(`(${named(source('../src/serverIdentity.ts'), 'villageSQLLabel')})`, {});
