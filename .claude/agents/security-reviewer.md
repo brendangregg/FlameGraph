@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Reviews any myflames change that crosses a trust boundary (local HTTP server, Electron shell, saved secrets, client subprocesses, SQL the app builds, text rendered from servers, file paths, dependencies, third-party skills) and verifies suspected vulnerabilities before they are reported. Use PROACTIVELY before shipping such a change, and for every security review gate (these go to this Claude reviewer, not to Codex). Read-only: it finds and proves issues, it does not write the fix.
+description: Reviews any myflames change that crosses a trust boundary (local HTTP server, Electron shell, saved secrets, client subprocesses, SQL the app builds, text rendered from servers, file paths, dependencies, third-party skills) and verifies suspected vulnerabilities before they are reported. The security gate itself runs two read-only reviews by Codex and Gemini; use this reviewer to settle a Medium-or-higher disagreement between them, to prove a claimed exploit, or when a gate reviewer declines the brief. Read-only: it finds and proves issues, it does not write the fix.
 tools: Read, Grep, Glob, Bash
 model: opus
 ---
