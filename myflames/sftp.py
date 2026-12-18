@@ -638,6 +638,7 @@ class SftpSession(object):
         self._next_id = 0
         self._askpass = None
         self._ready = False  # True once the server answered INIT (signed in).
+        self.extensions = frozenset()  # Names the server advertised in VERSION.
         self.process = None
         self._owns_group = _process is None
         try:
@@ -658,6 +659,7 @@ class SftpSession(object):
             while packet.at < len(packet.data):
                 name, _value = packet.string(), packet.string()  # Bounded name/value pairs.
                 extensions.add(name)
+            self.extensions = frozenset(extensions)
             self.read_chunk = self.write_chunk = SAFE_CHUNK
             if b'limits@openssh.com' in extensions:
                 self._limits()
@@ -899,6 +901,13 @@ class SftpSession(object):
         replacement or a concurrent rewrite. Parent symlinks are permitted.
         The caller reports REALPATH separately when presenting evidence.
         """
+        return self._read_small(path, limit, pseudo=False)
+
+    def read_pseudo(self, path, limit=65536):
+        """Read a regular procfs or sysfs file through EOF, ignoring its size."""
+        return self._read_small(path, limit, pseudo=True)
+
+    def _read_small(self, path, limit, pseudo):
         if (not isinstance(path, str) or not path.startswith('/') or '..' in path
                 or re.fullmatch(r'[A-Za-z0-9_./-]{1,4096}', path) is None):
             raise SftpError('Use an absolute remote path without parent traversal or special characters.', reason='io')
@@ -908,7 +917,7 @@ class SftpSession(object):
         def regular(attrs):
             if attrs['mode'] is None or not statmod.S_ISREG(attrs['mode']):
                 raise SftpError('The remote path must be a regular file.', reason='not_regular')
-            if attrs['size'] is None:
+            if not pseudo and attrs['size'] is None:
                 raise SftpError('The SFTP server did not report the file size.', reason='io')
 
         with self.lock:
@@ -916,7 +925,7 @@ class SftpSession(object):
                 before = self.lstat(path)
                 regular(before)
                 size = before['size']
-                if size > limit:
+                if not pseudo and size > limit:
                     raise SftpError('The remote file exceeds the %d-byte limit.' % limit, reason='too_large')
                 handle = self._handle(OPEN, _string(remote_path(path)) + _u32(1) + _u32(0))
                 try:
@@ -924,20 +933,24 @@ class SftpSession(object):
                     opened = packet.attrs()
                     packet.end()
                     regular(opened)
-                    if opened['size'] != size:
+                    if not pseudo and opened['size'] != size:
                         raise SftpError('The remote file changed while it was opened; read it again.', reason='changed')
                     output = bytearray()
                     deadline = time.monotonic() + READ_SMALL_DEADLINE
-                    while len(output) < size:
+                    while pseudo or len(output) < size:
                         read_cancel.check()
                         if time.monotonic() >= deadline:
                             raise SftpError('The SFTP server did not finish the file read within %g seconds.'
                                             % READ_SMALL_DEADLINE, reason='io')
-                        amount = min(self.read_chunk, size - len(output))
+                        # A one-byte probe distinguishes an exact limit from a
+                        # file that is too large, including when limit is zero.
+                        amount = min(self.read_chunk, (limit + 1 if pseudo else size) - len(output))
                         try:
                             packet = self._request(READ, _string(handle) + struct.pack('>QI', len(output), amount), DATA)
                         except SftpError as exc:
                             if exc.code == 1:
+                                if pseudo:
+                                    break
                                 raise SftpError('The remote file became shorter while reading.', code=1, reason='changed') from None
                             raise
                         chunk = packet.string()
@@ -947,6 +960,8 @@ class SftpSession(object):
                         if len(chunk) > amount:
                             raise SftpError('The SFTP server returned an oversized file chunk.', reason='io')
                         output.extend(chunk)
+                        if pseudo and len(output) > limit:
+                            raise SftpError('The remote file exceeds the %d-byte limit.' % limit, reason='too_large')
                 except BaseException:
                     # A failed CLOSE must not erase a permission or file-change
                     # reason from the read. The session still owns its cleanup.
@@ -966,6 +981,19 @@ class SftpSession(object):
                     message = ('The SSH user cannot read %s (permission denied). Add it to the group that owns '
                                'the data directory, often mysql, then read again.' % path)
                 raise SftpError(message, code=exc.code, reason=reason) from None
+
+    def statvfs(self, path):
+        """Return OpenSSH statvfs fields when the server advertises support."""
+        with self.lock:
+            if b'statvfs@openssh.com' not in self.extensions:
+                raise SftpError('The SFTP server does not support statvfs.', reason='unsupported')
+            reply = self._request(EXTENDED, _string('statvfs@openssh.com') +
+                                  _string(remote_path(path)), EXTENDED_REPLY)
+            names = ('bsize', 'frsize', 'blocks', 'bfree', 'bavail', 'files',
+                     'ffree', 'favail', 'fsid', 'flag', 'namemax')
+            result = {name: reply.uint64() for name in names}
+            reply.end()
+            return result
 
     def realpath(self, path):
         with self.lock:
