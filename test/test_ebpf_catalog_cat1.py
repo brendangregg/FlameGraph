@@ -63,7 +63,16 @@ class TestCat1FsyncByFile(unittest.TestCase):
                 prog = ebpf_catalog.program("fsync_by_file", {"seconds": 15}, ver, 9001)
                 arg_prefix = "args->" if ver in ("0.14.0", "0.17.0") else "args."
                 ptr = "." if ver == "0.26.0" else "->"
-                self.assertIn("@fd[tid] = (uint64)%sfd;" % arg_prefix, prog)
+                self.assertIn("$fd = (uint64)%sfd;" % arg_prefix, prog)
+                # RV5 K2: the file is found on entry, before the descriptor can
+                # be closed and reused; exit reads names from that file address.
+                enter, _, exit_part = prog.partition("tracepoint:syscalls:sys_exit_fsync")
+                self.assertIn("$fdt%sfd" % ptr, enter)
+                self.assertIn("@file[tid] = $faddr;", enter)
+                self.assertNotIn("$fdt", exit_part)
+                self.assertIn("$faddr = @file[tid];", exit_part)
+                self.assertIn("clear(@file);", exit_part)
+                self.assertNotIn("@fd[", prog)
                 self.assertIn("(struct task_struct *)curtask", prog)
                 self.assertIn("$task%sfiles" % ptr, prog)
                 self.assertIn("$files%sfdt" % ptr, prog)

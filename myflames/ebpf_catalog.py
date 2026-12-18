@@ -1050,22 +1050,22 @@ def _prog_fsync_by_file(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     a = syn.args
     p = syn.ptr
     del_ts = syn.delete("@ts", "tid")
-    del_fd = syn.delete("@fd", "tid")
+    del_file = syn.delete("@file", "tid")
     # vfs_fsync_range is inlined by modern kernels (fs/sync.c:178-222), so probe
     # the fsync and fdatasync syscall tracepoints instead (SYSCALL_DEFINE1 gives
     # tracepoint:syscalls:sys_enter_{fsync,fdatasync} with field `fd`).
-    # Resolve the file name on syscall exit via the kernel BTF struct walk:
-    # struct task_struct.files -> struct files_struct.fdt -> struct fdtable.{max_fds,fd}
-    # -> struct file.f_path.dentry -> struct dentry.{d_parent,d_name.name}.
-    # Keep only integer maps (@ts, @fd) so no string scratch map can remain at exit.
-    exit_body = [
-        "  $ts = @ts[tid];",
-        "  $fd = @fd[tid];",
-        "  " + del_ts,
-        "  " + del_fd,
-        "  $now = nsecs;",
-        "  $us = $now > $ts ? (uint64)((int64)$now - (int64)$ts) / (uint64)1000 : (uint64)0;",
-        "  $recorded = 0;",
+    # The file is found on syscall entry, before another thread can close the
+    # descriptor and reuse it, through the kernel BTF struct walk:
+    # struct task_struct.files -> struct files_struct.fdt -> struct fdtable.{max_fds,fd}.
+    # Only its address is kept (integer maps @ts, @file: no string scratch map
+    # can remain at exit). ksys_fsync holds the file through fdget, and the last
+    # fput is task work that runs after the sys_exit tracepoint, so on exit the
+    # names are read from that same file: struct file.f_path.dentry ->
+    # struct dentry.{d_parent,d_name.name}.
+    enter_body = [
+        "  @ts[tid] = nsecs;",
+        "  $fd = (uint64)%sfd;" % a,
+        "  $faddr = (uint64)0;",
         "  $task = kptr((struct task_struct *)curtask);",
         "  $files = $task%sfiles;" % p,
         "  if ($files != 0) {",
@@ -1076,22 +1076,31 @@ def _prog_fsync_by_file(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
         "        if ($farr != 0) {",
         "          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));",
         "          $faddr = *$fp;",
-        "          if ($faddr != 0) {",
-        "            $file = kptr((struct file *)$faddr);",
-        "            $d = $file%sf_path.dentry;" % p,
-        "            if ($d != 0) {",
-        "              $dp = $d%sd_parent;" % p,
-        "              if ($dp != 0) {",
-        "                @fsync_us[str($dp%sd_name.name, 64), str($d%sd_name.name, 64)] = hist($us);"
-        % (p, p),
-        "              } else {",
-        '                @fsync_us["", str($d%sd_name.name, 64)] = hist($us);' % p,
-        "              }",
-        "              $recorded = 1;",
-        "            }",
-        "          }",
         "        }",
         "      }",
+        "    }",
+        "  }",
+        "  @file[tid] = $faddr;",
+    ]
+    exit_body = [
+        "  $ts = @ts[tid];",
+        "  $faddr = @file[tid];",
+        "  " + del_ts,
+        "  " + del_file,
+        "  $now = nsecs;",
+        "  $us = $now > $ts ? (uint64)((int64)$now - (int64)$ts) / (uint64)1000 : (uint64)0;",
+        "  $recorded = 0;",
+        "  if ($faddr != 0) {",
+        "    $file = kptr((struct file *)$faddr);",
+        "    $d = $file%sf_path.dentry;" % p,
+        "    if ($d != 0) {",
+        "      $dp = $d%sd_parent;" % p,
+        "      if ($dp != 0) {",
+        "        @fsync_us[str($dp%sd_name.name, 64), str($d%sd_name.name, 64)] = hist($us);" % (p, p),
+        "      } else {",
+        '        @fsync_us["", str($d%sd_name.name, 64)] = hist($us);' % p,
+        "      }",
+        "      $recorded = 1;",
         "    }",
         "  }",
         "  if ($recorded == 0) {",
@@ -1100,15 +1109,13 @@ def _prog_fsync_by_file(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     ]
     lines = [
         "tracepoint:syscalls:sys_enter_fsync /pid == %d/ {" % pid,
-        "  @ts[tid] = nsecs;",
-        "  @fd[tid] = (uint64)%sfd;" % a,
-        "}",
-        "tracepoint:syscalls:sys_enter_fdatasync /pid == %d/ {" % pid,
-        "  @ts[tid] = nsecs;",
-        "  @fd[tid] = (uint64)%sfd;" % a,
-        "}",
-        "tracepoint:syscalls:sys_exit_fsync /pid == %d && @ts[tid] > 0/ {" % pid,
     ]
+    lines.extend(enter_body)
+    lines.append("}")
+    lines.append("tracepoint:syscalls:sys_enter_fdatasync /pid == %d/ {" % pid)
+    lines.extend(enter_body)
+    lines.append("}")
+    lines.append("tracepoint:syscalls:sys_exit_fsync /pid == %d && @ts[tid] > 0/ {" % pid)
     lines.extend(exit_body)
     lines.append("}")
     lines.append("tracepoint:syscalls:sys_exit_fdatasync /pid == %d && @ts[tid] > 0/ {" % pid)
@@ -1118,7 +1125,7 @@ def _prog_fsync_by_file(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "}",
             "interval:s:%d {" % seconds,
             "  clear(@ts);",
-            "  clear(@fd);",
+            "  clear(@file);",
             "  exit();",
             "}",
         ]
