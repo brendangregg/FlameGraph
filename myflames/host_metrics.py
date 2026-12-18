@@ -110,6 +110,7 @@ ALLOWED = tuple(re.compile(pattern) for pattern in (
     r'/proc/sys/net/core/somaxconn',
     r'/proc/sys/net/ipv4/tcp_keepalive_time',
     r'/etc/os-release',
+    r'/usr/lib/os-release',
     r'/sys/kernel/mm/transparent_hugepage/(enabled|defrag)',
     r'/sys/kernel/security/lockdown',
     r'/proc/' + _PID + r'/(stat|status|io|limits|cgroup|oom_score_adj|mountinfo)',
@@ -532,7 +533,7 @@ def _fxm1_throttling(before, after, seconds):
 
 
 def parse_mountinfo(text):
-    """proc_pid_mountinfo(5): list of {dev, root, mount, options, fs_type}."""
+    """proc_pid_mountinfo(5): list of {dev, root, mount, options, fs_type, source}."""
     out = []
     for line in text.splitlines():
         parts = line.split()
@@ -542,7 +543,7 @@ def parse_mountinfo(text):
         if len(parts) < sep + 3:
             continue
         out.append({'dev': parts[2], 'root': parts[3], 'mount': parts[4],
-                    'options': parts[5], 'fs_type': parts[sep + 1]})
+                    'options': parts[5], 'fs_type': parts[sep + 1], 'source': parts[sep + 2]})
     return out
 
 
@@ -578,12 +579,39 @@ def parse_listen(text, port):
     return listener
 
 
+def _hm3_read_os_release(reader):
+    """os-release(5): /etc/os-release takes precedence; fall back to /usr/lib/os-release."""
+    path = '/etc/os-release'
+    text = reader.read(path)
+    if text is not None:
+        return text
+    for reason in ('not_regular', 'missing'):
+        entry = {'path': path, 'reason': reason}
+        if entry in reader.unreadable:
+            fallback = reader.read('/usr/lib/os-release')
+            if fallback is not None:
+                reader.unreadable.remove(entry)
+                reader._seen.discard((path, reason))
+            return fallback
+    return None
+
+
 def parse_os_release(text):
     out = {}
     for line in text.splitlines():
-        key, found, value = line.partition('=')
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        key, found, value = stripped.partition('=')
+        key = key.strip()
         if found and key in ('ID', 'VERSION_ID', 'PRETTY_NAME'):
-            out[key] = value.strip().strip('"\'')
+            val = value.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                quote = val[0]
+                val = val[1:-1]
+                if quote == '"':
+                    val = re.sub(r'\\(["\\$`])', r'\1', val)
+            out[key] = val or None
     return {'id': out.get('ID'), 'version_id': out.get('VERSION_ID'), 'pretty_name': out.get('PRETTY_NAME')}
 
 
@@ -722,7 +750,7 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
     # Static host facts.
     sample['hostname'] = (reader.read('/proc/sys/kernel/hostname') or '').strip() or None
     sample['kernel'] = (reader.read('/proc/sys/kernel/osrelease') or '').strip() or None
-    release = reader.read('/etc/os-release')
+    release = _hm3_read_os_release(reader)
     sample['os'] = parse_os_release(release) if release is not None else None
     sample['thp'] = {name: _bracketed(reader.read('/sys/kernel/mm/transparent_hugepage/' + name))
                      for name in ('enabled', 'defrag')}
@@ -824,6 +852,48 @@ def _best_mount(mounts, directory):
     return best
 
 
+_HM3_DEVICELESS_FS = frozenset((
+    'tmpfs', 'ramfs', 'hugetlbfs', 'devtmpfs', 'shm', 'mqueue',
+    'nfs', 'nfs4', 'cifs', 'smb3', '9p', 'virtiofs', 'ceph', 'glusterfs', 'afs',
+    'overlay', 'overlayfs', 'fuse', 'fusectl',
+    'autofs', 'rpc_pipefs', 'proc', 'sysfs', 'cgroup', 'cgroup2', 'devpts',
+    'debugfs', 'tracefs', 'securityfs', 'selinuxfs', 'configfs', 'pstore',
+    'bpf', 'binfmt_misc', 'efivarfs',
+))
+
+
+def _hm3_source_device(source, diskstats):
+    """Map /dev/<name> to an exact diskstats row name, rejecting other path forms."""
+    if not isinstance(source, str) or not source.startswith('/dev/'):
+        return None
+    candidate = source[5:]
+    if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', candidate) is None or '..' in candidate:
+        return None
+    return candidate if candidate in diskstats else None
+
+
+def _hm3_is_deviceless(item):
+    """True for memory-backed, network, or virtual filesystems with no block device."""
+    fs_type = (item.get('fs_type') or '').lower()
+    if fs_type in _HM3_DEVICELESS_FS or fs_type.startswith('fuse.'):
+        return True
+    dev = item.get('dev') or ''
+    source = item.get('source') or ''
+    return dev.startswith('0:') and fs_type not in ('btrfs', 'zfs', 'bcachefs') and not source.startswith('/dev/')
+
+
+def _hm3_disk_note(mount, fs_type, name=None, dev=None, deviceless=False):
+    if deviceless:
+        if (fs_type or '').lower() == 'tmpfs':
+            return 'Mount %s (tmpfs) has no block device; tmpfs lives in memory and swap.' % mount
+        return 'Mount %s (%s) has no block device.' % (mount, fs_type or 'unknown')
+    if (fs_type or '').lower() == 'btrfs':
+        return ('Mount %s (btrfs) mapped to %s from the mount source; a btrfs filesystem spanning several '
+                'devices shows only the device named at mount.' % (mount, name))
+    return ('Mount %s (%s) mapped to %s from the mount source because its mount major:minor %s was not in '
+            '/proc/diskstats.' % (mount, fs_type or 'unknown', name, dev))
+
+
 def _read_disks(reader, mounts, own_mounts, roles):
     if not roles:
         reader.note('No data directory paths were supplied, so no disk was read.')
@@ -858,6 +928,10 @@ def _read_disks(reader, mounts, own_mounts, roles):
     for mount in sorted(grouped):
         item = grouped[mount]['item']
         name = by_dev.get(item['dev'])
+        from_source = False
+        if name is None:
+            name = _hm3_source_device(item.get('source'), diskstats)
+            from_source = name is not None
         parent = _parent_disk(name) if name else None
         device = parent or name
         view = _fxm1_view(mounts, own_mounts, mount)
@@ -867,8 +941,13 @@ def _read_disks(reader, mounts, own_mounts, roles):
                'stats': diskstats[name]['f'] if name else None, 'queue': {}, 'vfs': None,
                'filesystem_view': view}
         if name is None:
-            reader.fail(mount, 'unmapped')
+            if _hm3_is_deviceless(item):
+                reader.note(_hm3_disk_note(mount, item.get('fs_type'), deviceless=True))
+            else:
+                reader.fail(mount, 'unmapped')
         else:
+            if from_source:
+                reader.note(_hm3_disk_note(mount, item.get('fs_type'), name=name, dev=item['dev']))
             for key in ('scheduler', 'rotational', 'read_ahead_kb', 'write_cache'):
                 row['queue'][key] = reader.read('/sys/block/%s/queue/%s' % (device, key))
         vfs = reader.statvfs(mount, mount_points, view)
@@ -1320,7 +1399,7 @@ def readiness(remote, run, clock=time.time, user=None):
     mode = _bracketed(lockdown) if lockdown is not None else None
     sysctls = dict((name, _single_int(reader.read('/proc/sys/kernel/' + name)))
                    for name in ('unprivileged_bpf_disabled', 'perf_event_paranoid', 'kptr_restrict'))
-    release = reader.read('/etc/os-release')
+    release = _hm3_read_os_release(reader)
     distro = (parse_os_release(release) if release is not None else {}).get('id')
     sudo = {'status': 'unknown', 'detail': 'bpftrace is not installed, so sudo was not checked.',
             'sudoers_line': None}
