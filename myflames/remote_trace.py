@@ -764,8 +764,6 @@ def _execute(workspace, job, audit):
                 if hashlib.sha256(pre['program'].encode('utf-8')).hexdigest() != details['program_sha256']:
                     _refuse('The reviewed program changed; nothing was run.')
                 _current(workspace, target)
-                if job['spawned']:
-                    remote_actions._trace_check_running_lease(audit)
 
             check()
 
@@ -786,6 +784,9 @@ def _execute(workspace, job, audit):
 
             def before_spawn():
                 nonlocal spawn_claim
+                # Sample baseline SQL context before the final proof check and
+                # spawn claim so on_spawn stays local before stdin delivery.
+                context_sample('first')
                 check()
                 spawn_claim = remote_actions._trace_prepare_spawn(audit)
 
@@ -801,15 +802,6 @@ def _execute(workspace, job, audit):
                     remote_actions._trace_record_spawn(audit, spawn_claim)
                 finally:
                     release_spawn_claim()
-                # on_spawn precedes stdin delivery, so the first SQL snapshot
-                # is ready before the bpftrace program can begin.
-                context_sample('first')
-                # Context reads can take time. Revalidate again before the
-                # transport delivers the reviewed stdin program.
-                check()
-                with _LOCK:
-                    _BUSY[target['host_key']].update(until=time.monotonic() + budget,
-                                                    wall_until=time.time() + budget)
                 timer = threading.Timer(details['duration_s'], resolving)
                 timer.daemon = True
                 timer.start()

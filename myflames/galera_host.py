@@ -257,7 +257,8 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=_DEFAULT_CAP,
     Invalid arguments and authentication setup raise before the remote SSH
     spawn. A failed spawn is error; any interruption after spawn is unknown.
     ``on_spawn()`` runs immediately after Popen succeeds, before helper binding
-    or output setup. Failures before that point never signal a possible run.
+    or output setup, and must not do network or other slow work. Failures before
+    that point never signal a possible run.
     Output is capped in bytes before UTF-8 decoding, and the sanitized text
     is capped at the same budget in characters (each control character
     expands to its six-character escape), so the result never exceeds it.
@@ -372,42 +373,47 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=_DEFAULT_CAP,
                 on_spawn()
             if helper is not None:
                 helper.bind(process.pid)
-            if os.name == 'nt':
-                ssh_tunnel._join_job(process)
-            reader = threading.Thread(target=drain, name='galera-ssh-output', daemon=True)
-            reader.start()
-            worker = reader  # Only a started thread may be joined in cleanup.
-            if trace:
-                writer = threading.Thread(target=feed, name='trace-ssh-input', daemon=True)
-                writer.start()
-            while True:
-                changed.clear()
-                if cancel is not None and cancel.is_set():
-                    result['reason'] = 'SSH was cancelled; it may have run.'
-                    break
-                if overflow.is_set():
-                    result['truncated'] = True
-                    result['reason'] = 'SSH output exceeded the %d-byte limit; it may have run.' % cap
-                    break
-                if failed:
-                    result['reason'] = 'SSH output could not be read completely; it may have run.'
-                    break
-                exit_code = process.poll()
-                if drained.is_set() and exit_code is not None:
-                    result['exit_code'] = exit_code
-                    if exit_code == 0:
-                        result['outcome'] = 'ok'
-                    elif exit_code == 255 or exit_code < 0:
-                        result['reason'] = 'SSH ended without confirming the command result; it may have run.'
-                    else:
-                        result['outcome'] = 'error'
-                        result['reason'] = 'The host command exited with status %d.' % exit_code
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    result['reason'] = 'SSH timed out; it may have run.'
-                    break
-                changed.wait(min(remaining, 0.05))
+            if cancel is not None and cancel.is_set():
+                result['reason'] = 'SSH was cancelled; it may have run.'
+            elif deadline - time.monotonic() <= 0:
+                result['reason'] = 'SSH timed out; it may have run.'
+            else:
+                if os.name == 'nt':
+                    ssh_tunnel._join_job(process)
+                reader = threading.Thread(target=drain, name='galera-ssh-output', daemon=True)
+                reader.start()
+                worker = reader  # Only a started thread may be joined in cleanup.
+                if trace:
+                    writer = threading.Thread(target=feed, name='trace-ssh-input', daemon=True)
+                    writer.start()
+                while True:
+                    changed.clear()
+                    if cancel is not None and cancel.is_set():
+                        result['reason'] = 'SSH was cancelled; it may have run.'
+                        break
+                    if overflow.is_set():
+                        result['truncated'] = True
+                        result['reason'] = 'SSH output exceeded the %d-byte limit; it may have run.' % cap
+                        break
+                    if failed:
+                        result['reason'] = 'SSH output could not be read completely; it may have run.'
+                        break
+                    exit_code = process.poll()
+                    if drained.is_set() and exit_code is not None:
+                        result['exit_code'] = exit_code
+                        if exit_code == 0:
+                            result['outcome'] = 'ok'
+                        elif exit_code == 255 or exit_code < 0:
+                            result['reason'] = 'SSH ended without confirming the command result; it may have run.'
+                        else:
+                            result['outcome'] = 'error'
+                            result['reason'] = 'The host command exited with status %d.' % exit_code
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        result['reason'] = 'SSH timed out; it may have run.'
+                        break
+                    changed.wait(min(remaining, 0.05))
         except Exception as exc:
             result['reason'] = terminal_text(dbops.redact('SSH was interrupted; it may have run. ' + str(exc), secret))
     finally:
