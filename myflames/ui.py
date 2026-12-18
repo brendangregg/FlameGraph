@@ -3540,13 +3540,60 @@ def _session_capture_response(payload, workspace):
 
 def _remote_trace_response(path, payload, workspace):
     """Reject extra/missing keys before looking up any host or credential."""
-    from . import remote_trace
+    from . import remote_actions, remote_trace
     expected = remote_trace.FIELDS[path]
     if set(payload) != expected:
         raise ValueError('Send exactly these fields: ' + ', '.join(sorted(expected)) + '.')
     if workspace is None:
         raise ValueError('This operation requires a running workspace.')
-    return remote_trace.response(path, payload, workspace)
+    try:
+        return remote_trace.response(path, payload, workspace)
+    except remote_actions.RemoteActionRefusal as exc:
+        secrets = request_secrets.values()
+        raise remote_actions.RemoteActionRefusal(
+            remote_trace._redact_text(str(exc), secrets), code=exc.code,
+            fix=remote_trace._redact_text(exc.fix, secrets) if exc.fix is not None else None,
+            sudoers_line=remote_trace._redact_text(exc.sudoers_line, secrets) if exc.sudoers_line is not None else None
+        ) from None
+    except (ValueError, ConnectorError) as exc:
+        raise ValueError(remote_trace._redact_text(str(exc), request_secrets.values())) from None
+
+
+def _host_secrets(conn, connection, target, workspace):
+    """Collect the SSH secret and SQL password of this connection for redaction."""
+    from . import remote_service, ssh_connections
+    found = []
+
+    def add(value):
+        if isinstance(value, str) and value and value not in found:
+            found.append(value)
+
+    add(getattr(conn, 'password', None))
+    if isinstance(connection, dict):
+        add(connection.get('password'))
+    for value in request_secrets.values():
+        add(value)
+    if workspace is not None and getattr(workspace, 'store', None) is not None:
+        if isinstance(connection, dict) and connection.get('profile_id'):
+            try:
+                filled = workspace.store.connection_with_saved_password(connection)
+                add(filled.get('password'))
+            except Exception:
+                pass
+        ssh = target.get('ssh') if isinstance(target, dict) else None
+        if ssh is None and isinstance(connection, dict) and connection.get('profile_id'):
+            try:
+                link = workspace.store.remote_access_effective(connection['profile_id'])
+                if link and link.get('ssh_connection_id'):
+                    ssh = ssh_connections.get(workspace.store, link['ssh_connection_id'])
+            except Exception:
+                ssh = None
+        if ssh is not None:
+            try:
+                add(remote_service._secret(ssh))
+            except Exception:
+                pass
+    return tuple(found)
 
 
 def _host_attach(conn, connection, workspace):
@@ -3568,7 +3615,8 @@ def _host_attach(conn, connection, workspace):
         valid, reason = remote_service.validate_last_proved(
             link.get('last_proved'), link['bound']['endpoint_fingerprint'], link['ssh_connection_id'],
             unit=link.get('unit'), host_key_fingerprint=target['trust']['fingerprint'], require_host_key=True)
-        cached = remote_trace._registry(workspace)['proofs'].get(profile_id)
+        with remote_trace._LOCK:
+            cached = remote_trace._registry(workspace)['proofs'].get(profile_id)
         if cached and (cached['link_core'] != target['link_core'] or cached['trust'] != target['trust']
                        or cached['identity'] != target['identity']):
             cached = None
@@ -3625,6 +3673,7 @@ def _report_host(conn, connection, workspace):
         return None
     unavailable = {'state': 'no_session', 'reason': 'Read host to open its SSH session.',
                    'link': 'remote-management'}
+    attached = None
     try:
         attached = _host_attach(conn, connection, workspace)
         if attached is None:
@@ -3636,17 +3685,20 @@ def _report_host(conn, connection, workspace):
                 raise ValueError('The SSH session closed. Read host to open it again.')
             host_first = host_metrics.take_sample(remote, attached[1], paths=attached[2])
     except (ValueError, ConnectorError) as exc:
-        return dict(unavailable, reason=str(exc))
+        secrets = _host_secrets(conn, connection, attached[0] if attached else None, workspace)
+        return dict(unavailable, reason=remote_trace._redact_text(str(exc), secrets))
 
     def finish(_runs):
+        secrets = _host_secrets(conn, connection, attached[0], workspace)
         try:
             sql_second = health.take_sample(conn)
             host_second = _host_second_sample(conn, workspace, attached, profile_id)
+            sql = {'variables': variables, 'status': sql_second['status'],
+                   'status_rates': _status_rates(sql_first, sql_second)}
+            family = host_rules.host_family(host_metrics.compare(host_first, host_second), sql)
+            return {'family': remote_trace._redact_value(family, secrets)}
         except (ValueError, ConnectorError) as exc:
-            return dict(unavailable, reason=str(exc))
-        sql = {'variables': variables, 'status': sql_second['status'],
-               'status_rates': _status_rates(sql_first, sql_second)}
-        return {'family': host_rules.host_family(host_metrics.compare(host_first, host_second), sql)}
+            return dict(unavailable, reason=remote_trace._redact_text(str(exc), secrets))
     return finish
 
 
@@ -3667,7 +3719,8 @@ def _health_host_response(conn, payload, workspace):
     try:
         attached = _host_attach(conn, connection, workspace)
     except (ValueError, ConnectorError) as exc:
-        unavailable['reason'] = str(exc)
+        secrets = _host_secrets(conn, connection, None, workspace)
+        unavailable['reason'] = remote_trace._redact_text(str(exc), secrets)
     host_ready = attached is not None
     if not host_ready:
         report = health.health_report(conn, interval, with_identity=with_identity)
@@ -3691,7 +3744,8 @@ def _health_host_response(conn, payload, workspace):
             else:
                 host_first = host_metrics.take_sample(remote, attached[1], paths=attached[2])
     except (ValueError, ConnectorError) as exc:
-        unavailable['reason'] = str(exc)
+        secrets = _host_secrets(conn, connection, attached[0], workspace)
+        unavailable['reason'] = remote_trace._redact_text(str(exc), secrets)
     remaining = interval - (time.monotonic() - first['t'])
     if remaining > 0:
         read_cancel.wait(remaining)
@@ -3712,16 +3766,18 @@ def _health_host_response(conn, payload, workspace):
                               'their connections.')
     report['host'] = unavailable
     if host_first is not None:
+        secrets = _host_secrets(conn, connection, attached[0], workspace)
         try:
             host_second = _host_second_sample(conn, workspace, attached, profile_id)
             # Health reads its own few variables; the host checks need more.
             variables = remote_trace._sql_variables(conn, variables)
             rates = _status_rates(first, second, restarted=bool(report.get('restarted')))
-            report['host'] = host_rules.host_family(host_metrics.compare(host_first, host_second),
-                                                    {'variables': variables, 'status': second['status'],
-                                                     'status_rates': rates})
+            family = host_rules.host_family(host_metrics.compare(host_first, host_second),
+                                            {'variables': variables, 'status': second['status'],
+                                             'status_rates': rates})
+            report['host'] = remote_trace._redact_value(family, secrets)
         except (ValueError, ConnectorError) as exc:
-            unavailable['reason'] = str(exc)
+            unavailable['reason'] = remote_trace._redact_text(str(exc), secrets)
     return report
 
 

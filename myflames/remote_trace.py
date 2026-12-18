@@ -27,7 +27,8 @@ OPERATION = 'remote_trace'
 OUTPUT_CAP = 8 << 20
 MAX_RESULTS = 64
 CANCEL_MESSAGE = ('The local SSH process was stopped. The host recording ends by itself '
-                  'within its duration; this host stays busy until that time passes.')
+                  'within its duration and symbol-resolution budget; this host stays busy '
+                  'until that time passes.')
 FIELDS = {
     '/api/remote/host': frozenset(('connection', 'interval', 'open')),
     '/api/remote/trace/readiness': frozenset(('connection',)),
@@ -107,22 +108,76 @@ def _runner(workspace, target, secret, cancel=None):
     return run_read
 
 
+def _secrets_tuple(values):
+    if values is None:
+        return ()
+    if isinstance(values, str):
+        return (values,) if values else ()
+    seen = []
+    for item in values:
+        if isinstance(item, str) and item and item not in seen:
+            seen.append(item)
+    return tuple(seen)
+
+
+def _redact_text(text, secrets=()):
+    if not isinstance(text, str):
+        return text
+    items = _secrets_tuple(secrets)
+    return remote_service._safe(text, *(items or (None,)))
+
+
+def _redact_value(value, secrets=(), depth=0, strict=False):
+    """Keep typed facts intact while redacting every free-text field."""
+    if depth > 64:
+        raise ValueError('Recording nesting exceeds the result limit.')
+    if isinstance(value, str):
+        return _redact_text(value, secrets)
+    if isinstance(value, dict):
+        return {key: _redact_value(item, secrets, depth + 1, strict=strict)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(item, secrets, depth + 1, strict=strict) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(item, secrets, depth + 1, strict=strict) for item in value)
+    if value is None or type(value) in (int, bool) or (type(value) is float and math.isfinite(value)):
+        return value
+    if strict:
+        raise ValueError('The recording parser returned an invalid result.')
+    return value
+
+
+def _reraise_redacted(exc, secrets):
+    if isinstance(exc, remote_actions.RemoteActionRefusal):
+        raise remote_actions.RemoteActionRefusal(
+            _redact_text(str(exc), secrets), code=exc.code,
+            fix=_redact_text(exc.fix, secrets) if exc.fix is not None else None,
+            sudoers_line=_redact_text(exc.sudoers_line, secrets) if exc.sudoers_line is not None else None
+        ) from None
+    raise ValueError(_redact_text(str(exc), secrets)) from None
+
+
 @contextlib.contextmanager
-def _sql(workspace, target):
-    cm, password = remote_actions._open_sql(
-        workspace, target['ctx']['route'], guard=lambda: _current(workspace, target),
-        session_password=target['connection'].get('password'))
+def _sql(workspace, target, secrets_out=None, extra_secrets=()):
+    all_secrets = list(_secrets_tuple(extra_secrets))
+    session_pw = target['connection'].get('password')
+    if isinstance(session_pw, str) and session_pw and session_pw not in all_secrets:
+        all_secrets.append(session_pw)
     try:
+        cm, password = remote_actions._open_sql(
+            workspace, target['ctx']['route'], guard=lambda: _current(workspace, target),
+            session_password=session_pw)
+        if isinstance(password, str) and password:
+            if secrets_out is not None and password not in secrets_out:
+                secrets_out.append(password)
+            if password not in all_secrets:
+                all_secrets.append(password)
         with cm as conn:
             yield conn
-    except remote_actions.RemoteActionRefusal as exc:
+    except (remote_actions.RemoteActionRefusal, ValueError, ConnectorError) as exc:
         # A refusal raised inside the SQL context keeps its code (the UI
         # acts on no_session and no_link); only its text is redacted.
-        raise remote_actions.RemoteActionRefusal(
-            remote_service._safe(str(exc), password), code=exc.code, fix=exc.fix,
-            sudoers_line=exc.sudoers_line) from None
-    except (ValueError, ConnectorError) as exc:
-        raise ValueError(remote_service._safe(str(exc), password)) from None
+        _reraise_redacted(exc, all_secrets)
 
 
 def _pid(conn, remote, sql=None):
@@ -207,15 +262,9 @@ def _busy_until(host):
         return entry['wall_until'] if entry else None
 
 
-def _readiness(workspace, target, remote, conn, secret):
-    from . import ebpf_catalog, host_metrics
-    proof = _prove(workspace, target, remote, conn, _runner(workspace, target, secret))
-    _current(workspace, target)
-    with _LOCK:
-        _registry(workspace)['proofs'][target['profile_id']] = {
-            'proof': proof, 'link_core': target['link_core'], 'trust': target['trust'],
-            'identity': target['identity']}
-    ebpf = host_metrics.readiness(remote, _runner(workspace, target, secret))
+def _readiness_dict(target, proof, ebpf, checked_at):
+    from . import ebpf_catalog
+    ebpf = copy.deepcopy(ebpf)
     root = target['ssh'].get('user') == 'root'
     ebpf['root_login'] = root
     version = (ebpf.get('bpftrace') or {}).get('version')
@@ -225,27 +274,86 @@ def _readiness(workspace, target, remote, conn, secret):
     return {'state': 'busy' if busy else 'ready' if ready else 'unavailable',
             'reason': 'A recording is still active on this SSH host.' if busy else None if ready else
                       'bpftrace and passwordless sudo must be ready before recording.',
-            'proof': proof, 'ssh': {'connection_id': target['ssh']['id'],
-                                  'user': target['ssh'].get('user'), 'root': root},
+            'proof': copy.deepcopy(proof),
+            'ssh': {'connection_id': target['ssh']['id'],
+                    'user': target['ssh'].get('user'), 'root': root},
             'ebpf': ebpf, 'busy_until': _iso(busy) if busy else None,
-            'catalog': ebpf_catalog.entries(version, ebpf)}
+            'catalog': ebpf_catalog.entries(version, ebpf),
+            'checked_at': checked_at}
+
+
+def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
+    from . import host_metrics
+    all_secrets = _secrets_tuple(extra_secrets) + _secrets_tuple(secret)
+    proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret)), all_secrets)
+    _current(workspace, target)
+    ebpf = _redact_value(host_metrics.readiness(remote, _runner(workspace, target, secret)), all_secrets)
+    root = target['ssh'].get('user') == 'root'
+    ebpf['root_login'] = root
+    checked_at = _iso()
+    with _LOCK:
+        _registry(workspace)['proofs'][target['profile_id']] = {
+            'proof': copy.deepcopy(proof), 'link_core': copy.deepcopy(target['link_core']),
+            'trust': copy.deepcopy(target['trust']), 'identity': target['identity'],
+            'ebpf': copy.deepcopy(ebpf), 'checked_at': checked_at}
+    return _redact_value(_readiness_dict(target, proof, ebpf, checked_at), all_secrets)
+
+
+def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
+    """Reuse the proof and eBPF readiness from the last explicit check without
+    calling galera_host.run. Rechecks PID and start time over SQL and SFTP."""
+    with _LOCK:
+        cached = copy.deepcopy(_registry(workspace)['proofs'].get(target['profile_id']))
+    if (not isinstance(cached, dict)
+            or cached.get('link_core') != target['link_core']
+            or cached.get('trust') != target['trust']
+            or cached.get('identity') != target['identity']
+            or not isinstance(cached.get('proof'), dict)
+            or cached['proof'].get('status') != 'proved'
+            or cached['proof'].get('pid') is None
+            or cached['proof'].get('start_time') is None
+            or not isinstance(cached.get('ebpf'), dict)
+            or not isinstance(cached.get('checked_at'), str)
+            or not cached['checked_at']):
+        _refuse('Read host to check this host again.', 'needs_check')
+    pid, _source = _pid(conn, remote)
+    if pid is None or pid != cached['proof']['pid']:
+        _refuse('Read host to check this host again.', 'needs_check')
+    try:
+        start_time = _start_time(remote, pid)
+    except remote_actions.RemoteActionRefusal as exc:
+        if exc.code == 'pid_unreadable':
+            _refuse('Read host to check this host again.', 'needs_check')
+        raise
+    if start_time != cached['proof']['start_time']:
+        _refuse('Read host to check this host again.', 'needs_check')
+    return _redact_value(
+        _readiness_dict(target, cached['proof'], cached['ebpf'], cached['checked_at']),
+        extra_secrets)
 
 
 def readiness(payload, workspace):
     from . import host_metrics
     _check(payload, 'readiness')
+    known = []
     try:
         target = _target(workspace, payload['connection'])
+        session_pw = target['connection'].get('password')
+        if isinstance(session_pw, str) and session_pw:
+            known.append(session_pw)
         # Readiness is read on view open and refresh: never a sign-in.
         with host_metrics.session_for(workspace.store, target['profile_id']) as remote:
             if remote is None:
                 return {'state': 'no_session', 'reason': 'Read host to open its SSH session.',
                         'proof': None, 'ssh': None, 'ebpf': None, 'busy_until': None, 'catalog': []}
             secret = remote_service._secret(target['ssh'])
-            with _sql(workspace, target) as conn:
-                return _readiness(workspace, target, remote, conn, secret)
+            if secret:
+                known.append(secret)
+            with _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
+                ready = _readiness(workspace, target, remote, conn, secret, known)
+            return _redact_value(ready, known)
     except remote_actions.RemoteActionRefusal as exc:
-        return {'state': exc.code, 'reason': str(exc), 'proof': None, 'ssh': None,
+        return {'state': exc.code, 'reason': _redact_text(str(exc), known), 'proof': None, 'ssh': None,
                 'ebpf': None, 'busy_until': None, 'catalog': []}
 
 
@@ -253,7 +361,8 @@ def host(payload, workspace):
     """Read the host over one window (Tier A: no bpftrace, no sudo).
 
     ``open`` is true only for the user's Read host click, which may sign in;
-    Refresh all sends false and gets ``no_session`` instead of a sign-in.
+    Refresh all sends false and uses only the cached SFTP session and cached
+    proof/readiness from the last explicit read, never calling galera_host.run.
     """
     from . import health, host_metrics, host_rules
     from .health import _check_interval
@@ -261,43 +370,56 @@ def host(payload, workspace):
     if type(payload['open']) is not bool:
         _refuse('open must be true or false.', 'invalid_request')
     interval = _check_interval(payload['interval'])
+    known = []
     target = _target(workspace, payload['connection'])
+    session_pw = target['connection'].get('password')
+    if isinstance(session_pw, str) and session_pw:
+        known.append(session_pw)
     secret = remote_service._secret(target['ssh'])
+    if secret:
+        known.append(secret)
     _current(workspace, target)
     # Each host sample takes its own SSH lease and the wait holds none, so
     # File transfer on the same SSH connection is never blocked for the
     # window. The SQL context spans the window, as Health's does.
-    with _sql(workspace, target) as conn:
-        with host_metrics.session_for(workspace.store, target['profile_id'], open_new=payload['open']) as remote:
-            if remote is None:
+    try:
+        with _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
+            with host_metrics.session_for(workspace.store, target['profile_id'], open_new=payload['open']) as remote:
+                if remote is None:
+                    if payload['open']:
+                        _refuse('Link an SSH connection in Remote management.', 'no_link')
+                    _refuse('Read host to open its SSH session.', 'no_session')
                 if payload['open']:
-                    _refuse('Link an SSH connection in Remote management.', 'no_link')
-                _refuse('Read host to open its SSH session.', 'no_session')
-            # Host metrics need no bpftrace or sudo: only the proved PID
-            # matters (_prove refuses an unproved link), so eBPF readiness
-            # never blocks this read.
-            ready = _readiness(workspace, target, remote, conn, secret)
-            pid, start_time, paths = ready['proof']['pid'], ready['proof']['start_time'], _paths(conn)
-            variables = _sql_variables(conn)
-            sql_first = health.take_sample(conn)
-            first = host_metrics.take_sample(remote, pid, paths=paths)
-        remaining = interval - (time.time() - first['t'])
-        if remaining > 0:
-            read_cancel.wait(remaining)
-        read_cancel.check()
-        with host_metrics.session_for(workspace.store, target['profile_id']) as remote:
-            if remote is None:
-                _refuse('The SSH session closed during the reading. Read host again.', 'no_session')
-            _current(workspace, target)
-            if _start_time(remote, pid) != start_time:
-                _refuse('The database process restarted during the reading. Read host again.', 'pid_changed')
-            second = host_metrics.take_sample(remote, pid, paths=paths)
-        sql_second = health.take_sample(conn)
-    report = host_metrics.compare(first, second)
-    report['ebpf'] = ready['ebpf']
-    sql = {'variables': variables, 'status': sql_second['status'],
-           'status_rates': _status_rates(sql_first, sql_second)}
-    return {'host': report, 'family': host_rules.host_family(report, sql), 'readiness': ready}
+                    # Host metrics need no bpftrace or sudo: only the proved PID
+                    # matters (_prove refuses an unproved link), so eBPF readiness
+                    # never blocks this read.
+                    ready = _readiness(workspace, target, remote, conn, secret, known)
+                else:
+                    ready = _cached_readiness(workspace, target, remote, conn, known)
+                pid, start_time, paths = ready['proof']['pid'], ready['proof']['start_time'], _paths(conn)
+                variables = _sql_variables(conn)
+                sql_first = health.take_sample(conn)
+                first = host_metrics.take_sample(remote, pid, paths=paths)
+            remaining = interval - (time.time() - first['t'])
+            if remaining > 0:
+                read_cancel.wait(remaining)
+            read_cancel.check()
+            with host_metrics.session_for(workspace.store, target['profile_id']) as remote:
+                if remote is None:
+                    _refuse('The SSH session closed during the reading. Read host again.', 'no_session')
+                _current(workspace, target)
+                if _start_time(remote, pid) != start_time:
+                    _refuse('The database process restarted during the reading. Read host again.', 'pid_changed')
+                second = host_metrics.take_sample(remote, pid, paths=paths)
+            sql_second = health.take_sample(conn)
+        report = host_metrics.compare(first, second)
+        report['ebpf'] = ready['ebpf']
+        sql = {'variables': variables, 'status': sql_second['status'],
+               'status_rates': _status_rates(sql_first, sql_second)}
+        family = host_rules.host_family(report, sql)
+        return _redact_value({'host': report, 'family': family, 'readiness': ready}, known)
+    except (remote_actions.RemoteActionRefusal, ValueError, ConnectorError) as exc:
+        _reraise_redacted(exc, known)
 
 
 def _sql_variables(conn, variables=None):
@@ -366,35 +488,45 @@ def plan(payload, workspace):
     if not isinstance(payload['catalog_id'], str) or payload['catalog_id'] not in {e.id for e in ebpf_catalog.CATALOG}:
         _refuse('Unknown recording catalog id.', 'invalid_catalog')
     registry = _registry(workspace)
+    known = []
     target = _target(workspace, payload['connection'])
+    session_pw = target['connection'].get('password')
+    if isinstance(session_pw, str) and session_pw:
+        known.append(session_pw)
     secret = remote_service._secret(target['ssh'])
-    with _plan_session(workspace, target) as remote, _sql(workspace, target) as conn:
-        ready = _readiness(workspace, target, remote, conn, secret)
-    if ready['state'] != 'ready':
-        _refuse(ready['reason'], ready['state'])
-    entry = next((e for e in ready['catalog'] if e['id'] == payload['catalog_id']), None)
-    if entry is None or entry.get('enabled') is not True:
-        _refuse((entry or {}).get('why_not') or 'This recording is unavailable.', 'unavailable')
-    options = _options(entry, payload['options'])
-    version = ready['ebpf']['bpftrace']['version']
-    program = ebpf_catalog.program(entry['id'], options, version, ready['proof']['pid'])
-    if not isinstance(program, str) or len(program.encode('utf-8')) > galera_host.TRACE_STDIN_CAP:
-        _refuse('The catalog program exceeds the stdin limit.', 'invalid_program')
-    argv = [ready['ebpf']['bpftrace']['path'], '-f', 'json', '-']
-    if not ready['ssh']['root']:
-        argv = ['sudo', '-n', '--'] + argv
-    command = galera_host._command(argv, trace=True)
-    duration = options['seconds']
-    budget = ebpf_catalog.kill_budget(entry['id'], options, version)
-    if type(budget) not in (int, float) or not math.isfinite(budget) or not duration <= budget <= 600:
-        _refuse('The catalog returned an invalid timeout.', 'invalid_program')
-    details = {'catalog_id': entry['id'], 'options': options,
-               'program_sha256': hashlib.sha256(program.encode('utf-8')).hexdigest(), 'argv': argv,
-               'pid': ready['proof']['pid'], 'pid_start_time': ready['proof']['start_time'],
-               'host_key_fingerprint': target['trust']['fingerprint'],
-               'link_revision': target['link']['revision'], 'proof': ready['proof'],
-               'version': version, 'duration_s': duration, 'kill_budget_s': budget}
-    _current(workspace, target)
+    if secret:
+        known.append(secret)
+    try:
+        with _plan_session(workspace, target) as remote, \
+                _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
+            ready = _readiness(workspace, target, remote, conn, secret, known)
+        if ready['state'] != 'ready':
+            _refuse(ready['reason'], ready['state'])
+        entry = next((e for e in ready['catalog'] if e['id'] == payload['catalog_id']), None)
+        if entry is None or entry.get('enabled') is not True:
+            _refuse((entry or {}).get('why_not') or 'This recording is unavailable.', 'unavailable')
+        options = _options(entry, payload['options'])
+        version = ready['ebpf']['bpftrace']['version']
+        program = ebpf_catalog.program(entry['id'], options, version, ready['proof']['pid'])
+        if not isinstance(program, str) or len(program.encode('utf-8')) > galera_host.TRACE_STDIN_CAP:
+            _refuse('The catalog program exceeds the stdin limit.', 'invalid_program')
+        argv = [ready['ebpf']['bpftrace']['path'], '-f', 'json', '-']
+        if not ready['ssh']['root']:
+            argv = ['sudo', '-n', '--'] + argv
+        command = galera_host._command(argv, trace=True)
+        duration = options['seconds']
+        budget = ebpf_catalog.kill_budget(entry['id'], options, version)
+        if type(budget) not in (int, float) or not math.isfinite(budget) or not duration <= budget <= 600:
+            _refuse('The catalog returned an invalid timeout.', 'invalid_program')
+        details = {'catalog_id': entry['id'], 'options': options,
+                   'program_sha256': hashlib.sha256(program.encode('utf-8')).hexdigest(), 'argv': argv,
+                   'pid': ready['proof']['pid'], 'pid_start_time': ready['proof']['start_time'],
+                   'host_key_fingerprint': target['trust']['fingerprint'],
+                   'link_revision': target['link']['revision'], 'proof': ready['proof'],
+                   'version': version, 'duration_s': duration, 'kill_budget_s': budget}
+        _current(workspace, target)
+    except (remote_actions.RemoteActionRefusal, ValueError, ConnectorError) as exc:
+        _reraise_redacted(exc, known)
     with _LOCK:
         if registry['closed']:
             _refuse('The workspace is closing.', 'closed')
@@ -443,7 +575,7 @@ def run(payload, workspace):
             if pre is None or registry['closed']:
                 _refuse('This review expired or was already used. Review again; nothing was run.')
             target = pre['target']
-            audit.connection = dict(target['ctx']['route'])
+            audit.connection = {k: v for k, v in target['ctx']['route'].items() if k != 'password'}
             audit.safety = target['ctx']['safety']
             registry['tokens'].check(token, OPERATION, target['identity'], pre['details'])
             for key in tuple(_BUSY):
@@ -531,18 +663,7 @@ def _context_compare(first, second, duration):
 
 def _safe_result(value, secret, depth=0):
     """Keep typed facts intact while redacting every free-text parser field."""
-    if depth > 64:
-        raise ValueError('Recording nesting exceeds the result limit.')
-    if isinstance(value, str):
-        return remote_service._safe(value, secret)
-    if isinstance(value, dict):
-        return {key: _safe_result(item, secret, depth + 1)
-                for key, item in value.items()}
-    if isinstance(value, list):
-        return [_safe_result(item, secret, depth + 1) for item in value]
-    if value is None or type(value) in (int, bool) or type(value) is float and math.isfinite(value):
-        return value
-    raise ValueError('The recording parser returned an invalid result.')
+    return _redact_value(value, secret, depth=depth, strict=True)
 
 
 def _execute(workspace, job, audit):
@@ -551,22 +672,31 @@ def _execute(workspace, job, audit):
     target, details = pre['target'], pre['details']
     timer = None
     secret = None
+    known = []
+    session_pw = target['connection'].get('password')
+    if isinstance(session_pw, str) and session_pw:
+        known.append(session_pw)
     context_samples = {}
+    confirmed_exit = False
     try:
         _current(workspace, target)
         secret = remote_service._secret(target['ssh'])
+        if secret:
+            known.append(secret)
         audit.password = secret
         # The run owns a fresh pinned SFTP connection. A cached Files session
         # may use a different SSH HostKeyAlias or global known_hosts policy.
         with read_cancel.scope(event), sftp.SftpSession(
                 secret=secret, before_login=lambda: _current(workspace, target),
                 host_key_alias=remote_service._host_key_alias(target['ssh']), pin_known_hosts=True,
-                packet_timeout=2, **ssh_connections.session_spec(target['ssh'])) as remote, _sql(workspace, target) as conn:
+                packet_timeout=2, **ssh_connections.session_spec(target['ssh'])) as remote, \
+                _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
             def check():
                 if event.is_set():
                     _refuse('Cancelled before SSH started; nothing was run.', 'cancelled')
                 _current(workspace, target)
-                proof = _prove(workspace, target, remote, conn, _runner(workspace, target, secret, event))
+                proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret, event)),
+                                      known)
                 if proof != details['proof']:
                     _refuse('The PID or its start time changed. Review again; nothing was run.', 'pid_changed')
                 if hashlib.sha256(pre['program'].encode('utf-8')).hexdigest() != details['program_sha256']:
@@ -593,9 +723,10 @@ def _execute(workspace, job, audit):
             def spawned():
                 nonlocal timer
                 job['spawned'] = True
+                budget = details['kill_budget_s']
                 with _LOCK:
-                    _BUSY[target['host_key']].update(until=time.monotonic() + details['duration_s'],
-                                                    wall_until=time.time() + details['duration_s'])
+                    _BUSY[target['host_key']].update(until=time.monotonic() + budget,
+                                                    wall_until=time.time() + budget)
                     job['public'].update(state='running', started_at=_iso())
                 remote_actions._record_spawn(audit, operation=OPERATION)
                 # on_spawn precedes stdin delivery, so the first SQL snapshot
@@ -605,8 +736,8 @@ def _execute(workspace, job, audit):
                 # transport delivers the reviewed stdin program.
                 check()
                 with _LOCK:
-                    _BUSY[target['host_key']].update(until=time.monotonic() + details['duration_s'],
-                                                    wall_until=time.time() + details['duration_s'])
+                    _BUSY[target['host_key']].update(until=time.monotonic() + budget,
+                                                    wall_until=time.time() + budget)
                 timer = threading.Timer(details['duration_s'], resolving)
                 timer.daemon = True
                 timer.start()
@@ -620,20 +751,23 @@ def _execute(workspace, job, audit):
             elif result.get('truncated') or len(result.get('output', '').encode('utf-8')) > OUTPUT_CAP:
                 state, message, parsed = 'failed', 'Recording output exceeded the 8 MiB limit.', None
             elif result.get('outcome') != 'ok':
-                state, message, parsed = 'failed', result.get('reason') or 'Recording failed.', None
+                state, message, parsed = 'failed', _redact_text(result.get('reason') or 'Recording failed.', known), None
                 if result.get('outcome') == 'error' and result.get('output'):
                     # bpftrace exited non-zero: its own compile or attach
                     # error (stderr, merged by the transport) says why.
                     # Parsed like any result, so it is redacted the same way.
+                    confirmed_exit = True
                     detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], galera_host.parse_text(result),
-                                                             details['version']), secret)
+                                                             details['version']), known)
                     if isinstance(detail, dict) and isinstance(detail.get('error'), str) and detail['error']:
                         message = detail['error']
             else:
                 parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], galera_host.parse_text(result),
-                                                        details['version']), secret)
+                                                        details['version']), known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
+                if state == 'done':
+                    confirmed_exit = True
             # Join before leaving the SQL context. Cancel propagates to any
             # in-flight SQL client via read_cancel, including the timer thread.
             if timer is not None:
@@ -645,6 +779,9 @@ def _execute(workspace, job, audit):
                     context_sample('second')
                 if 'second' in context_samples:
                     context = _context_compare(context_samples['first'], context_samples['second'], details['duration_s'])
+            context = _redact_value(context, known)
+            if message is not None:
+                message = _redact_text(message, known)
             with _LOCK:
                 job['public'].update(state=state, message=message, result=parsed, context=context)
             audit_status = ('ok' if state == 'done' else
@@ -652,9 +789,15 @@ def _execute(workspace, job, audit):
                             'unknown' if job['spawned'] else 'refused')
             audit.complete(audit_status, outcome=state, message=message)
     except (Exception, read_cancel.CancelledRead) as exc:
+        try:
+            saved_pw = workspace.store.connection_with_saved_password(target['ctx']['route']).get('password')
+            if isinstance(saved_pw, str) and saved_pw and saved_pw not in known:
+                known.append(saved_pw)
+        except Exception:
+            pass
         state = 'cancelled' if event.is_set() else 'failed'
         message = (CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.') \
-            if event.is_set() else remote_service._safe(str(exc), secret)
+            if event.is_set() else _redact_text(str(exc), known)
         with _LOCK:
             job['public'].update(state=state, message=message)
         audit.complete('unknown' if job['spawned'] else 'refused', outcome=state, message=message)
@@ -667,7 +810,7 @@ def _execute(workspace, job, audit):
             claim = _BUSY.get(target['host_key'])
             if claim:
                 claim['active'] = False
-                if job['public']['state'] == 'done' or not job['spawned']:
+                if confirmed_exit or not job['spawned']:
                     claim['until'] = 0
                 _busy_until(target['host_key'])
             # Credentials were needed only for this invocation, never results.
@@ -678,13 +821,18 @@ def cancel(payload, workspace):
     job = _job(payload, workspace, 'cancel')
     with _LOCK:
         if job['public']['state'] not in ('planned', 'running', 'resolving'):
-            return _view(job)
+            result = _view(job)
+            busy = _busy_until(job['pre']['target']['host_key']) if job.get('spawned') else None
+            result['busy_until'] = _iso(busy) if busy is not None else None
+            return result
         job['event'].set()
     worker = job.get('worker')
     if worker is not None:
         worker.join(3)
     with _LOCK:
         result = _view(job)
+        busy = _busy_until(job['pre']['target']['host_key']) if job['spawned'] else None
+        result['busy_until'] = _iso(busy) if busy is not None else None
         if worker is None or worker.is_alive():
             result['message'] = 'Stop requested; waiting for the local SSH process to end.'
         else:
