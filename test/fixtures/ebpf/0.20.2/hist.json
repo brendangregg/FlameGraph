@@ -1,0 +1,5 @@
+{
+  "synthetic": true,
+  "version": "0.20.2",
+  "output": "{\"type\":\"hist\",\"data\":{\"@latency\":[{\"min\":1,\"max\":2,\"count\":4},{\"min\":3,\"max\":4,\"count\":2}]}}\n"
+}

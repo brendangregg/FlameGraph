@@ -1,0 +1,5 @@
+{
+  "synthetic": true,
+  "version": "0.14.0",
+  "output": "{\"type\":\"map\",\"data\":{\"@ustack\":{\"worker,libc.so.6\":3}}}\n"
+}

@@ -1,0 +1,1089 @@
+"""Linux host metrics for the mysqld host, read over an open SFTP session.
+
+Tier A of the host and eBPF work: counters from procfs, sysfs and the cgroup
+v2 files, read over SFTP only (never a shell, never a new SSH connection),
+turned into the ``host-1.0`` report. Every path ever read matches ALLOWED.
+Host text is untrusted: it is parsed into numbers and short words, never
+evaluated, and names are passed through unchanged for the caller to escape.
+
+Sources (upstream locations; the downloaded copies live in the batch refs):
+  /proc/<pid>/stat       man-pages proc_pid_stat(5): comm in parentheses, field
+                         12 majflt, 14 utime, 15 stime, 20 num_threads,
+                         22 starttime (clock ticks since boot).
+  /proc/<pid>/status     man-pages proc_pid_status(5): RssAnon, RssFile, VmSwap,
+                         voluntary_ctxt_switches, nonvoluntary_ctxt_switches.
+  /proc/<pid>/io         man-pages proc_pid_io(5): read_bytes, write_bytes,
+                         syscr, syscw. Readable only with ptrace access.
+  /proc/<pid>/limits     man-pages proc_pid_limits(5).
+  /proc/<pid>/mountinfo  man-pages proc_pid_mountinfo(5): fields (3) major:minor,
+                         (5) mount point, (6) options, (9) fs type, (10) source.
+  /proc/<pid>/task       man-pages proc_pid_task(5): one directory per thread
+                         with the same stat and status files.
+  /proc/stat             man-pages proc_stat(5): cpu line (user nice system idle
+                         iowait irq softirq steal guest guest_nice, in USER_HZ
+                         ticks; guest time is already inside user and nice),
+                         ctxt, procs_running, procs_blocked.
+  /proc/meminfo          man-pages proc_meminfo(5): MemTotal, MemAvailable,
+                         SwapTotal, SwapFree (kB).
+  /proc/diskstats        Documentation/admin-guide/iostats.rst (17 fields after
+                         the three name columns; field 9 is a gauge, the rest
+                         are counters).
+  /proc/pressure/*       Documentation/accounting/psi.rst: "some|full avg10=..
+                         total=<us>"; cpu full is reported as zero for
+                         compatibility since 5.13 and is not used.
+  cgroup v2 files        Documentation/admin-guide/cgroup-v2.rst: "0::<path>" in
+                         /proc/<pid>/cgroup, cpu.stat (nr_periods, nr_throttled,
+                         throttled_usec), cpu.max ("$MAX $PERIOD", "max" for no
+                         limit), memory.current, memory.max, memory.high,
+                         memory.events (oom, oom_kill, max, high).
+  /proc/net/snmp         include/uapi/linux/snmp.h and net/ipv4/proc.c: Tcp
+  /proc/net/netstat      RetransSegs and OutSegs live in snmp; ListenOverflows
+                         and ListenDrops live in netstat (TcpExt).
+  /proc/net/tcp          net/ipv4/tcp_ipv4.c get_tcp4_sock: for a LISTEN socket
+                         the rx_queue column is sk_ack_backlog, the CURRENT
+                         accept-queue length. The configured backlog limit is
+                         not exposed, so backlog_limit stays null; compare the
+                         queue with min(back_log, net.core.somaxconn).
+  /sys/block/<d>/queue   Documentation/ABI/stable/sysfs-block: scheduler (the
+                         active one in brackets), rotational, read_ahead_kb,
+                         write_cache. A partition has no queue/ of its own:
+                         its disk's is used.
+  statvfs                openssh-portable PROTOCOL 4.4: f_frsize, f_blocks,
+                         f_bavail (non-root), f_favail.
+  transparent hugepage   Documentation/admin-guide/mm/transhuge.rst.
+  sysctls                Documentation/admin-guide/sysctl/vm.rst and
+                         Documentation/networking/ip-sysctl.rst.
+
+Facts the batch references do not settle (kept as stated assumptions, see the
+report notes and each comment): /proc/sys/kernel/{hostname,osrelease},
+/etc/os-release, /proc/net/tcp6 column layout, the 512-byte unit of diskstats
+sectors, USER_HZ of 100, partition naming (sdXN, nvmeXnYpZ), the "[x]" marker
+in the transparent hugepage files, and the eBPF readiness files (BTF,
+lockdown, perf_event_paranoid, unprivileged_bpf_disabled, kptr_restrict),
+whose names come from the lab facts of 2026-12-18. /proc/vmstat is not read
+because the references do not describe it: swap_in_per_s and swap_out_per_s
+stay null.
+"""
+import contextlib
+import datetime
+import posixpath
+import re
+import time
+
+SCHEMA = 'host-1.0'
+SAMPLE_SCHEMA = 'host-sample-1.0'
+DEFAULT_INTERVAL = 10.0
+MIN_INTERVAL = 1.0
+MAX_INTERVAL = 60.0
+MAX_THREADS = 4096
+FILE_LIMIT = 65536
+SAMPLE_BUDGET_S = 15.0
+CLOCK_TICKS_PER_S = 100  # USER_HZ; the sample cannot ask sysconf remotely.
+SECTOR_BYTES = 512  # diskstats sector unit (assumed: the references only say "sectors").
+TOP_THREADS = 20
+TOP_THREAD_NAMES = 30
+MAX_DEADLINE_ENTRIES = 40
+SLEEP_STEP_S = 0.5
+ROLES = ('datadir', 'redo', 'binlog', 'tmpdir')
+BPFTRACE_PATHS = ('/usr/bin/bpftrace', '/usr/sbin/bpftrace',
+                  '/usr/local/bin/bpftrace', '/usr/local/sbin/bpftrace')
+
+_PID = r'(?P<pid>[0-9]{1,10})'
+_TID = r'(?P<tid>[0-9]{1,10})'
+_DISK = r'(?P<disk>[A-Za-z0-9][A-Za-z0-9_.-]{0,63})'
+# One cgroup component never starts with a dot, so "." and ".." cannot match.
+_CGROUP = r'/sys/fs/cgroup(?P<cg>(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*){0,16})'
+
+# Compiled patterns of every path read; nothing else is ever read. Patterns
+# carry a pid and tid group where one exists: _Reader refuses another process.
+ALLOWED = tuple(re.compile(pattern) for pattern in (
+    r'/proc/(stat|loadavg|uptime|meminfo|diskstats)',
+    r'/proc/pressure/(cpu|memory|io)',
+    r'/proc/net/(snmp|netstat|tcp|tcp6)',
+    r'/proc/sys/kernel/(hostname|osrelease)',
+    r'/proc/sys/kernel/(perf_event_paranoid|unprivileged_bpf_disabled|kptr_restrict)',
+    r'/proc/sys/vm/(swappiness|dirty_ratio|dirty_background_ratio|dirty_bytes|'
+    r'dirty_background_bytes|overcommit_memory|overcommit_ratio)',
+    r'/proc/sys/net/core/somaxconn',
+    r'/proc/sys/net/ipv4/tcp_keepalive_time',
+    r'/etc/os-release',
+    r'/sys/kernel/mm/transparent_hugepage/(enabled|defrag)',
+    r'/sys/kernel/security/lockdown',
+    r'/proc/' + _PID + r'/(stat|status|io|limits|cgroup|oom_score_adj|mountinfo)',
+    r'/proc/' + _PID + r'/task/' + _TID + r'/(stat|status)',
+    r'/sys/block/' + _DISK + r'/queue/(scheduler|rotational|read_ahead_kb|write_cache)',
+    _CGROUP + r'/(cpu\.stat|cpu\.max|memory\.current|memory\.max|memory\.high|memory\.events)',
+))
+# Directory listing (SFTP READDIR) and existence checks (SFTP LSTAT) are not
+# file reads; they have their own short lists.
+ALLOWED_LISTINGS = (re.compile(r'/proc/' + _PID + r'/task'),)
+ALLOWED_EXISTS = (re.compile(r'/sys/kernel/btf/vmlinux'),
+                  re.compile('(?:' + '|'.join(re.escape(p) for p in BPFTRACE_PATHS) + ')'))
+
+_SYSCTLS = (
+    ('vm.swappiness', '/proc/sys/vm/swappiness'),
+    ('vm.dirty_ratio', '/proc/sys/vm/dirty_ratio'),
+    ('vm.dirty_background_ratio', '/proc/sys/vm/dirty_background_ratio'),
+    ('vm.dirty_bytes', '/proc/sys/vm/dirty_bytes'),
+    ('vm.dirty_background_bytes', '/proc/sys/vm/dirty_background_bytes'),
+    ('vm.overcommit_memory', '/proc/sys/vm/overcommit_memory'),
+    ('vm.overcommit_ratio', '/proc/sys/vm/overcommit_ratio'),
+    ('net.core.somaxconn', '/proc/sys/net/core/somaxconn'),
+    ('net.ipv4.tcp_keepalive_time', '/proc/sys/net/ipv4/tcp_keepalive_time'),
+)
+
+
+def _allowed(path, patterns=ALLOWED):
+    """Return the match when ``path`` is on the allowlist, else None."""
+    if not isinstance(path, str) or len(path) > 4096 or '\x00' in path or '..' in path.split('/'):
+        return None
+    for pattern in patterns:
+        found = pattern.fullmatch(path)
+        if found is not None:
+            return found
+    return None
+
+
+class HostReadCancelled(Exception):
+    """The caller's cancel flag was set while the two samples were being taken."""
+
+
+# ---------------------------------------------------------------- reading
+
+class _Reader(object):
+    """Allowlisted, budgeted reads. Failures become ``unreadable`` entries."""
+
+    def __init__(self, remote, pid, clock, budget_s):
+        self.remote, self.pid, self.clock = remote, pid, clock
+        self.deadline = clock() + budget_s
+        self.unreadable, self.notes, self._seen = [], [], set()
+
+    def note(self, text):
+        if text not in self.notes:
+            self.notes.append(text)
+
+    def fail(self, path, reason):
+        if (path, reason) not in self._seen:
+            self._seen.add((path, reason))
+            self.unreadable.append({'path': path, 'reason': reason})
+
+    def _gate(self, path, patterns):
+        found = _allowed(path, patterns)
+        if found is None:
+            self.fail(path if isinstance(path, str) and len(path) <= 200 else '(refused)', 'not_allowed')
+            return False
+        groups = found.groupdict()
+        if 'pid' in groups and int(groups['pid']) != self.pid:
+            self.fail(path, 'not_allowed')
+            return False
+        if self.clock() >= self.deadline:
+            self.fail(path, 'deadline')
+            return False
+        return True
+
+    def read(self, path):
+        """Return the file text, or None with an ``unreadable`` entry."""
+        if not self._gate(path, ALLOWED):
+            return None
+        try:
+            data = self.remote.read_pseudo(path, FILE_LIMIT)
+        except Exception as exc:  # SftpError and transport errors: never an exception for the caller.
+            self.fail(path, _reason(exc))
+            return None
+        return data.decode('utf-8', 'replace')
+
+    def listing(self, path):
+        if not self._gate(path, ALLOWED_LISTINGS):
+            return None
+        try:
+            return [item['name'] for item in self.remote.listdir(path)]
+        except Exception as exc:
+            self.fail(path, _reason(exc))
+            return None
+
+    def exists(self, path):
+        """True, False, or None when the answer is unknown."""
+        if not self._gate(path, ALLOWED_EXISTS):
+            return None
+        try:
+            self.remote.lstat(path)
+            return True
+        except Exception as exc:
+            reason = _reason(exc)
+            if reason == 'missing':
+                return False
+            self.fail(path, reason)
+            return None
+
+    def statvfs(self, path, mounts):
+        """statvfs of a mount point taken from the kernel's own mountinfo."""
+        if path not in mounts or re.fullmatch(r'/[A-Za-z0-9_./-]{0,4000}', path) is None or '..' in path.split('/'):
+            self.fail(path, 'not_allowed')
+            return None
+        if self.clock() >= self.deadline:
+            self.fail(path, 'deadline')
+            return None
+        try:
+            return self.remote.statvfs(path)
+        except Exception as exc:
+            self.fail(path, _reason(exc))
+            return None
+
+    def finish(self):
+        """Unreadable list with the deadline skips summarized past a cap."""
+        deadline = [item for item in self.unreadable if item['reason'] == 'deadline']
+        other = [item for item in self.unreadable if item['reason'] != 'deadline']
+        if len(deadline) > MAX_DEADLINE_ENTRIES:
+            extra = len(deadline) - MAX_DEADLINE_ENTRIES
+            deadline = deadline[:MAX_DEADLINE_ENTRIES] + [
+                {'path': '(%d more reads)' % extra, 'reason': 'deadline', 'count': extra}]
+        if deadline:
+            self.note('The %g-second read budget ran out: %d reads were skipped, so the figures that '
+                      'need them are empty.' % (SAMPLE_BUDGET_S, len(self.unreadable) - len(other)))
+        return other + deadline
+
+
+def _reason(exc):
+    reason = getattr(exc, 'reason', None)
+    if reason in ('missing', 'permission', 'too_large', 'not_regular', 'changed', 'unsupported', 'io'):
+        return reason
+    return 'io'
+
+
+# ---------------------------------------------------------------- parsers
+
+def _int(value, default=None):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(value, default=None):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _single_int(text):
+    if text is None:
+        return None
+    return _int(text.strip().split()[0] if text.split() else None)
+
+
+def parse_proc_stat(text):
+    """proc_stat(5): aggregate cpu ticks, per-CPU count, ctxt, procs_*."""
+    out = {'cpu': None, 'cpus': 0, 'ctxt': None, 'procs_running': None, 'procs_blocked': None}
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == 'cpu':
+            values = [_int(v) for v in parts[1:9]]
+            if len(values) == 8 and None not in values:
+                out['cpu'] = values
+        elif re.fullmatch(r'cpu[0-9]+', parts[0]):
+            out['cpus'] += 1
+        elif parts[0] in ('ctxt', 'procs_running', 'procs_blocked') and len(parts) > 1:
+            out[parts[0]] = _int(parts[1])
+    return out
+
+
+def parse_pid_stat(text):
+    """proc_pid_stat(5). comm may contain spaces and parentheses: split at the last ')'."""
+    start, end = text.find('('), text.rfind(')')
+    if start < 0 or end < start:
+        return None
+    rest = text[end + 1:].split()
+    if len(rest) < 20:
+        return None
+    # Field n (n >= 3) is rest[n - 3].
+    values = {'comm': text[start + 1:end], 'majflt': _int(rest[9]), 'utime': _int(rest[11]),
+              'stime': _int(rest[12]), 'num_threads': _int(rest[17]), 'starttime': _int(rest[19])}
+    return values if None not in values.values() else None
+
+
+def parse_kv(text, separator=':'):
+    out = {}
+    for line in text.splitlines():
+        key, found, value = line.partition(separator)
+        if found:
+            out[key.strip()] = value.strip()
+    return out
+
+
+def _kb(value):
+    parts = (value or '').split()
+    number = _int(parts[0]) if parts else None
+    return None if number is None else number * 1024
+
+
+def parse_limits(text):
+    """proc_pid_limits(5): "Max open files  soft  hard  units" (limits may be "unlimited")."""
+    out = {}
+    for key, name in (('open_files', 'Max open files'), ('processes', 'Max processes')):
+        found = re.search(r'^%s\s+(\S+)\s+(\S+)' % re.escape(name), text, re.M)
+        if found:
+            out[key] = {'soft': _limit(found.group(1)), 'hard': _limit(found.group(2))}
+    return out
+
+
+def _limit(value):
+    return 'unlimited' if value == 'unlimited' else _int(value)
+
+
+def parse_psi(text):
+    """psi.rst: {"some": {"avg10": f, "total": us}, "full": {...}}."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if parts and parts[0] in ('some', 'full'):
+            fields = dict(item.split('=', 1) for item in parts[1:] if '=' in item)
+            avg, total = _float(fields.get('avg10')), _int(fields.get('total'))
+            if avg is not None and total is not None:
+                out[parts[0]] = {'avg10': avg, 'total': total}
+    return out
+
+
+def parse_meminfo(text):
+    info = parse_kv(text)
+    return {key: _kb(info.get(key)) for key in ('MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree')}
+
+
+def parse_diskstats(text):
+    """iostats.rst: {name: (major, minor, [counters...])}; partitions may be short."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 7:
+            continue
+        values = [_int(v) for v in parts[3:]]
+        major, minor = _int(parts[0]), _int(parts[1])
+        if None in values or major is None or minor is None:
+            continue
+        out[parts[2]] = {'major': major, 'minor': minor, 'f': values}
+    return out
+
+
+def parse_mountinfo(text):
+    """proc_pid_mountinfo(5): list of {dev, mount, options, fs_type}."""
+    out = []
+    for line in text.splitlines():
+        parts = line.split()
+        if '-' not in parts[6:]:
+            continue
+        sep = parts.index('-', 6)
+        if len(parts) < sep + 3:
+            continue
+        out.append({'dev': parts[2], 'mount': parts[4], 'options': parts[5], 'fs_type': parts[sep + 1]})
+    return out
+
+
+def parse_pairs(text, prefix):
+    """/proc/net/snmp and /proc/net/netstat: a names line, then a values line, per prefix."""
+    lines = text.splitlines()
+    for index in range(len(lines) - 1):
+        names, values = lines[index].split(), lines[index + 1].split()
+        if names and values and names[0] == values[0] == prefix + ':' and len(names) == len(values):
+            return {n: _int(v) for n, v in zip(names[1:], values[1:])}
+    return {}
+
+
+def parse_listen(text, port):
+    """tcp_ipv4.c: state 0A is LISTEN; rx_queue is the current accept queue.
+
+    The tcp6 layout (net/ipv6/tcp_ipv6.c) is not in the references and is
+    assumed to use the same columns with longer addresses.
+    """
+    queue = None
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5 or parts[3] != '0A':
+            continue
+        local = parts[1].rpartition(':')[2]
+        rx = parts[4].partition(':')[2]
+        if (re.fullmatch(r'[0-9A-Fa-f]{1,8}', local) and re.fullmatch(r'[0-9A-Fa-f]{1,8}', rx)
+                and int(local, 16) == port):
+            queue = max(queue or 0, int(rx, 16))
+    return queue
+
+
+def parse_os_release(text):
+    out = {}
+    for line in text.splitlines():
+        key, found, value = line.partition('=')
+        if found and key in ('ID', 'VERSION_ID', 'PRETTY_NAME'):
+            out[key] = value.strip().strip('"\'')
+    return {'id': out.get('ID'), 'version_id': out.get('VERSION_ID'), 'pretty_name': out.get('PRETTY_NAME')}
+
+
+def _bracketed(text):
+    """The active choice of "always [madvise] never" (marker is assumed, see module doc)."""
+    found = re.search(r'\[([A-Za-z+_-]+)\]', text or '')
+    if found:
+        return found.group(1)
+    word = (text or '').strip()
+    return word if re.fullmatch(r'[A-Za-z+_-]{1,32}', word) else None
+
+
+def _cgroup_path(text):
+    """cgroup-v2.rst: "0::$PATH" for the unified hierarchy; any other lines mean v1."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    for line in lines:
+        if line.startswith('0::'):
+            path = line[3:].strip()
+            if path.endswith(' (deleted)'):
+                return None, 2
+            return path, 2
+    return None, (1 if lines else None)
+
+
+def _flat_keys(text):
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and _int(parts[1]) is not None:
+            out[parts[0]] = int(parts[1])
+    return out
+
+
+def _cgroup_limit(text):
+    """memory.max / memory.high: "max" means no limit."""
+    word = (text or '').strip()
+    return None if word in ('', 'max') else _int(word)
+
+
+def _cpu_max(text):
+    parts = (text or '').split()
+    if len(parts) != 2 or parts[0] == 'max':
+        return None
+    quota, period = _int(parts[0]), _int(parts[1])
+    if not quota or not period:
+        return None
+    return {'quota_us': quota, 'period_us': period, 'cpus': round(quota / float(period), 2)}
+
+
+# ---------------------------------------------------------------- sampling
+
+def _cgroup_dir(path):
+    """/sys/fs/cgroup plus a validated cgroup path, or None."""
+    if not isinstance(path, str) or not path.startswith('/'):
+        return None
+    parts = [p for p in path.split('/') if p]
+    if len(parts) > 16:
+        return None
+    return '/sys/fs/cgroup' + ''.join('/' + p for p in parts)
+
+
+def _parent_disk(name):
+    """Partition to disk name. Naming rules are assumed (not in the references)."""
+    for pattern in (r'(nvme[0-9]+n[0-9]+)p[0-9]+', r'(mmcblk[0-9]+)p[0-9]+',
+                    r'((?:sd|vd|xvd|hd)[a-z]+)[0-9]+'):
+        found = re.fullmatch(pattern, name)
+        if found:
+            return found.group(1)
+    return None
+
+
+def _role_paths(paths):
+    """Role -> absolute directory, from the SQL variables the caller read."""
+    if not isinstance(paths, dict):
+        return {}
+    out = {}
+    datadir = paths.get('datadir')
+    for role in ROLES:
+        value = paths.get(role)
+        if not isinstance(value, str) or not value or '\x00' in value:
+            continue
+        if role == 'binlog' and not value.endswith('/'):
+            value = posixpath.dirname(value) or '.'  # @@log_bin_basename is a file prefix.
+        if not value.startswith('/') and isinstance(datadir, str) and datadir.startswith('/'):
+            value = posixpath.join(datadir, value)
+        if value.startswith('/'):
+            out[role] = posixpath.normpath(value)
+    return out
+
+
+def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
+    """One raw, JSON-serializable sample of counters and static facts."""
+    if type(pid) is not int or pid <= 0:
+        raise ValueError('The server process ID must be a positive integer.')
+    clock = clock or time.time
+    reader = _Reader(remote, pid, clock, budget_s)
+    sample = {'schema': SAMPLE_SCHEMA, 'pid': pid, 't': clock(), 'paths': {}}
+    base = '/proc/%d' % pid
+
+    stat_text = reader.read('/proc/stat')
+    sample['stat'] = parse_proc_stat(stat_text) if stat_text is not None else None
+    for key, path in (('loadavg', '/proc/loadavg'), ('uptime', '/proc/uptime'), ('meminfo', '/proc/meminfo')):
+        sample[key] = reader.read(path)
+    sample['loadavg'] = [_float(v) for v in (sample['loadavg'] or '').split()[:3]] or None
+    uptime = (sample['uptime'] or '').split()
+    sample['uptime'] = _float(uptime[0]) if uptime else None
+    sample['meminfo'] = parse_meminfo(sample['meminfo']) if sample['meminfo'] is not None else None
+
+    sample['psi'] = {}
+    for resource in ('cpu', 'memory', 'io'):
+        text = reader.read('/proc/pressure/' + resource)
+        sample['psi'][resource] = parse_psi(text) if text is not None else None
+
+    # The server process.
+    proc_text = reader.read(base + '/stat')
+    sample['proc'] = parse_pid_stat(proc_text) if proc_text is not None else None
+    if proc_text is not None and sample['proc'] is None:
+        reader.fail(base + '/stat', 'parse')
+    status = reader.read(base + '/status')
+    status = parse_kv(status) if status is not None else {}
+    sample['status'] = {'rss_anon_bytes': _kb(status.get('RssAnon')), 'rss_file_bytes': _kb(status.get('RssFile')),
+                        'swap_bytes': _kb(status.get('VmSwap'))}
+    score = reader.read(base + '/oom_score_adj')
+    sample['oom_score_adj'] = _single_int(score)
+    limits = reader.read(base + '/limits')
+    sample['limits'] = parse_limits(limits) if limits is not None else {}
+    io_text = reader.read(base + '/io')
+    io_fields = parse_kv(io_text) if io_text is not None else {}
+    sample['io'] = ({key: _int(io_fields.get(key)) for key in ('read_bytes', 'write_bytes', 'syscr', 'syscw')}
+                    if io_text is not None else None)
+
+    # Static host facts.
+    sample['hostname'] = (reader.read('/proc/sys/kernel/hostname') or '').strip() or None
+    sample['kernel'] = (reader.read('/proc/sys/kernel/osrelease') or '').strip() or None
+    release = reader.read('/etc/os-release')
+    sample['os'] = parse_os_release(release) if release is not None else None
+    sample['thp'] = {name: _bracketed(reader.read('/sys/kernel/mm/transparent_hugepage/' + name))
+                     for name in ('enabled', 'defrag')}
+    sample['sysctls'] = {name: _single_int(reader.read(path)) for name, path in _SYSCTLS}
+
+    # Network.
+    snmp, netstat = reader.read('/proc/net/snmp'), reader.read('/proc/net/netstat')
+    tcp = parse_pairs(snmp, 'Tcp') if snmp is not None else {}
+    ext = parse_pairs(netstat, 'TcpExt') if netstat is not None else {}
+    sample['net'] = {'retrans_segs': tcp.get('RetransSegs'), 'out_segs': tcp.get('OutSegs'),
+                     'listen_overflows': ext.get('ListenOverflows'), 'listen_drops': ext.get('ListenDrops')}
+    port = paths.get('port') if isinstance(paths, dict) else None
+    port = port if type(port) is int and 0 < port < 65536 else 3306
+    if not (isinstance(paths, dict) and type(paths.get('port')) is int):
+        reader.note('The MySQL port was not supplied, so the listen queue is read for port 3306.')
+    queue = None
+    for name in ('/proc/net/tcp', '/proc/net/tcp6'):
+        text = reader.read(name)
+        if text is not None:
+            found = parse_listen(text, port)
+            if found is not None:
+                queue = max(queue or 0, found)
+    sample['listen'] = {'port': port, 'queue': queue}
+
+    # Mounts, cgroup and disks.
+    mounts_text = reader.read(base + '/mountinfo')
+    mounts = parse_mountinfo(mounts_text) if mounts_text is not None else []
+    cgroup_text = reader.read(base + '/cgroup')
+    path, version = _cgroup_path(cgroup_text) if cgroup_text is not None else (None, None)
+    sample['cgroup'] = _read_cgroup(reader, path, version, mounts)
+    sample['disks'] = _read_disks(reader, remote, mounts, _role_paths(paths))
+
+    sample['threads'], sample['threads_truncated'] = _read_threads(reader, base, sample['proc'])
+    sample['unreadable'] = reader.finish()
+    sample['notes'] = list(reader.notes)
+    sample['t_end'] = clock()
+    return sample
+
+
+def _read_cgroup(reader, path, version, mounts):
+    result = {'path': path, 'version': version, 'cpu_stat': None, 'cpu_max': None, 'memory': None, 'events': None}
+    if version == 1:
+        reader.note('The server runs under cgroup v1, whose limits are not read.')
+        return result
+    if path is None:
+        return result
+    if not any(m['fs_type'] == 'cgroup2' and m['mount'] == '/sys/fs/cgroup' for m in mounts):
+        reader.note('No cgroup v2 filesystem is mounted at /sys/fs/cgroup in the server\'s mount table, '
+                    'so its cgroup files were not read.')
+        return result
+    folder = _cgroup_dir(path)
+    if folder is None:
+        reader.fail('/sys/fs/cgroup' + path[:200], 'not_allowed')
+        return result
+    text = reader.read(folder + '/cpu.stat')
+    result['cpu_stat'] = _flat_keys(text) if text is not None else None
+    text = reader.read(folder + '/cpu.max')
+    result['cpu_max'] = {'value': _cpu_max(text)} if text is not None else None
+    memory = {}
+    for key in ('current', 'max', 'high'):
+        text = reader.read(folder + '/memory.' + key)
+        memory[key] = (_int(text.strip()) if key == 'current' else _cgroup_limit(text)) if text is not None else None
+    result['memory'] = memory
+    text = reader.read(folder + '/memory.events')
+    result['events'] = _flat_keys(text) if text is not None else None
+    return result
+
+
+def _best_mount(mounts, directory):
+    best = None
+    for item in mounts:
+        mount = item['mount']
+        if directory == mount or directory.startswith(mount.rstrip('/') + '/'):
+            if best is None or len(mount) > len(best['mount']):
+                best = item
+    return best
+
+
+def _read_disks(reader, remote, mounts, roles):
+    if not roles:
+        reader.note('No data directory paths were supplied, so no disk was read.')
+        return []
+    if not mounts:
+        reader.note('The server\'s mount table could not be read, so no disk was mapped.')
+        return []
+    diskstats_text = reader.read('/proc/diskstats')
+    diskstats = parse_diskstats(diskstats_text) if diskstats_text is not None else {}
+    by_dev = {'%d:%d' % (v['major'], v['minor']): name for name, v in diskstats.items()}
+    mount_points = set(item['mount'] for item in mounts)
+    grouped = {}
+    for role in ROLES:
+        if role not in roles:
+            continue
+        directory = roles[role]
+        real = getattr(remote, 'realpath', None)
+        if real is not None:
+            try:
+                directory = real(directory)
+            except Exception:
+                reader.note('The real path of the %s folder could not be resolved; its given path was used.' % role)
+        item = _best_mount(mounts, directory)
+        if item is None:
+            reader.fail(roles[role], 'unmapped')
+            continue
+        entry = grouped.setdefault(item['mount'], {'item': item, 'roles': []})
+        entry['roles'].append(role)
+    disks = []
+    for mount in sorted(grouped):
+        item = grouped[mount]['item']
+        name = by_dev.get(item['dev'])
+        parent = _parent_disk(name) if name else None
+        device = parent or name
+        row = {'device': device, 'partition': name if parent else None, 'name': name, 'mount': mount,
+               'fs_type': item['fs_type'], 'mount_options': item['options'], 'roles': grouped[mount]['roles'],
+               'stats': diskstats[name]['f'] if name else None, 'queue': {}, 'vfs': None}
+        if name is None:
+            reader.fail(mount, 'unmapped')
+        else:
+            for key in ('scheduler', 'rotational', 'read_ahead_kb', 'write_cache'):
+                row['queue'][key] = reader.read('/sys/block/%s/queue/%s' % (device, key))
+        vfs = reader.statvfs(mount, mount_points)
+        if vfs is not None:
+            frsize = vfs.get('frsize') or vfs.get('bsize')
+            row['vfs'] = {'total_bytes': vfs['blocks'] * frsize, 'free_bytes': vfs['bavail'] * frsize,
+                          'free_inodes': vfs['favail']}
+        disks.append(row)
+    return disks
+
+
+def _read_threads(reader, base, proc):
+    names = reader.listing(base + '/task')
+    if names is None:
+        return {}, False
+    tids = sorted(int(n) for n in names if re.fullmatch(r'[0-9]{1,10}', n))
+    truncated = len(tids) > MAX_THREADS
+    tids = tids[:MAX_THREADS]
+    threads = {}
+    for tid in tids:
+        text = reader.read('%s/task/%d/stat' % (base, tid))
+        parsed = parse_pid_stat(text) if text is not None else None
+        if parsed is not None:
+            threads[tid] = {'name': parsed['comm'], 'ticks': parsed['utime'] + parsed['stime'],
+                            'majflt': parsed['majflt'], 'vol': None, 'invol': None}
+    for tid in tids:
+        if tid not in threads:
+            continue
+        text = reader.read('%s/task/%d/status' % (base, tid))
+        if text is not None:
+            fields = parse_kv(text)
+            threads[tid]['vol'] = _int(fields.get('voluntary_ctxt_switches'))
+            threads[tid]['invol'] = _int(fields.get('nonvoluntary_ctxt_switches'))
+    return {str(tid): value for tid, value in threads.items()}, truncated
+
+
+# ---------------------------------------------------------------- compare
+
+def _delta(first, second):
+    """Counter difference, or None for a missing value or a counter reset."""
+    if first is None or second is None or second < first:
+        return None
+    return second - first
+
+
+def _rate(first, second, seconds, scale=1.0, digits=1):
+    diff = _delta(first, second)
+    if diff is None or not seconds or seconds <= 0:
+        return None
+    return round(diff * scale / seconds, digits)
+
+
+def _pct(part, whole, digits=1):
+    if part is None or not whole:
+        return None
+    return round(100.0 * part / whole, digits)
+
+
+def _section(first, second, key):
+    a, b = first.get(key), second.get(key)
+    return (a, b) if a is not None and b is not None else (None, None)
+
+
+def compare(first, second):
+    """Build the host-1.0 report from two samples of the same process."""
+    for sample in (first, second):
+        if not isinstance(sample, dict) or sample.get('schema') != SAMPLE_SCHEMA:
+            raise ValueError('Both arguments must be samples from take_sample.')
+    if first['pid'] != second['pid']:
+        raise ValueError('The two samples belong to different processes.')
+    seconds = second['t'] - first['t']
+    notes = []
+    for sample in (first, second):
+        for text in sample.get('notes', []):
+            if text not in notes:
+                notes.append(text)
+    if seconds <= 0:
+        notes.append('The two samples have no time between them, so no rate was computed.')
+        seconds = None
+    unreadable = []
+    for sample in (first, second):
+        for item in sample.get('unreadable', []):
+            if item not in unreadable:
+                unreadable.append(item)
+    restarted = (first.get('proc') and second.get('proc')
+                 and first['proc']['starttime'] != second['proc']['starttime'])
+    if restarted:
+        notes.append('The server restarted between the two samples, so its per-process rates are empty.')
+
+    meminfo = second.get('meminfo') or {}
+    proc = second.get('proc')
+    report = {
+        'schema': SCHEMA,
+        'read_at': datetime.datetime.fromtimestamp(second['t'], datetime.timezone.utc).replace(microsecond=0).isoformat(),
+        'interval_s': round(seconds, 2) if seconds else None,
+        'host': {'hostname': second.get('hostname'), 'kernel': second.get('kernel'),
+                 'os': second.get('os') or {'id': None, 'version_id': None, 'pretty_name': None},
+                 'cpus': (second.get('stat') or {}).get('cpus') or None,
+                 'mem_total_bytes': meminfo.get('MemTotal'), 'uptime_s': second.get('uptime'),
+                 'clock_ticks_per_s': CLOCK_TICKS_PER_S},
+        'mysqld': _mysqld(first, second, seconds, restarted),
+        'cpu': _cpu(first, second, seconds),
+        'pressure': _pressure(first, second, seconds),
+        'memory': _memory(first, second, seconds, notes),
+        'cgroup': _cgroup(first, second, seconds),
+        'network': _network(first, second, seconds, notes),
+        'kernel': dict((name, second.get('sysctls', {}).get(name)) for name, _ in _SYSCTLS),
+        'ebpf': None,
+        'unreadable': unreadable,
+        'notes': notes,
+    }
+    threads, by_name = _threads(first, second, seconds, restarted)
+    report['threads'], report['threads_by_name'] = threads, by_name
+    report['disks'] = _disks(first, second, seconds, notes)
+    report['mysqld']['cgroup'] = report['cgroup']['path']
+    if proc is None:
+        report['mysqld']['pid'] = second['pid']
+    return report
+
+
+def _mysqld(first, second, seconds, restarted):
+    proc = second.get('proc') or {}
+    status = second.get('status') or {}
+    out = {'pid': second['pid'], 'start_ticks': proc.get('starttime'), 'comm': proc.get('comm'),
+           'threads': proc.get('num_threads'), 'threads_truncated': bool(second.get('threads_truncated')),
+           'rss_anon_bytes': status.get('rss_anon_bytes'), 'rss_file_bytes': status.get('rss_file_bytes'),
+           'swap_bytes': status.get('swap_bytes'), 'oom_score_adj': second.get('oom_score_adj'),
+           'cgroup': None,
+           'limits': {'open_files': (second.get('limits') or {}).get('open_files'),
+                      'processes': (second.get('limits') or {}).get('processes')},
+           'io': None}
+    a, b = first.get('io'), second.get('io')
+    if a and b and not restarted:
+        out['io'] = {'read_bytes_per_s': _rate(a['read_bytes'], b['read_bytes'], seconds),
+                     'write_bytes_per_s': _rate(a['write_bytes'], b['write_bytes'], seconds),
+                     'read_syscalls_per_s': _rate(a['syscr'], b['syscr'], seconds),
+                     'write_syscalls_per_s': _rate(a['syscw'], b['syscw'], seconds)}
+    return out
+
+
+def _cpu(first, second, seconds):
+    out = {'user_pct': None, 'nice_pct': None, 'system_pct': None, 'idle_pct': None, 'iowait_pct': None,
+           'irq_pct': None, 'softirq_pct': None, 'steal_pct': None, 'context_switches_per_s': None,
+           'procs_running': None, 'procs_blocked': None, 'loadavg': second.get('loadavg')}
+    a, b = _section(first, second, 'stat')
+    if b is not None:
+        out['procs_running'], out['procs_blocked'] = b['procs_running'], b['procs_blocked']
+        out['context_switches_per_s'] = _rate(a['ctxt'], b['ctxt'], seconds)
+        if a['cpu'] and b['cpu']:
+            diffs = [_delta(x, y) for x, y in zip(a['cpu'], b['cpu'])]
+            total = sum(diffs) if None not in diffs else 0
+            if total > 0:
+                for key, diff in zip(('user_pct', 'nice_pct', 'system_pct', 'idle_pct', 'iowait_pct', 'irq_pct',
+                                      'softirq_pct', 'steal_pct'), diffs):
+                    out[key] = _pct(diff, total)
+    return out
+
+
+def _pressure(first, second, seconds):
+    out = {}
+    for resource in ('cpu', 'memory', 'io'):
+        a, b = (first.get('psi') or {}).get(resource), (second.get('psi') or {}).get(resource)
+        row = {'some_avg10': None, 'some_pct': None, 'full_pct': None}
+        if resource != 'cpu':
+            row = {'some_avg10': None, 'some_pct': None, 'full_avg10': None, 'full_pct': None}
+        if b and 'some' in b:
+            row['some_avg10'] = b['some']['avg10']
+            if a and 'some' in a and seconds:
+                diff = _delta(a['some']['total'], b['some']['total'])
+                row['some_pct'] = None if diff is None else round(min(100.0, diff / (seconds * 1e6) * 100.0), 1)
+        if resource != 'cpu' and b and 'full' in b:  # cpu full is undefined at the system level (psi.rst).
+            row['full_avg10'] = b['full']['avg10']
+            if a and 'full' in a and seconds:
+                diff = _delta(a['full']['total'], b['full']['total'])
+                row['full_pct'] = None if diff is None else round(min(100.0, diff / (seconds * 1e6) * 100.0), 1)
+        out[resource] = row
+    return out
+
+
+def _memory(first, second, seconds, notes):
+    meminfo = second.get('meminfo') or {}
+    a, b = first.get('proc'), second.get('proc')
+    major = None
+    if a and b and a['starttime'] == b['starttime']:
+        major = _rate(a['majflt'], b['majflt'], seconds)
+    notes.append('major_faults_per_s counts the server process only; swap_in_per_s and swap_out_per_s are empty '
+                 'because /proc/vmstat is not read.')
+    thp = second.get('thp') or {}
+    return {'total_bytes': meminfo.get('MemTotal'), 'available_bytes': meminfo.get('MemAvailable'),
+            'swap_total_bytes': meminfo.get('SwapTotal'), 'swap_free_bytes': meminfo.get('SwapFree'),
+            'swap_in_per_s': None, 'swap_out_per_s': None, 'major_faults_per_s': major,
+            'thp': {'enabled': thp.get('enabled'), 'defrag': thp.get('defrag')}}
+
+
+def _cgroup(first, second, seconds):
+    a, b = first.get('cgroup') or {}, second.get('cgroup') or {}
+    out = {'path': b.get('path'), 'version': b.get('version'),
+           'cpu': {'periods_per_s': None, 'throttled_periods_per_s': None, 'throttled_ms_per_s': None, 'max': None},
+           'memory': {'current_bytes': None, 'max_bytes': None, 'high_bytes': None,
+                      'events': {'oom': None, 'oom_kill': None, 'max': None, 'high': None}}}
+    if b.get('cpu_stat') and a.get('cpu_stat') and a.get('path') == b.get('path'):
+        s1, s2 = a['cpu_stat'], b['cpu_stat']
+        out['cpu']['periods_per_s'] = _rate(s1.get('nr_periods'), s2.get('nr_periods'), seconds)
+        out['cpu']['throttled_periods_per_s'] = _rate(s1.get('nr_throttled'), s2.get('nr_throttled'), seconds)
+        out['cpu']['throttled_ms_per_s'] = _rate(s1.get('throttled_usec'), s2.get('throttled_usec'), seconds, 0.001)
+    if b.get('cpu_max'):
+        out['cpu']['max'] = b['cpu_max']['value']
+    if b.get('memory'):
+        out['memory']['current_bytes'] = b['memory']['current']
+        out['memory']['max_bytes'] = b['memory']['max']
+        out['memory']['high_bytes'] = b['memory']['high']
+    if b.get('events'):  # Cumulative since the cgroup was created, not per window.
+        for key in ('oom', 'oom_kill', 'max', 'high'):
+            out['memory']['events'][key] = b['events'].get(key)
+    return out
+
+
+def _network(first, second, seconds, notes):
+    a, b = first.get('net') or {}, second.get('net') or {}
+    out_segs = _delta(a.get('out_segs'), b.get('out_segs'))
+    retrans = _delta(a.get('retrans_segs'), b.get('retrans_segs'))
+    listen = second.get('listen') or {'port': None, 'queue': None}
+    notes.append('The listen queue is the current accept queue length; the kernel does not expose the backlog '
+                 'limit, so compare it with min(back_log, net.core.somaxconn).')
+    return {'listen_overflows': _delta(a.get('listen_overflows'), b.get('listen_overflows')),
+            'listen_drops': _delta(a.get('listen_drops'), b.get('listen_drops')),
+            'listen_overflows_total': b.get('listen_overflows'), 'listen_drops_total': b.get('listen_drops'),
+            'retrans_segs_per_s': _rate(a.get('retrans_segs'), b.get('retrans_segs'), seconds, digits=2),
+            'out_segs_per_s': _rate(a.get('out_segs'), b.get('out_segs'), seconds),
+            'retrans_pct': round(100.0 * retrans / out_segs, 4) if retrans is not None and out_segs else None,
+            'listen': {'port': listen['port'], 'queue': listen['queue'], 'backlog_limit': None}}
+
+
+def _threads(first, second, seconds, restarted):
+    a, b = first.get('threads') or {}, second.get('threads') or {}
+    if restarted:
+        return [], []
+    rows, groups = [], {}
+    for tid, now in b.items():
+        before = a.get(tid)
+        group = groups.setdefault(now['name'], {'name': now['name'], 'threads': 0, 'cpu_pct': 0.0})
+        group['threads'] += 1
+        if before is None or before['name'] != now['name'] or not seconds:
+            continue
+        ticks = _delta(before['ticks'], now['ticks'])
+        cpu = None if ticks is None else round(100.0 * ticks / CLOCK_TICKS_PER_S / seconds, 1)
+        if cpu is not None:
+            group['cpu_pct'] = round(group['cpu_pct'] + cpu, 1)
+        rows.append({'tid': int(tid), 'name': now['name'], 'cpu_pct': cpu,
+                     'voluntary_switches_per_s': _rate(before['vol'], now['vol'], seconds),
+                     'involuntary_switches_per_s': _rate(before['invol'], now['invol'], seconds),
+                     'major_faults': _delta(before['majflt'], now['majflt'])})
+    rows.sort(key=lambda r: (-(r['cpu_pct'] if r['cpu_pct'] is not None else -1.0), r['tid']))
+    by_name = sorted(groups.values(), key=lambda g: (-g['cpu_pct'], -g['threads'], g['name']))
+    return rows[:TOP_THREADS], by_name[:TOP_THREAD_NAMES]
+
+
+def _disks(first, second, seconds, notes):
+    before = dict((row['mount'], row) for row in first.get('disks') or [])
+    out = []
+    for row in second.get('disks') or []:
+        old = before.get(row['mount'])
+        item = {'device': row['device'], 'partition': row['partition'], 'mount': row['mount'],
+                'fs_type': row['fs_type'], 'mount_options': row['mount_options'], 'roles': row['roles'],
+                'reads_per_s': None, 'writes_per_s': None, 'read_kib_per_s': None, 'write_kib_per_s': None,
+                'read_await_ms': None, 'write_await_ms': None, 'util_pct': None, 'queue_depth': None}
+        queue = row['queue']
+        item['scheduler'] = _bracketed(queue.get('scheduler'))
+        rotational = _single_int(queue.get('rotational'))
+        item['rotational'] = None if rotational is None else bool(rotational)
+        item['read_ahead_kb'] = _single_int(queue.get('read_ahead_kb'))
+        item['write_cache'] = (queue.get('write_cache') or '').strip() or None
+        vfs = row['vfs'] or {}
+        item['total_bytes'], item['free_bytes'] = vfs.get('total_bytes'), vfs.get('free_bytes')
+        item['free_inodes'] = vfs.get('free_inodes')
+        s2, s1 = row.get('stats'), (old or {}).get('stats')
+        if s2 and s1 and len(s1) >= 11 and len(s2) >= 11 and seconds:
+            ios_r, ios_w = _delta(s1[0], s2[0]), _delta(s1[4], s2[4])
+            item['reads_per_s'] = _rate(s1[0], s2[0], seconds)
+            item['writes_per_s'] = _rate(s1[4], s2[4], seconds)
+            item['read_kib_per_s'] = _rate(s1[2], s2[2], seconds, SECTOR_BYTES / 1024.0)
+            item['write_kib_per_s'] = _rate(s1[6], s2[6], seconds, SECTOR_BYTES / 1024.0)
+            ms_r, ms_w = _delta(s1[3], s2[3]), _delta(s1[7], s2[7])
+            # Average time per completed request; zero when nothing completed.
+            item['read_await_ms'] = None if ios_r is None or ms_r is None else round(ms_r / float(ios_r), 2) if ios_r else 0.0
+            item['write_await_ms'] = None if ios_w is None or ms_w is None else round(ms_w / float(ios_w), 2) if ios_w else 0.0
+            busy = _delta(s1[9], s2[9])
+            item['util_pct'] = None if busy is None else round(min(100.0, busy / (seconds * 1000.0) * 100.0), 1)
+            weighted = _delta(s1[10], s2[10])
+            item['queue_depth'] = None if weighted is None else round(weighted / (seconds * 1000.0), 2)
+        elif s2 and len(s2) < 11:
+            notes.append('The kernel gave only a short counter line for %s, so its latency and utilization are empty.'
+                         % row['name'])
+        out.append(item)
+    return out
+
+
+# ---------------------------------------------------------------- report
+
+def _check_interval(interval):
+    if type(interval) not in (int, float) or isinstance(interval, bool) or not MIN_INTERVAL <= interval <= MAX_INTERVAL:
+        raise ValueError('The host read interval must be a number of seconds between %g and %g.'
+                         % (MIN_INTERVAL, MAX_INTERVAL))
+
+
+def host_report(remote, pid, paths=None, interval=DEFAULT_INTERVAL, sleep=time.sleep, clock=time.time,
+                cancel=None, run=None):
+    """Two samples ``interval`` seconds apart, compared into a host-1.0 report."""
+    _check_interval(interval)
+
+    def check():
+        if cancel is not None and cancel.is_set():
+            raise HostReadCancelled('The host read was cancelled.')
+
+    check()
+    first = take_sample(remote, pid, paths, clock=clock)
+    # The window is measured from the first sample's start; its own reads count.
+    while True:
+        check()
+        left = interval - (clock() - first['t'])
+        if left <= 0:
+            break
+        sleep(min(SLEEP_STEP_S, left))
+    check()
+    second = take_sample(remote, pid, paths, clock=clock)
+    report = compare(first, second)
+    if run is not None:
+        report['ebpf'] = readiness(remote, run, clock=clock)
+    return report
+
+
+# --------------------------------------------------------------- readiness
+
+_INSTALL = {
+    # Package manager by os-release ID; package name "bpftrace" as seen on the
+    # lab hosts (Ubuntu 24.04, Rocky 9, Fedora). Not in the batch references.
+    'ubuntu': 'sudo apt install bpftrace', 'debian': 'sudo apt install bpftrace',
+    'fedora': 'sudo dnf install bpftrace', 'rocky': 'sudo dnf install bpftrace',
+    'rhel': 'sudo dnf install bpftrace', 'almalinux': 'sudo dnf install bpftrace',
+    'centos': 'sudo dnf install bpftrace',
+}
+
+
+def _run_text(run, argv):
+    try:
+        result = run(argv)
+    except Exception:
+        return None, ''
+    if not isinstance(result, dict):
+        return None, ''
+    return result.get('exit_code'), str(result.get('output') or '')
+
+
+def readiness(remote, run, clock=time.time, user=None):
+    """The "ebpf" section: bpftrace path and version, kernel switches, sudo and install command."""
+    reader = _Reader(remote, 0, clock, SAMPLE_BUDGET_S)
+    path = None
+    for candidate in BPFTRACE_PATHS:
+        if reader.exists(candidate):
+            path = candidate
+            break
+    version = None
+    if path is not None:
+        code, output = _run_text(run, (path, '--version'))
+        found = re.search(r'bpftrace v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)', output)
+        version = found.group(1) if code == 0 and found else None
+    btf = reader.exists('/sys/kernel/btf/vmlinux')
+    lockdown = reader.read('/sys/kernel/security/lockdown')
+    mode = _bracketed(lockdown) if lockdown is not None else None
+    sysctls = dict((name, _single_int(reader.read('/proc/sys/kernel/' + name)))
+                   for name in ('unprivileged_bpf_disabled', 'perf_event_paranoid', 'kptr_restrict'))
+    release = reader.read('/etc/os-release')
+    distro = (parse_os_release(release) if release is not None else {}).get('id')
+    sudo = {'status': 'unknown', 'detail': 'bpftrace is not installed, so sudo was not checked.',
+            'sudoers_line': None}
+    if path is not None:
+        code, output = _run_text(run, ('sudo', '-n', '-l', '-l', '--', path, '-f', 'json', '-'))
+        if code == 0:
+            sudo = {'status': 'allowed', 'detail': 'sudo -n allows bpftrace for this user.', 'sudoers_line': None}
+        elif code is None:
+            sudo['detail'] = 'The sudo check could not run.'
+        else:
+            subject = user if isinstance(user, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,31}', user) \
+                and user != 'ALL' else '<ssh user>'
+            status = 'password_required' if 'password is required' in output else 'not_allowed'
+            sudo = {'status': status,
+                    'detail': ('sudo -n needs a password for bpftrace.' if status == 'password_required'
+                               else 'sudo -n does not allow bpftrace for this user.'),
+                    'sudoers_line': '%s ALL=(root) NOPASSWD: %s' % (subject, path)}
+    return {'bpftrace': {'path': path, 'version': version}, 'btf': btf, 'lockdown': mode,
+            'unprivileged_bpf_disabled': sysctls['unprivileged_bpf_disabled'],
+            'perf_event_paranoid': sysctls['perf_event_paranoid'], 'kptr_restrict': sysctls['kptr_restrict'],
+            'sudo': sudo, 'root_login': (user == 'root') if isinstance(user, str) else None,
+            'install_command': None if path is not None else _INSTALL.get(distro),
+            'unreadable': reader.finish()}
+
+
+# ----------------------------------------------------------------- session
+
+@contextlib.contextmanager
+def session_for(store, profile_id, open_new=False):
+    """Yield the profile's Remote management SFTP session, or None.
+
+    With ``open_new`` false (every automatic caller: Health, Refresh all, the
+    report) a session is never opened: only one a user click already opened
+    and that is still alive is yielded. ``open_new`` is true only for the
+    user's own click (Read host, Record).
+    """
+    from . import sftp_api
+    link = store.remote_access_effective(profile_id)
+    ssh_id = link.get('ssh_connection_id') if isinstance(link, dict) else None
+    with contextlib.ExitStack() as stack:
+        session = None
+        if ssh_id:
+            try:
+                session = stack.enter_context(sftp_api.cached_session(store, ssh_id, bool(open_new)))
+            except ValueError:  # The linked SSH connection no longer exists.
+                session = None
+        yield session
