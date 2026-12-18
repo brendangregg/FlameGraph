@@ -819,6 +819,8 @@ try {
       summary: "INPLACE, rebuilds the table", text: "Rebuilds the table in place; concurrent writes continue.",
       reason: "InnoDB does this in place, but must rebuild the table (a new clustered index) to do it.",
       source: "mysql-server storage/innobase/handler/handler0alter.cc:128-138 INNOBASE_ALTER_REBUILD",
+      duckdb: { blockers: [{ code: "generated", text: "Generated columns are refused.", source: "engine blocker source" }],
+        changes: [{ code: "uniqueness", text: "Uniqueness is not enforced.", source: "engine change source" }] },
       notes: ["The ALTER waits for a metadata lock at its start and end."],
       clauses: [{ text: "ADD COLUMN x INT", algorithm: "INPLACE", rebuild: true, concurrent_dml: true,
         summary: "INPLACE, rebuilds the table", outcome: "Rebuilds the table in place; concurrent writes continue.",
@@ -831,6 +833,8 @@ try {
   mock.run.push({ status: "declined", message: "Nothing was sent.", session: session() });
   await chord("Enter");
   await page.waitForSelector('[aria-label="ALTER TABLE preflight"]');
+  assert.match(await text('[aria-label="ALTER TABLE preflight"] [role="alert"]'), /Generated columns are refused.*Source: engine blocker source/);
+  assert.match(await text('[aria-label="ALTER TABLE preflight"] .duckdb-conversion'), /What changes in DuckDB[\s\S]*Uniqueness is not enforced.*Source: engine change source/);
   // The prediction sits with the size and lock evidence; its reasons are in a disclosure.
   assert.match(await text('[aria-label="ALTER TABLE preflight"] .alter-prediction'),
     /INPLACE, rebuilds the table\. Rebuilds the table in place; concurrent writes continue\./);
@@ -866,6 +870,19 @@ try {
   assert.equal(calls("/api/audit/declined").length, declinedBefore, "and no second decline record");
   // The decline is a request of its own: until its reply, Run stays pending
   // and its shortcut does nothing, so wait for the outcome it reports.
+  await page.waitForFunction(() => /Cancelled\. Nothing was sent/.test(document.querySelector(".statusbar-note")?.textContent || ""));
+
+  // Conversion changes remain visible when the algorithm is unknown.
+  mock.run.push({ status: "needs_confirmation", session: session(),
+    confirmation: confirmation("alter-unknown", [guard, WRITE], { tone: "danger", category: "ddl", alter_preflight: { ...alterPreflight,
+      prediction: { ...alterPreflight.prediction, predicted: false, reason: "Not predicted: Older servers", duckdb: { blockers: [], changes: alterPreflight.prediction.duckdb.changes } } } }) });
+  mock.run.push({ status: "declined", message: "Nothing was sent.", session: session() });
+  await chord("Enter");
+  await page.waitForSelector('[aria-label="ALTER TABLE preflight"]');
+  assert.match(await text('[aria-label="ALTER TABLE preflight"] .duckdb-conversion'), /Uniqueness is not enforced/);
+  assert.equal(await page.$eval('[aria-label="ALTER TABLE preflight"] .duckdb-conversion', e => e.checkVisibility()), true);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector(".editor-confirm"));
   await page.waitForFunction(() => /Cancelled\. Nothing was sent/.test(document.querySelector(".statusbar-note")?.textContent || ""));
 
   // The running ALTER polls only its own session. A hidden editor, Stop,

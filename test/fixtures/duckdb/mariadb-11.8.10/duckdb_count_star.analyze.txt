@@ -1,0 +1,9 @@
+run_in_duckdb('EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM "duck_lab"."events"')
+explain_key	explain_value	
+VARCHAR	VARCHAR	
+[ Rows: 1]
+analyzed_plan	{
+    "result": "error"
+}
+
+

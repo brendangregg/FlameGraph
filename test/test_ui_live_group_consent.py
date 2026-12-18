@@ -154,6 +154,7 @@ class LiveConsentTests(groups.GroupCase):
         # Each collector seam attempts two real connector invocations. This
         # table checks dispatch coverage, including all server-view paths.
         collectors = {
+            'duckdb-profile/prepare': 'duckdb_profile.prepare',
             'index-suggestion': 'index_hint.read_suggestion', 'top': 'discover.top_report',
             'slow-log': 'slow_queries.slow_log_table_report', 'digest-tables': 'discover.digest_tables',
             'digest-histogram': 'discover.digest_histogram', 'running': 'discover.running_report',

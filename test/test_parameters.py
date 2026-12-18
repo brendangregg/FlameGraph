@@ -60,6 +60,57 @@ class TestComputeParameters(unittest.TestCase):
         self.assertEqual(found["innodb_buffer_pool_size"]["checks"], ["buffer_pool"])
         self.assertEqual(json.loads(json.dumps(report, allow_nan=False)), report)
 
+    def test_alisql_duckdb_catalog_and_mysql_same_name_is_unaffected(self):
+        rows = [["duckdb_mode", "ON"], ["duckdb_threads", "2"]]
+        ali = items(P.compute_parameters("mysql", (8, 0, 44), rows=rows,
+                                         info_rows=[], persisted_rows=[], flavor="alisql"))
+        self.assertEqual((ali["duckdb_mode"]["scope"], ali["duckdb_mode"]["apply_type"],
+                          ali["duckdb_mode"]["modifiable"], ali["duckdb_mode"]["type"],
+                          ali["duckdb_mode"]["values"]),
+                         ("global", "static", "restart", "enum", ["NONE", "ON"]))
+        self.assertIn("Whether to enable duckdb storage engine", ali["duckdb_mode"]["description"])
+        self.assertEqual((ali["duckdb_threads"]["scope"], ali["duckdb_threads"]["apply_type"],
+                          ali["duckdb_threads"]["modifiable"], ali["duckdb_threads"]["type"]),
+                         ("global", "dynamic", "now", "integer"))
+        self.assertIn("0 means 'auto'", ali["duckdb_threads"]["description"])
+
+        mysql = items(P.compute_parameters("mysql", (8, 0, 44), rows=[["duckdb_mode", "ON"]],
+                                           info_rows=[], persisted_rows=[], flavor="mysql"))["duckdb_mode"]
+        self.assertEqual((mysql["scope"], mysql["apply_type"], mysql["modifiable"], mysql["type"],
+                          mysql["values"], mysql["description"], mysql["vendor"]),
+                         (None, None, None, None, None, None, None))
+
+        from myflames import alisql_duckdb_sysvars
+        before = {}
+        for engine, flavor in (("mysql", "mysql"), ("mysql", "percona"),
+                               ("mysql", "villagesql"), ("mariadb", "mariadb")):
+            if engine == "mysql":
+                report = P.compute_parameters(engine, (8, 0, 44), rows=[["duckdb_mode", "ON"]],
+                                              info_rows=[], persisted_rows=[], flavor=flavor)
+            else:
+                report = P.compute_parameters(
+                    engine, (11, 8, 10), catalog_rows=[["duckdb_mode", "ON", "COMPILE-TIME", "ON",
+                                                       "GLOBAL", "ENUM", None, None, None, "NONE,ON",
+                                                       "YES", None, "MariaDB source description", "REQUIRED"]],
+                    flavor=flavor)
+            before[(engine, flavor)] = items(report)["duckdb_mode"]
+        with mock.patch.dict(alisql_duckdb_sysvars.SYSVARS,
+                             {"duckdb_mode": ("both", "boolean", "ro")}), \
+                mock.patch.dict(alisql_duckdb_sysvars.VALUES, {"duckdb_mode": ("ALI_ONLY",)}), \
+                mock.patch.dict(alisql_duckdb_sysvars.DESCRIPTIONS,
+                                {"duckdb_mode": "AliSQL catalog sentinel"}):
+            for engine, flavor in before:
+                if engine == "mysql":
+                    report = P.compute_parameters(engine, (8, 0, 44), rows=[["duckdb_mode", "ON"]],
+                                                  info_rows=[], persisted_rows=[], flavor=flavor)
+                else:
+                    report = P.compute_parameters(
+                        engine, (11, 8, 10), catalog_rows=[["duckdb_mode", "ON", "COMPILE-TIME", "ON",
+                                                           "GLOBAL", "ENUM", None, None, None, "NONE,ON",
+                                                           "YES", None, "MariaDB source description", "REQUIRED"]],
+                        flavor=flavor)
+                self.assertEqual(items(report)["duckdb_mode"], before[(engine, flavor)])
+
     def test_mysql_9_metadata_unknown_names_and_description_cap(self):
         report = mysql([["plugin_limit", "5"], ["binlog_row_image", "FULL"], ["only_session", "1"]],
                        version=(9, 7, 0), metadata_rows=[

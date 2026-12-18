@@ -1,0 +1,7 @@
+RESULT
+Catalog Error: Table with name customers does not exist!
+Did you mean "sales_fact"?
+
+LINE 1: ... n, SUM(e.value) AS total FROM duckdb.duck_lab.events e JOIN duckdb.duck_lab.customers c ON c.id = e.customer_id GROUP...
+                                                                        ^
+

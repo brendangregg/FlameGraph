@@ -45,7 +45,7 @@ SCHEMA_URL = "https://myflames.dev/schemas/sidecar-v1.json"
 
 # Allowed enum values. ``build_sidecar`` + ``validate_sidecar`` reject anything
 # outside these sets to keep downstream agents stable.
-_ENGINES = frozenset({"mysql", "mariadb", "unknown"})
+_ENGINES = frozenset({"mysql", "mariadb", "duckdb", "unknown"})
 _SOURCE_TYPES = frozenset({"file", "live", "stdin"})
 _WARNING_SEVERITIES = frozenset({"error", "warn", "info"})
 # Detail levels for build_sidecar. "full" is the complete record (default, what
@@ -498,6 +498,8 @@ def build_sidecar(
 
     # ---- Build the top-level payload -----------------------------------
     source = {"type": source_type}
+    if engine is None and isinstance(root, dict) and root.get("engine") == "duckdb":
+        engine = "duckdb"
     if engine:
         source["engine"] = engine
     if engine_version:

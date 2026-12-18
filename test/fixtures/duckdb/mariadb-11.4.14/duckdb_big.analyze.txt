@@ -1,0 +1,305 @@
+run_in_duckdb('EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS sv, AVG(e.value) AS av, MIN(s.price) AS mn, MAX(s.price) AS mx, SUM(s.qty * s.price) AS rev, RANK() OVER (ORDER BY SUM(e.value) DESC) AS rk FROM "duck_lab"."eve
+explain_key	explain_value	
+VARCHAR	VARCHAR	
+[ Rows: 1]
+analyzed_plan	{
+    "io": {
+        "total_bytes_read": 0,
+        "total_bytes_written": 0,
+        "total_read_operations": 0,
+        "total_read_time": 0.0,
+        "total_write_operations": 0,
+        "total_write_time": 0.0
+    },
+    "operator": [
+        {
+            "extra_info": {},
+            "intermediate_rows": 0,
+            "intermediate_size_bytes": 0,
+            "name": "RESULT_COLLECTOR",
+            "timing": 0.0,
+            "type": "RESULT_COLLECTOR",
+            "children": [
+                {
+                    "extra_info": {},
+                    "intermediate_rows": 0,
+                    "intermediate_size_bytes": 0,
+                    "name": "EXPLAIN_ANALYZE",
+                    "timing": 8.3e-8,
+                    "type": "EXPLAIN_ANALYZE",
+                    "children": [
+                        {
+                            "extra_info": {
+                                "Projections": [
+                                    "#0",
+                                    "#1",
+                                    "#2",
+                                    "#3",
+                                    "#4",
+                                    "#5",
+                                    "#6",
+                                    "#7"
+                                ],
+                                "Estimated Cardinality": "223"
+                            },
+                            "intermediate_rows": 200,
+                            "intermediate_size_bytes": 13600,
+                            "name": "PROJECTION",
+                            "timing": 2.91e-7,
+                            "type": "PROJECTION",
+                            "children": [
+                                {
+                                    "extra_info": {
+                                        "Projections": "rank() OVER (ORDER BY sum(value) DESC NULLS LAST)",
+                                        "Estimated Cardinality": "223"
+                                    },
+                                    "intermediate_rows": 200,
+                                    "intermediate_size_bytes": 13600,
+                                    "name": "WINDOW",
+                                    "timing": 0.000181251,
+                                    "type": "WINDOW",
+                                    "children": [
+                                        {
+                                            "extra_info": {
+                                                "Projections": [
+                                                    "#0",
+                                                    "#1",
+                                                    "#2",
+                                                    "\"/\"(#3, CAST(#7 AS DOUBLE))",
+                                                    "#4",
+                                                    "#5",
+                                                    "#6"
+                                                ],
+                                                "Estimated Cardinality": "223"
+                                            },
+                                            "intermediate_rows": 200,
+                                            "intermediate_size_bytes": 12000,
+                                            "name": "PROJECTION",
+                                            "timing": 0.000005334,
+                                            "type": "PROJECTION",
+                                            "children": [
+                                                {
+                                                    "extra_info": {
+                                                        "Projections": [
+                                                            "CAST(#0 AS INTEGER)",
+                                                            "#1",
+                                                            "#2",
+                                                            "#2",
+                                                            "#3",
+                                                            "#4",
+                                                            "#5",
+                                                            "#1"
+                                                        ],
+                                                        "Estimated Cardinality": "223"
+                                                    },
+                                                    "intermediate_rows": 200,
+                                                    "intermediate_size_bytes": 13600,
+                                                    "name": "PROJECTION",
+                                                    "timing": 0.000002459,
+                                                    "type": "PROJECTION",
+                                                    "children": [
+                                                        {
+                                                            "extra_info": {
+                                                                "Groups": "#0",
+                                                                "Aggregates": [
+                                                                    "count_star()",
+                                                                    "sum(#1)",
+                                                                    "min(#2)",
+                                                                    "max(#3)",
+                                                                    "sum(#4)"
+                                                                ],
+                                                                "Estimated Cardinality": "223"
+                                                            },
+                                                            "intermediate_rows": 200,
+                                                            "intermediate_size_bytes": 9800,
+                                                            "name": "PERFECT_HASH_GROUP_BY",
+                                                            "timing": 0.012232588000000003,
+                                                            "type": "PERFECT_HASH_GROUP_BY",
+                                                            "children": [
+                                                                {
+                                                                    "extra_info": {
+                                                                        "Projections": [
+                                                                            "product",
+                                                                            "value",
+                                                                            "price",
+                                                                            "price",
+                                                                            "(CAST(qty AS DECIMAL(18,0)) * price)"
+                                                                        ],
+                                                                        "Estimated Cardinality": "1511487"
+                                                                    },
+                                                                    "intermediate_rows": 2000000,
+                                                                    "intermediate_size_bytes": 66000000,
+                                                                    "name": "PROJECTION",
+                                                                    "timing": 0.006476516000000012,
+                                                                    "type": "PROJECTION",
+                                                                    "children": [
+                                                                        {
+                                                                            "extra_info": {
+                                                                                "Projections": [
+                                                                                    "#0",
+                                                                                    "CAST(#1 AS UTINYINT)",
+                                                                                    "#2",
+                                                                                    "#3"
+                                                                                ],
+                                                                                "Estimated Cardinality": "1511487"
+                                                                            },
+                                                                            "intermediate_rows": 2000000,
+                                                                            "intermediate_size_bytes": 42000000,
+                                                                            "name": "PROJECTION",
+                                                                            "timing": 0.0004254500000000005,
+                                                                            "type": "PROJECTION",
+                                                                            "children": [
+                                                                                {
+                                                                                    "extra_info": {
+                                                                                        "Join Type": "INNER",
+                                                                                        "Conditions": "customer_id = customer_id",
+                                                                                        "Estimated Cardinality": "1511487"
+                                                                                    },
+                                                                                    "intermediate_rows": 2000000,
+                                                                                    "intermediate_size_bytes": 48000000,
+                                                                                    "name": "HASH_JOIN",
+                                                                                    "timing": 0.012870693999999998,
+                                                                                    "type": "HASH_JOIN",
+                                                                                    "children": [
+                                                                                        {
+                                                                                            "extra_info": {
+                                                                                                "Table": "__duckdb.duck_lab.events",
+                                                                                                "Type": "Sequential Scan",
+                                                                                                "Projections": [
+                                                                                                    "customer_id",
+                                                                                                    "value"
+                                                                                                ],
+                                                                                                "Dynamic Filters": "optional: customer_id IN PRF(customer_id)",
+                                                                                                "Estimated Cardinality": "200000"
+                                                                                            },
+                                                                                            "intermediate_rows": 200000,
+                                                                                            "intermediate_size_bytes": 2400000,
+                                                                                            "name": "SEQ_SCAN",
+                                                                                            "row_groups_scanned": 2,
+                                                                                            "rows_scanned": 200000,
+                                                                                            "timing": 0.000372709,
+                                                                                            "total_row_groups_to_scan": 2,
+                                                                                            "type": "TABLE_SCAN"
+                                                                                        },
+                                                                                        {
+                                                                                            "extra_info": {
+                                                                                                "Table": "__duckdb.duck_lab.sales_fact",
+                                                                                                "Type": "Sequential Scan",
+                                                                                                "Projections": [
+                                                                                                    "customer_id",
+                                                                                                    "product",
+                                                                                                    "price",
+                                                                                                    "qty"
+                                                                                                ],
+                                                                                                "Estimated Cardinality": "50000"
+                                                                                            },
+                                                                                            "intermediate_rows": 50000,
+                                                                                            "intermediate_size_bytes": 1000000,
+                                                                                            "name": "SEQ_SCAN",
+                                                                                            "row_groups_scanned": 1,
+                                                                                            "rows_scanned": 50000,
+                                                                                            "timing": 0.00009771000000000001,
+                                                                                            "total_row_groups_to_scan": 1,
+                                                                                            "type": "TABLE_SCAN"
+                                                                                        }
+                                                                                    ]
+                                                                                }
+                                                                            ]
+                                                                        }
+                                                                    ]
+                                                                }
+                                                            ]
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "optimizer": {
+        "aggregate_function_rewriter": 0.000048958,
+        "aggregate_reuse": 0.000006708,
+        "build_side_probe_side": 0.000007833,
+        "column_lifetime": 0.000007501,
+        "common_aggregate": 0.000003917,
+        "common_subexpressions": 0.000003958,
+        "common_subplan": 0.000034542,
+        "cte_filter_pusher": 7.5e-7,
+        "cte_inlining": 9.99e-7,
+        "deliminator": 0.000001459,
+        "duplicate_groups": 0.000005458,
+        "empty_result_pullup": 9.16e-7,
+        "expression_rewriter": 0.0000235,
+        "extension": 0.000002458,
+        "filter_pullup": 0.0000015,
+        "filter_pushdown": 0.00002575,
+        "grouping_sets": 9.58e-7,
+        "in_clause": 0.000001041,
+        "join_elimination": 0.000008,
+        "join_filter_pushdown": 0.000023708,
+        "join_order": 0.000092292,
+        "late_materialization": 8.75e-7,
+        "limit_pushdown": 5.84e-7,
+        "outer_join_simplification": 0.000005041,
+        "partial_aggregate_pushdown": 0.000003417,
+        "partitioned_execution": 0.000001042,
+        "projection_placement": 0.000017292,
+        "projection_pullup": 0.000007416,
+        "redundant_order_keys": 0.000003,
+        "regex_range": 5.83e-7,
+        "reorder_filter": 0.000001583,
+        "row_group_pruner": 5.84e-7,
+        "row_number_rewriter": 8.33e-7,
+        "sampling_pushdown": 2.08e-7,
+        "scalar_fn_pushdown": 4.58e-7,
+        "self_join_aggregate": 0.000001459,
+        "statistics_propagation": 0.000115,
+        "top_n": 4.58e-7,
+        "top_n_window_elimination": 0.000003334,
+        "total_time": 0.000542958,
+        "type_pushdown": 9.59e-7,
+        "unnest_rewriter": 9.58e-7,
+        "unused_columns": 0.000027,
+        "window_self_join": 0.000002541
+    },
+    "parser": {
+        "total_time": 0.000329875
+    },
+    "physical_planner": {
+        "column_binding": 0.000007375,
+        "create_plan": 0.000036875,
+        "resolve_types": 6.66e-7,
+        "total_time": 0.000050667
+    },
+    "planner": {
+        "binding_time": 0.000358166,
+        "total_time": 0.000431291
+    },
+    "query": {
+        "cpu_time": 0.03266508500000001,
+        "sql": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS sv, AVG(e.value) AS av, MIN(s.price) AS mn, MAX(s.price) AS mx, SUM(s.qty * s.price) AS rev, RANK() OVER (ORDER BY SUM(e.value) DESC) AS rk FROM \"duck_lab\".\"events\" e JOIN \"duck_lab\".\"sales_fact\" s ON s.customer_id = e.customer_id GROUP BY s.product",
+        "total_intermediate_rows": 6251000,
+        "total_intermediate_size_bytes": 159462600,
+        "total_row_groups_scanned": 3,
+        "total_row_groups_to_scan": 3,
+        "total_rows_scanned": 250000,
+        "total_time": 0.022249667
+    },
+    "system": {
+        "blocked_thread_time": 0.020826,
+        "peak_buffer_memory": 9249368,
+        "peak_streaming_buffer_size": 0,
+        "peak_temp_dir_size": 0,
+        "total_bytes_spilled": 0,
+        "total_memory_allocated": 4980736
+    }
+}
+
+

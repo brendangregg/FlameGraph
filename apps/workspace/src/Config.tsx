@@ -1182,11 +1182,16 @@ function findings(checks: ConfigCheck[]) {
 }
 /** Only the official manuals the desktop app opens (apps/desktop/backend.cjs). */
 const DOC_HOSTS = new Set(["dev.mysql.com", "mariadb.com", "docs.percona.com", "villagesql.com"]);
+/** DuckDB documents its variables in the products' repositories: allow exactly these pages, not all of github.com. */
+const DUCKDB_DOC_URLS = new Set([
+  "https://github.com/MariaDB/server/blob/11.4/storage/duckdb/README.md",
+  "https://github.com/alibaba/AliSQL/blob/AliSQL-8.0.44-3/wiki/duckdb/duckdb-en.md",
+]);
 export function documentationLink(doc: ConfigParameter["documentation"]): { url: string; source: string } | null {
   if (!doc || typeof doc.url !== "string") return null;
   try {
     const u = new URL(doc.url);
-    return u.protocol === "https:" && !u.username && !u.password && !u.port && DOC_HOSTS.has(u.hostname)
+    return u.protocol === "https:" && !u.username && !u.password && !u.port && (DOC_HOSTS.has(u.hostname) || DUCKDB_DOC_URLS.has(u.href))
       ? { url: u.href, source: doc.source || "Documentation" } : null;
   } catch { return null; }
 }
@@ -1351,7 +1356,7 @@ function ConfigListView({ connection, disabled, onBack, selection, report: bound
     await load(true);
   }
   const columns: Column<ConfigParameter>[] = [
-    { key: "name", label: "Name", primary: true, width: 260, sort: p => p.name, render: p => <span className="parameter-name">{recommendation(p) && <StatusDot tone={recommendation(p)!.status} />}<code>{p.name}</code>{p.vendor === "percona" && <Pill title="A variable Percona Server adds to MySQL">Percona</Pill>}{p.vendor === "villagesql" && <Pill title="A variable VillageSQL adds to MySQL">VillageSQL</Pill>}</span> },
+    { key: "name", label: "Name", primary: true, width: 260, sort: p => p.name, render: p => <span className="parameter-name">{recommendation(p) && <StatusDot tone={recommendation(p)!.status} />}<code>{p.name}</code>{p.vendor === "duckdb" && <Pill title="A DuckDB variable">DuckDB</Pill>}{p.vendor === "percona" && <Pill title="A variable Percona Server adds to MySQL">Percona</Pill>}{p.vendor === "villagesql" && <Pill title="A variable VillageSQL adds to MySQL">VillageSQL</Pill>}</span> },
     { key: "value", label: "Value", width: editing ? 320 : 180, minWidth: editing ? 300 : undefined, sort: p => p.value, render: p => {
       const staged = Object.prototype.hasOwnProperty.call(drafts, p.name);
       const reason = unmodifiable(p, report?.engine || null);

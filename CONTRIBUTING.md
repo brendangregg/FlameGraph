@@ -89,7 +89,7 @@ test/
   test_advisor.py      # Per-rule positive + negative tests
   test_slice1_contracts.py    # Advisor digest goldens, MariaDB invariants,
                        # node_id stability
-  test_compare_sidecar.py     # compare-1.0 round-trip + classification
+  test_compare_sidecar.py     # compare-1.1 round-trip + classification
   test_labels.py       # fit_label() pure-function tests
   test_svg_contract.py # assert_svg_contract() helper + renderer self-tests
   test_teach.py        # Cost-model + lesson HTML content tests

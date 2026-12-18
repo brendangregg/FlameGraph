@@ -42,7 +42,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # tests again in this module.
 import test_extensions as _extensions_suite  # noqa: E402
 import test_lifecycle as _lifecycle_suite  # noqa: E402
-from _perf_replay import FakeTime, assert_read_only, expanded_preflight_sql, replay  # noqa: E402
+from _perf_replay import (FakeTime, INDEXES_DUCKDB_VARIABLES, assert_read_only,  # noqa: E402
+                          expanded_preflight_sql, replay)
 from test_chart_data import COMPACT_SCHEMA, SCHEMA, validate  # noqa: E402
 from test_indexes import raw as index_raw, stat  # noqa: E402
 from test_io_stats import snap  # noqa: E402
@@ -375,7 +376,7 @@ class TestCodebaseReadFallbacks(unittest.TestCase):
 
     def connection_test(self, version, comment, codebase=None, failure=None):
         answers = {"SELECT @@version": version + "\n", "SELECT @@version_comment": comment + "\n",
-                   "SHOW DATABASES": "shop\n"}
+                   "SHOW DATABASES": "shop\n", "SHOW GLOBAL STATUS LIKE 'Duckdb_version'": ""}
         sent = []
 
         def run(sql, **kwargs):
@@ -457,6 +458,13 @@ class TestRecordedVillageViews(unittest.TestCase):
     LABELS = {"villagesql-8.4": ("mysql", "VillageSQL 0.0.8 (MySQL 8.4.11)"),
               "villagesql-percona-8.4": ("percona", "VillageSQL 0.0.8 (Percona Server 8.4.11)")}
 
+    def _show_variable_names(self, tag, sql):
+        prefix = tag + "SHOW GLOBAL VARIABLES WHERE Variable_name IN ("
+        self.assertTrue(sql.startswith(prefix) and sql.endswith(")"), sql)
+        parts = [part.strip() for part in sql[len(prefix):-1].split(",")]
+        self.assertTrue(parts and all(re.fullmatch(r"'[a-z0-9_.]+'", part) for part in parts), sql)
+        return [part[1:-1] for part in parts]
+
     def test_config_tables_and_indexes_replay_every_recorded_statement(self):
         views = (("config", config_review.config_report, config_review.format_text, config_review.CONFIG_TAG),
                  ("tables", schema_health.table_report, schema_health.format_text, schema_health.TABLES_TAG),
@@ -468,9 +476,22 @@ class TestRecordedVillageViews(unittest.TestCase):
                     report = read(conn, **data["args"])
                     assert_read_only(self, conn, tag)
                     json.dumps(report, allow_nan=False)
-                    # A VillageSQL recording answers its own codebase: no alias.
-                    self.assertEqual(conn.aliases, {})
-                    self.assertEqual([sql for sql, _flags in conn.calls], [call[0] for call in data["calls"]])
+                    # A VillageSQL recording answers its own codebase: no alias
+                    # except the DuckDB optional names added to indexes preflight.
+                    if view == "indexes":
+                        for expanded, recorded in conn.aliases.items():
+                            expanded_names = self._show_variable_names(tag, expanded)
+                            recorded_names = self._show_variable_names(tag, recorded)
+                            self.assertEqual(expanded_names, sorted(set(expanded_names)))
+                            self.assertEqual(recorded_names, sorted(set(recorded_names)))
+                            self.assertEqual(set(recorded_names) - set(expanded_names), set())
+                            self.assertEqual(set(expanded_names) - set(recorded_names),
+                                             set(INDEXES_DUCKDB_VARIABLES))
+                        self.assertEqual([conn.aliases.get(sql, sql) for sql, _flags in conn.calls],
+                                         [call[0] for call in data["calls"]])
+                    else:
+                        self.assertEqual(conn.aliases, {})
+                        self.assertEqual([sql for sql, _flags in conn.calls], [call[0] for call in data["calls"]])
                     self.assertEqual((report["engine"], report["flavor"], report["server_product"],
                                       report["server_base"]), ("mysql", "villagesql", "VillageSQL", base))
                     self.assertTrue(text(report).startswith(label + ","), text(report).splitlines()[0])

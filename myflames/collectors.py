@@ -111,13 +111,15 @@ def _strip_comments_and_literals(sql):
     return _TOKENS.sub(_mask, sql)
 
 
-def extract_table_references(sql, default_schema=None, limit=None):
+def extract_table_references(sql, default_schema=None, limit=None, aliases=None):
     """Return ``(schema, table)`` pairs and caveats from statement text.
 
     This is a bounded text match, not SQL resolution or evidence of access.
     Reuses the collectors' literal/comment masking. CTE names are scoped to
     their query and nested queries; qualified names always name real objects.
     Pairs keep dots inside quoted names unambiguous for metadata predicates.
+    When supplied, ``aliases`` collects alias -> set of concrete table pairs;
+    CTEs and derived tables never establish a concrete alias target.
     """
     if not sql:
         return [], []
@@ -166,12 +168,13 @@ def extract_table_references(sql, default_schema=None, limit=None):
         # Do not fold names: case-distinct tables can coexist on both engines.
         key = (schema, table)
         if key in seen:
-            return
+            return key
         seen.add(key)
         if limit is not None and len(found) >= limit:
             note("Only the first %d tables found in the statement text are listed." % limit)
             return
         found.append(key)
+        return key
 
     def walk(start, stop, inherited, depth=0, table_group=False):
         if depth > 64:
@@ -266,7 +269,23 @@ def extract_table_references(sql, default_schema=None, limit=None):
                         else:
                             note("Table functions were skipped as table names.")
                     else:
-                        add(schema, table, ctes)
+                        pair = add(schema, table, ctes)
+                        if aliases is not None and pair is not None:
+                            alias_pos = pos + 1
+                            explicit = word(alias_pos, 'AS')
+                            if explicit:
+                                alias_pos += 1
+                            alias = identifier(alias_pos) if alias_pos < stop else None
+                            # Clause and join words after a table are not
+                            # implicit aliases. Quoted identifiers stay names.
+                            reserved = {'WHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'UNION',
+                                        'EXCEPT', 'INTERSECT', 'FOR', 'LOCK', 'WINDOW', 'JOIN',
+                                        'INNER', 'LEFT', 'RIGHT', 'FULL', 'OUTER', 'CROSS',
+                                        'NATURAL', 'STRAIGHT_JOIN', 'ON', 'USING', 'USE',
+                                        'FORCE', 'IGNORE', 'PARTITION', 'SET', 'RETURNING'}
+                            if alias and (explicit or tokens[alias_pos].startswith('`') or
+                                          alias.upper() not in reserved):
+                                aliases.setdefault(alias, set()).add(pair)
                 expecting = False
             pos += 1
 

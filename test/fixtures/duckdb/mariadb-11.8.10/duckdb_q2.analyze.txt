@@ -1,0 +1,6 @@
+run_in_duckdb('EXPLAIN (ANALYZE, FORMAT JSON) SELECT c.country, COUNT(*) AS n, SUM(e.value) AS total FROM "duck_lab"."events" e JOIN "duck_lab"."customers" c ON c.id = e.customer_id GROUP BY c.country')
+Catalog Error: Table with name customers does not exist!
+Did you mean "sales_fact"?
+
+LINE 1: ...*) AS n, SUM(e.value) AS total FROM "duck_lab"."events" e JOIN "duck_lab"."customers" c ON c.id = e.customer_id GROUP BY...
+                                                                          ^^^^^^^^^^^^^^^^^^^^^^^^

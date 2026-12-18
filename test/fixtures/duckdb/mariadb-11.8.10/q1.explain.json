@@ -1,0 +1,23 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 0.017777175,
+    "filesort": {
+      "sort_key": "`events`.kind",
+      "temporary_table": {
+        "nested_loop": [
+          {
+            "table": {
+              "table_name": "events",
+              "access_type": "ALL",
+              "loops": 1,
+              "rows": 10,
+              "cost": 0.011408792,
+              "filtered": 100
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,265 @@
+RESULT
+explain_key	explain_value	
+VARCHAR	VARCHAR	
+[ Rows: 1]
+analyzed_plan	{
+    "total_bytes_written": 0,
+    "total_bytes_read": 0,
+    "system_peak_temp_dir_size": 0,
+    "system_peak_buffer_memory": 37974016,
+    "rows_returned": 0,
+    "wal_replay_entry_count": 0,
+    "result_set_size": 0,
+    "query_name": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS sv, AVG(e.value) AS av, MIN(s.price) AS mn, MAX(s.price) AS mx, SUM(s.qty * s.price) AS rev, RANK() OVER (ORDER BY SUM(e.value) DESC) AS rk FROM duckdb.duck_lab.events e JOIN duckdb.duck_lab.sales_fact s ON s.customer_id = e.customer_id GROUP BY s.product",
+    "waiting_to_attach_latency": 0.0,
+    "write_to_wal_latency": 0.0,
+    "latency": 0.02148525,
+    "extra_info": {},
+    "total_memory_allocated": 4980736,
+    "cumulative_cardinality": 6250800,
+    "cpu_time": 0.030729456000000026,
+    "commit_local_storage_latency": 0.0,
+    "cumulative_rows_scanned": 250000,
+    "checkpoint_latency": 0.0,
+    "blocked_thread_time": 0.0,
+    "attach_replay_wal_latency": 0.0,
+    "attach_load_storage_latency": 0.0,
+    "children": [
+        {
+            "system_peak_temp_dir_size": 0,
+            "system_peak_buffer_memory": 0,
+            "result_set_size": 0,
+            "operator_timing": 8.4e-8,
+            "operator_name": "EXPLAIN_ANALYZE",
+            "extra_info": {},
+            "cumulative_cardinality": 6250800,
+            "cpu_time": 0.030729456000000026,
+            "operator_rows_scanned": 0,
+            "cumulative_rows_scanned": 250000,
+            "operator_cardinality": 0,
+            "operator_type": "EXPLAIN_ANALYZE",
+            "children": [
+                {
+                    "system_peak_temp_dir_size": 0,
+                    "system_peak_buffer_memory": 0,
+                    "result_set_size": 13600,
+                    "operator_timing": 2.5e-7,
+                    "operator_name": "PROJECTION",
+                    "extra_info": {
+                        "Projections": [
+                            "#0",
+                            "#1",
+                            "#2",
+                            "#3",
+                            "#4",
+                            "#5",
+                            "#6",
+                            "#7"
+                        ],
+                        "Estimated Cardinality": "1125"
+                    },
+                    "cumulative_cardinality": 6250800,
+                    "cpu_time": 0.030729372000000026,
+                    "operator_rows_scanned": 0,
+                    "cumulative_rows_scanned": 250000,
+                    "operator_cardinality": 200,
+                    "operator_type": "PROJECTION",
+                    "children": [
+                        {
+                            "system_peak_temp_dir_size": 0,
+                            "system_peak_buffer_memory": 0,
+                            "result_set_size": 13600,
+                            "operator_timing": 0.000194126,
+                            "operator_name": "WINDOW",
+                            "extra_info": {
+                                "Projections": "RANK() OVER (ORDER BY sum(value) DESC NULLS LAST)"
+                            },
+                            "cumulative_cardinality": 6250600,
+                            "cpu_time": 0.030729122000000025,
+                            "operator_rows_scanned": 0,
+                            "cumulative_rows_scanned": 250000,
+                            "operator_cardinality": 200,
+                            "operator_type": "WINDOW",
+                            "children": [
+                                {
+                                    "system_peak_temp_dir_size": 0,
+                                    "system_peak_buffer_memory": 0,
+                                    "result_set_size": 12000,
+                                    "operator_timing": 0.000001167,
+                                    "operator_name": "PROJECTION",
+                                    "extra_info": {
+                                        "Projections": [
+                                            "__internal_decompress_integral_integer(#0, 1)",
+                                            "#1",
+                                            "#2",
+                                            "#3",
+                                            "#4",
+                                            "#5",
+                                            "#6"
+                                        ],
+                                        "Estimated Cardinality": "1125"
+                                    },
+                                    "cumulative_cardinality": 6250400,
+                                    "cpu_time": 0.030534996000000026,
+                                    "operator_rows_scanned": 0,
+                                    "cumulative_rows_scanned": 250000,
+                                    "operator_cardinality": 200,
+                                    "operator_type": "PROJECTION",
+                                    "children": [
+                                        {
+                                            "system_peak_temp_dir_size": 0,
+                                            "system_peak_buffer_memory": 0,
+                                            "result_set_size": 11400,
+                                            "operator_timing": 0.010827649000000017,
+                                            "operator_name": "PERFECT_HASH_GROUP_BY",
+                                            "extra_info": {
+                                                "Groups": "#0",
+                                                "Aggregates": [
+                                                    "count_star()",
+                                                    "sum(#1)",
+                                                    "avg(#2)",
+                                                    "min(#3)",
+                                                    "max(#4)",
+                                                    "sum(#5)"
+                                                ]
+                                            },
+                                            "cumulative_cardinality": 6250200,
+                                            "cpu_time": 0.030533829000000026,
+                                            "operator_rows_scanned": 0,
+                                            "cumulative_rows_scanned": 250000,
+                                            "operator_cardinality": 200,
+                                            "operator_type": "PERFECT_HASH_GROUP_BY",
+                                            "children": [
+                                                {
+                                                    "system_peak_temp_dir_size": 0,
+                                                    "system_peak_buffer_memory": 0,
+                                                    "result_set_size": 82000000,
+                                                    "operator_timing": 0.004835420000000009,
+                                                    "operator_name": "PROJECTION",
+                                                    "extra_info": {
+                                                        "Projections": [
+                                                            "product",
+                                                            "value",
+                                                            "value",
+                                                            "price",
+                                                            "price",
+                                                            "(CAST(qty AS DECIMAL(18,0)) * price)"
+                                                        ],
+                                                        "Estimated Cardinality": "1409244"
+                                                    },
+                                                    "cumulative_cardinality": 6250000,
+                                                    "cpu_time": 0.01970618000000001,
+                                                    "operator_rows_scanned": 0,
+                                                    "cumulative_rows_scanned": 250000,
+                                                    "operator_cardinality": 2000000,
+                                                    "operator_type": "PROJECTION",
+                                                    "children": [
+                                                        {
+                                                            "system_peak_temp_dir_size": 0,
+                                                            "system_peak_buffer_memory": 0,
+                                                            "result_set_size": 42000000,
+                                                            "operator_timing": 0.00031325399999999957,
+                                                            "operator_name": "PROJECTION",
+                                                            "extra_info": {
+                                                                "Projections": [
+                                                                    "#0",
+                                                                    "__internal_compress_integral_utinyint(#1, 1)",
+                                                                    "#2",
+                                                                    "#3"
+                                                                ],
+                                                                "Estimated Cardinality": "1409244"
+                                                            },
+                                                            "cumulative_cardinality": 4250000,
+                                                            "cpu_time": 0.014870760000000002,
+                                                            "operator_rows_scanned": 0,
+                                                            "cumulative_rows_scanned": 250000,
+                                                            "operator_cardinality": 2000000,
+                                                            "operator_type": "PROJECTION",
+                                                            "children": [
+                                                                {
+                                                                    "system_peak_temp_dir_size": 0,
+                                                                    "system_peak_buffer_memory": 0,
+                                                                    "result_set_size": 48000000,
+                                                                    "operator_timing": 0.014348084000000002,
+                                                                    "operator_name": "HASH_JOIN",
+                                                                    "extra_info": {
+                                                                        "Join Type": "INNER",
+                                                                        "Conditions": "customer_id = customer_id",
+                                                                        "Estimated Cardinality": "1409244"
+                                                                    },
+                                                                    "cumulative_cardinality": 2250000,
+                                                                    "cpu_time": 0.014557506000000003,
+                                                                    "operator_rows_scanned": 0,
+                                                                    "cumulative_rows_scanned": 250000,
+                                                                    "operator_cardinality": 2000000,
+                                                                    "operator_type": "HASH_JOIN",
+                                                                    "children": [
+                                                                        {
+                                                                            "system_peak_temp_dir_size": 0,
+                                                                            "system_peak_buffer_memory": 0,
+                                                                            "result_set_size": 2400000,
+                                                                            "operator_timing": 0.00009612599999999998,
+                                                                            "operator_name": "SEQ_SCAN",
+                                                                            "extra_info": {
+                                                                                "Table": "duckdb.duck_lab.events",
+                                                                                "Type": "Sequential Scan",
+                                                                                "Projections": [
+                                                                                    "customer_id",
+                                                                                    "value"
+                                                                                ],
+                                                                                "Dynamic Filters": "optional: customer_id>=1 AND optional: customer_id<=5000",
+                                                                                "Estimated Cardinality": "200000"
+                                                                            },
+                                                                            "cumulative_cardinality": 200000,
+                                                                            "cpu_time": 0.00009612599999999998,
+                                                                            "operator_rows_scanned": 200000,
+                                                                            "cumulative_rows_scanned": 200000,
+                                                                            "operator_cardinality": 200000,
+                                                                            "operator_type": "TABLE_SCAN",
+                                                                            "children": []
+                                                                        },
+                                                                        {
+                                                                            "system_peak_temp_dir_size": 0,
+                                                                            "system_peak_buffer_memory": 0,
+                                                                            "result_set_size": 1000000,
+                                                                            "operator_timing": 0.000113296,
+                                                                            "operator_name": "SEQ_SCAN",
+                                                                            "extra_info": {
+                                                                                "Table": "duckdb.duck_lab.sales_fact",
+                                                                                "Type": "Sequential Scan",
+                                                                                "Projections": [
+                                                                                    "customer_id",
+                                                                                    "product",
+                                                                                    "price",
+                                                                                    "qty"
+                                                                                ],
+                                                                                "Estimated Cardinality": "50000"
+                                                                            },
+                                                                            "cumulative_cardinality": 50000,
+                                                                            "cpu_time": 0.000113296,
+                                                                            "operator_rows_scanned": 50000,
+                                                                            "cumulative_rows_scanned": 50000,
+                                                                            "operator_cardinality": 50000,
+                                                                            "operator_type": "TABLE_SCAN",
+                                                                            "children": []
+                                                                        }
+                                                                    ]
+                                                                }
+                                                            ]
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}
+
+

@@ -1,0 +1,299 @@
+{
+  "io": {
+    "total_bytes_read": 0,
+    "total_bytes_written": 0,
+    "total_read_operations": 0,
+    "total_read_time": 0.0,
+    "total_write_operations": 0,
+    "total_write_time": 0.0
+  },
+  "operator": [
+    {
+      "extra_info": {},
+      "intermediate_rows": 0,
+      "intermediate_size_bytes": 0,
+      "name": "RESULT_COLLECTOR",
+      "timing": 0.0,
+      "type": "RESULT_COLLECTOR",
+      "children": [
+        {
+          "extra_info": {},
+          "intermediate_rows": 0,
+          "intermediate_size_bytes": 0,
+          "name": "EXPLAIN_ANALYZE",
+          "timing": 8.4e-08,
+          "type": "EXPLAIN_ANALYZE",
+          "children": [
+            {
+              "extra_info": {
+                "Projections": [
+                  "#0",
+                  "#1",
+                  "#2",
+                  "#3",
+                  "#4",
+                  "#5",
+                  "#6",
+                  "#7"
+                ],
+                "Estimated Cardinality": "223"
+              },
+              "intermediate_rows": 200,
+              "intermediate_size_bytes": 13600,
+              "name": "PROJECTION",
+              "timing": 3.33e-07,
+              "type": "PROJECTION",
+              "children": [
+                {
+                  "extra_info": {
+                    "Projections": "rank() OVER (ORDER BY sum(value) DESC NULLS LAST)",
+                    "Estimated Cardinality": "223"
+                  },
+                  "intermediate_rows": 200,
+                  "intermediate_size_bytes": 13600,
+                  "name": "WINDOW",
+                  "timing": 0.000123209,
+                  "type": "WINDOW",
+                  "children": [
+                    {
+                      "extra_info": {
+                        "Projections": [
+                          "#0",
+                          "#1",
+                          "#2",
+                          "\"/\"(#3, CAST(#7 AS DOUBLE))",
+                          "#4",
+                          "#5",
+                          "#6"
+                        ],
+                        "Estimated Cardinality": "223"
+                      },
+                      "intermediate_rows": 200,
+                      "intermediate_size_bytes": 12000,
+                      "name": "PROJECTION",
+                      "timing": 3.542e-06,
+                      "type": "PROJECTION",
+                      "children": [
+                        {
+                          "extra_info": {
+                            "Projections": [
+                              "CAST(#0 AS INTEGER)",
+                              "#1",
+                              "#2",
+                              "#2",
+                              "#3",
+                              "#4",
+                              "#5",
+                              "#1"
+                            ],
+                            "Estimated Cardinality": "223"
+                          },
+                          "intermediate_rows": 200,
+                          "intermediate_size_bytes": 13600,
+                          "name": "PROJECTION",
+                          "timing": 1.959e-06,
+                          "type": "PROJECTION",
+                          "children": [
+                            {
+                              "extra_info": {
+                                "Groups": "#0",
+                                "Aggregates": [
+                                  "count_star()",
+                                  "sum(#1)",
+                                  "min(#2)",
+                                  "max(#3)",
+                                  "sum(#4)"
+                                ],
+                                "Estimated Cardinality": "223"
+                              },
+                              "intermediate_rows": 200,
+                              "intermediate_size_bytes": 9800,
+                              "name": "PERFECT_HASH_GROUP_BY",
+                              "timing": 0.012206133000000013,
+                              "type": "PERFECT_HASH_GROUP_BY",
+                              "children": [
+                                {
+                                  "extra_info": {
+                                    "Projections": [
+                                      "product",
+                                      "value",
+                                      "price",
+                                      "price",
+                                      "(CAST(qty AS DECIMAL(18,0)) * price)"
+                                    ],
+                                    "Estimated Cardinality": "1511487"
+                                  },
+                                  "intermediate_rows": 2000000,
+                                  "intermediate_size_bytes": 66000000,
+                                  "name": "PROJECTION",
+                                  "timing": 0.0066874550000000105,
+                                  "type": "PROJECTION",
+                                  "children": [
+                                    {
+                                      "extra_info": {
+                                        "Projections": [
+                                          "#0",
+                                          "CAST(#1 AS UTINYINT)",
+                                          "#2",
+                                          "#3"
+                                        ],
+                                        "Estimated Cardinality": "1511487"
+                                      },
+                                      "intermediate_rows": 2000000,
+                                      "intermediate_size_bytes": 42000000,
+                                      "name": "PROJECTION",
+                                      "timing": 0.00043925000000000084,
+                                      "type": "PROJECTION",
+                                      "children": [
+                                        {
+                                          "extra_info": {
+                                            "Join Type": "INNER",
+                                            "Conditions": "customer_id = customer_id",
+                                            "Estimated Cardinality": "1511487"
+                                          },
+                                          "intermediate_rows": 2000000,
+                                          "intermediate_size_bytes": 48000000,
+                                          "name": "HASH_JOIN",
+                                          "timing": 0.01240100899999999,
+                                          "type": "HASH_JOIN",
+                                          "children": [
+                                            {
+                                              "extra_info": {
+                                                "Table": "__duckdb.duck_lab.events",
+                                                "Type": "Sequential Scan",
+                                                "Projections": [
+                                                  "customer_id",
+                                                  "value"
+                                                ],
+                                                "Dynamic Filters": "optional: customer_id IN PRF(customer_id)",
+                                                "Estimated Cardinality": "200000"
+                                              },
+                                              "intermediate_rows": 200000,
+                                              "intermediate_size_bytes": 2400000,
+                                              "name": "SEQ_SCAN",
+                                              "row_groups_scanned": 2,
+                                              "rows_scanned": 200000,
+                                              "timing": 0.0003968779999999999,
+                                              "total_row_groups_to_scan": 2,
+                                              "type": "TABLE_SCAN"
+                                            },
+                                            {
+                                              "extra_info": {
+                                                "Table": "__duckdb.duck_lab.sales_fact",
+                                                "Type": "Sequential Scan",
+                                                "Projections": [
+                                                  "customer_id",
+                                                  "product",
+                                                  "price",
+                                                  "qty"
+                                                ],
+                                                "Estimated Cardinality": "50000"
+                                              },
+                                              "intermediate_rows": 50000,
+                                              "intermediate_size_bytes": 1000000,
+                                              "name": "SEQ_SCAN",
+                                              "row_groups_scanned": 1,
+                                              "rows_scanned": 50000,
+                                              "timing": 8.604000000000001e-05,
+                                              "total_row_groups_to_scan": 1,
+                                              "type": "TABLE_SCAN"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "optimizer": {
+    "aggregate_function_rewriter": 5.3166e-05,
+    "aggregate_reuse": 7.417e-06,
+    "build_side_probe_side": 9.5e-06,
+    "column_lifetime": 8.75e-06,
+    "common_aggregate": 4.417e-06,
+    "common_subexpressions": 4.792e-06,
+    "common_subplan": 4.0625e-05,
+    "cte_filter_pusher": 1.25e-06,
+    "cte_inlining": 1.042e-06,
+    "deliminator": 1.792e-06,
+    "duplicate_groups": 5.584e-06,
+    "empty_result_pullup": 1.125e-06,
+    "expression_rewriter": 2.3834e-05,
+    "extension": 3.291e-06,
+    "filter_pullup": 1.792e-06,
+    "filter_pushdown": 4.3167e-05,
+    "grouping_sets": 1.083e-06,
+    "in_clause": 1e-06,
+    "join_elimination": 9.833e-06,
+    "join_filter_pushdown": 2.4834e-05,
+    "join_order": 0.000105541,
+    "late_materialization": 8.33e-07,
+    "limit_pushdown": 7.08e-07,
+    "outer_join_simplification": 5.792e-06,
+    "partial_aggregate_pushdown": 5.125e-06,
+    "partitioned_execution": 1.167e-06,
+    "projection_placement": 1.9041e-05,
+    "projection_pullup": 9.041e-06,
+    "redundant_order_keys": 4e-06,
+    "regex_range": 5.42e-07,
+    "reorder_filter": 1.5e-06,
+    "row_group_pruner": 9.17e-07,
+    "row_number_rewriter": 8.33e-07,
+    "sampling_pushdown": 4.17e-07,
+    "scalar_fn_pushdown": 5.42e-07,
+    "self_join_aggregate": 1.834e-06,
+    "statistics_propagation": 0.000130625,
+    "top_n": 7.09e-07,
+    "top_n_window_elimination": 3.791e-06,
+    "total_time": 0.000625333,
+    "type_pushdown": 1.041e-06,
+    "unnest_rewriter": 1.459e-06,
+    "unused_columns": 2.9709e-05,
+    "window_self_join": 3.167e-06
+  },
+  "parser": {
+    "total_time": 0.000393417
+  },
+  "physical_planner": {
+    "column_binding": 8.917e-06,
+    "create_plan": 4.2667e-05,
+    "resolve_types": 7.08e-07,
+    "total_time": 5.9125e-05
+  },
+  "planner": {
+    "binding_time": 0.000425959,
+    "total_time": 0.000515958
+  },
+  "query": {
+    "cpu_time": 0.03234589200000002,
+    "sql": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS sv, AVG(e.value) AS av, MIN(s.price) AS mn, MAX(s.price) AS mx, SUM(s.qty * s.price) AS rev, RANK() OVER (ORDER BY SUM(e.value) DESC) AS rk FROM \"duck_lab\".\"events\" e JOIN \"duck_lab\".\"sales_fact\" s ON s.customer_id = e.customer_id GROUP BY s.product",
+    "total_intermediate_rows": 6251000,
+    "total_intermediate_size_bytes": 159462600,
+    "total_row_groups_scanned": 3,
+    "total_row_groups_to_scan": 3,
+    "total_rows_scanned": 250000,
+    "total_time": 0.021609667
+  },
+  "system": {
+    "blocked_thread_time": 0.000983,
+    "peak_buffer_memory": 9251416,
+    "peak_streaming_buffer_size": 0,
+    "peak_temp_dir_size": 0,
+    "total_bytes_spilled": 0,
+    "total_memory_allocated": 4980736
+  }
+}

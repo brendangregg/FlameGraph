@@ -1,0 +1,7 @@
+EXPLAIN
+-> Table scan on <temporary>  (actual time=36.4..36.4 rows=5 loops=1)
+    -> Aggregate using temporary table  (actual time=36.4..36.4 rows=5 loops=1)
+        -> Nested loop inner join  (cost=17604 rows=48859) (actual time=0.413..27.2 rows=50000 loops=1)
+            -> Table scan on c  (cost=504 rows=5000) (actual time=0.0976..0.826 rows=5000 loops=1)
+            -> Index lookup on o using customer_id (customer_id=c.id)  (cost=2.44 rows=9.77) (actual time=0.00426..0.00484 rows=10 loops=5000)
+

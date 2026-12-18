@@ -2,11 +2,12 @@
 // including imports, session restore and navigation, so loading this view
 // cannot reset a selection or replace a handler queued before it mounted.
 import { useMemo, useState, type Dispatch, type MutableRefObject, type ReactNode, type RefObject, type SetStateAction, type SyntheticEvent } from "react";
-import { digestSource, number, time, type Comparison, type Operator, type Plan, type View } from "./api";
+import { DuckdbPlanCaption, ShowDuckdbPlan, type OpenDuckdbSql } from "./DuckdbPlan";
+import { digestSource, number, time, type DuckdbProfileTarget, type Comparison, type Operator, type Plan, type View } from "./api";
 import { Icon } from "./components";
 import { copyFeedback, copyToClipboardResult } from "./clipboard";
 import { Checkbox, ActionButton, ExportMenu, ActionStatus, useAction, closePopovers, Disclosure, NotesButton, Popover, Segmented, Select } from "./kit";
-import { changeExact, changeText, matchText, pairTitle, severityText, statusText } from "./compareText";
+import { changeExact, changeText, matchText, pairTitle, severityText, statusText, timingBasisText } from "./compareText";
 import { engineName, metrics, views } from "./planDisplay";
 import { lazyComponent } from "./lazy";
 
@@ -22,6 +23,8 @@ export async function preloadPlanViews() {
 }
 
 type PlanScreenProps = {
+  duckdbTarget: DuckdbProfileTarget | null;
+  onOpenSql: OpenDuckdbSql;
   ready: boolean;
   mode: "inspect" | "compare";
   active: Plan | undefined;
@@ -83,7 +86,7 @@ type PlanScreenProps = {
 };
 
 export function PlanScreen({
-  ready, mode, active, openPlan, plans, openImport, setMode, exportJson,
+  duckdbTarget, onOpenSql, ready, mode, active, openPlan, plans, openImport, setMode, exportJson,
   hideLiterals, setHideLiterals, exporting, exportHtml, sampleAction,
   busy, openSample, exportAction, exportRetry,
   planHeaderTools, exclusivePanel, setNotice, setError, misestimateNotShown,
@@ -95,6 +98,11 @@ export function PlanScreen({
   before, after, pair, compareSelect, setPair, setSelectedId, setReveal,
 }: PlanScreenProps) {
   const activeSource = digestSource(active?.capture);
+  const beforeBasis = timingBasisText(comparison?.analysis.before.timing_basis);
+  const afterBasis = timingBasisText(comparison?.analysis.after.timing_basis);
+  const timingComparable =
+    comparison?.analysis.summary.timing_comparable !== false &&
+    (!beforeBasis || !afterBasis || beforeBasis === afterBasis);
   const selected = active?.operators.find((n) => n.node_id === selectedId);
   const measured =
     typeof active?.operators[0]?.details.actual_last_row_ms === "number";
@@ -316,6 +324,13 @@ export function PlanScreen({
           </header>
           <div className={misestimateNotShown ? "misestimate-status hint" : "misestimate-status visually-hidden"}
             role="status">{misestimateNote}</div>
+          {active.analysis.source.engine === "mariadb" && !!active.capture?.duckdb?.tables.length && (
+            <div className="notice duckdb-plan-notice" role="note">
+              This query reads DuckDB tables ({active.capture.duckdb.tables.slice(0, 3).join(", ")}{active.capture.duckdb.tables.length > 3 ? `, and ${active.capture.duckdb.tables.length - 3} more` : ""}). MariaDB's EXPLAIN shows its own row-by-row plan, not what DuckDB runs.{" "}
+              <ShowDuckdbPlan key={active.id} target={duckdbTarget} onOpenSql={onOpenSql} />
+            </div>
+          )}
+          <DuckdbPlanCaption plan={active} />
           <div className="exploration-layout plan-fold">
             <section className="plan-canvas" aria-label="Execution plan">
               <PlanChart
@@ -485,7 +500,7 @@ export function PlanScreen({
                           ? "Not executed"
                           : time(comparison.analysis.before.total_time_ms)
                       }
-                      hint={before.name}
+                      hint={beforeBasis ? `${before.name} · ${beforeBasis}` : before.name}
                     />
                     <Stat
                       label="After"
@@ -494,17 +509,31 @@ export function PlanScreen({
                           ? "Not executed"
                           : time(comparison.analysis.after.total_time_ms)
                       }
-                      hint={after.name}
+                      hint={afterBasis ? `${after.name} · ${afterBasis}` : after.name}
                     />
                     <Stat
                       label="Change"
-                      value={changeText(comparison.analysis.summary.time_delta_pct)}
-                      hint={`Total measured plan time${comparison.analysis.summary.time_delta_pct === null ? "" : `: ${changeExact(comparison.analysis.summary.time_delta_pct)}`}`}
+                      value={
+                        !timingComparable
+                          ? "Not comparable"
+                          : changeText(comparison.analysis.summary.time_delta_pct)
+                      }
+                      hint={
+                        !timingComparable
+                          ? beforeBasis && afterBasis
+                            ? `Before: ${beforeBasis}; After: ${afterBasis}`
+                            : "Timing bases differ"
+                          : `Total measured plan time${comparison.analysis.summary.time_delta_pct === null ? "" : `: ${changeExact(comparison.analysis.summary.time_delta_pct)}`}`
+                      }
                     />
                     <Stat
                       label="Regressions"
                       value={String(comparison.analysis.summary.regressions)}
-                      hint="Confident matches only"
+                      hint={
+                        timingComparable
+                          ? "Confident matches only"
+                          : "Not evaluated across different timing bases"
+                      }
                     />
                   </dl>
                   <div className="compare-tools">
@@ -519,6 +548,13 @@ export function PlanScreen({
                     ]} />
                   </div>
                 </div>
+                {!timingComparable && (
+                  <div className="compare-hint hint" role="note">
+                    {beforeBasis && afterBasis
+                      ? `Query times are not comparable: Before reports ${beforeBasis}; After reports ${afterBasis}. Structure and row counts are still compared.`
+                      : "Query times are not comparable across different timing bases. Structure and row counts are still compared."}
+                  </div>
+                )}
                 <div className="comparison-canvases">
                   <ComparisonPane plan={before} side="Before" view={view} metric={metric} selectedId={pair[0]} onSelect={compareSelect("before_node_id")} />
                   <ComparisonPane plan={after} side="After" view={view} metric={metric} selectedId={pair[1]} onSelect={compareSelect("after_node_id")} />
@@ -591,10 +627,11 @@ function ComparisonPane({ plan, side, view, metric, selectedId, onSelect }: {
   const selected = plan.operators.find((op) => op.node_id === selectedId);
   const totalMs = plan.analysis.plan_summary.total_time_ms;
   const total = typeof totalMs === "number" ? time(totalMs) : "";
+  const basis = plan.analysis.source.engine === "duckdb" ? "CPU time (summed over threads)" : "Wall time";
   return <div className="compare-pane">
     <div className="compare-pane-heading">
       <h3 title={plan.name}>{side}: {plan.name}</h3>
-      {total && <span className="compare-pane-total" title="Total measured plan time; this chart is scaled to it">{total}</span>}
+      {total && <span className="compare-pane-total" title={`Total measured plan time (${basis}); this chart is scaled to it`}>{total}</span>}
       {plan.capture && <NotesButton label={`${side} capture measurements`} notes={[
         plan.capture.measurements.median_ms === null ? "Estimated plan. No measured runs." :
           `${plan.capture.measurements.count} measured runs, median ${time(plan.capture.measurements.median_ms)}. Chart shows the last captured plan.`,

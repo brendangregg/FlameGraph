@@ -383,16 +383,40 @@ def _optional_process(reader, sql, notes, fallback=None, table_fallback=None):
 # ---- arithmetic (pure) ----------------------------------------------------------
 
 
+def _is_duckdb_engine(engine):
+    """True when a storage engine string names DuckDB, ignoring case."""
+    return isinstance(engine, str) and engine.strip().upper() == "DUCKDB"
+
+
+def _duckdb_stats_reason(server):
+    if server.engine == "mariadb":
+        return ("Not reported by DuckDB: MariaDB reports placeholder values (10 rows, 0 bytes) in "
+                "information_schema.TABLES for DuckDB tables.")
+    return ("Not reported by DuckDB: AliSQL reports placeholder zeros (0 rows, 0 bytes) in "
+            "information_schema.TABLES for DuckDB tables.")
+
+
+def _bounded_names(keys, limit=5):
+    names = ["%s.%s" % (s, t) for s, t in keys]
+    if len(names) <= limit:
+        return ", ".join(names)
+    return "%s and %d more" % (", ".join(names[:limit]), len(names) - limit)
+
+
 def _table_rows(rows):
     tables = {}
     for row in rows or []:
         if len(row) < 8 or not row[0] or not row[1]:
             continue
         engine = row[2] or ""
+        duckdb = _is_duckdb_engine(engine)
         tables[(row[0], row[1])] = {
             "schema": row[0], "table": row[1], "engine": engine or None,
-            "innodb": engine.lower() == "innodb", "rows": _number(row[3]), "data": _number(row[4]),
-            "index": _number(row[5]), "free": _number(row[6]),
+            "innodb": engine.lower() == "innodb", "duckdb": duckdb,
+            "rows": None if duckdb else _number(row[3]),
+            "data": None if duckdb else _number(row[4]),
+            "index": None if duckdb else _number(row[5]),
+            "free": None if duckdb else _number(row[6]),
             "partitioned": "partitioned" in (row[7] or "").lower(),
         }
     return tables
@@ -578,6 +602,7 @@ def compute_tables(server, raw, schemas=None, fresh=False, limit=DEFAULT_LIMIT, 
     fold = _fold(server)
     activity = _activity(raw.get("table_stats"))
     # User statistics do not count partitioned tables reliably (module docstring).
+    duckdb_reason = _duckdb_stats_reason(server)
     missing, gipk = [], []
     for key in sorted(tables):
         t = tables[key]
@@ -587,8 +612,11 @@ def compute_tables(server, raw, schemas=None, fresh=False, limit=DEFAULT_LIMIT, 
             extra = columns.get(key, {}).get(GIPK_COLUMN, "").lower()
             if (len(parts) == 1 and (parts[0]["column"] or "").lower() == GIPK_COLUMN and "invisible" in extra
                     and "auto_increment" in extra):
-                gipk.append({"schema": t["schema"], "table": t["table"], "engine": t["engine"],
-                             "rows": t["rows"], "size_bytes": _size(t)})
+                gipk_row = {"schema": t["schema"], "table": t["table"], "engine": t["engine"],
+                            "rows": t["rows"], "size_bytes": _size(t)}
+                if t["duckdb"]:
+                    gipk_row["stats_reason"] = duckdb_reason
+                gipk.append(gipk_row)
             continue
         entry = _missing_entry(server, t, indexes, columns.get(key, {}))
         if activity is not None:
@@ -615,7 +643,11 @@ def compute_tables(server, raw, schemas=None, fresh=False, limit=DEFAULT_LIMIT, 
         name = t["engine"] or "unknown"
         entry = engines.setdefault(name, {"engine": name, "tables": 0, "bytes": 0})
         entry["tables"] += 1
-        entry["bytes"] += _size(t) or 0
+        size = _size(t)
+        if size is None:
+            entry["bytes"] = None
+        elif entry["bytes"] is not None:
+            entry["bytes"] += size
     summary["engines"] = sorted(engines.values(), key=lambda e: (-e["tables"], e["engine"].lower()))
     statuses = [m["status"] for m in missing] + [f["status"] for f in fragmentation]
     summary["status"] = "problem" if "problem" in statuses else "watch" if "watch" in statuses else "ok"
@@ -624,10 +656,15 @@ def compute_tables(server, raw, schemas=None, fresh=False, limit=DEFAULT_LIMIT, 
         limit = max(len(tables), len(missing), len(gipk), len(fragmentation))
         if limit > MAX_BROWSE_ROWS:
             raise ValueError("Table results exceed 100,000 rows. Choose fewer databases.")
-    inventory = [{"schema": t["schema"], "table": t["table"], "engine": t["engine"],
-                  "rows": t["rows"], "data_bytes": t["data"], "index_bytes": t["index"],
-                  "size_bytes": _size(t), "partitioned": t["partitioned"]}
-                 for _, t in sorted(tables.items())]
+    inventory = []
+    for _, t in sorted(tables.items()):
+        row = {"schema": t["schema"], "table": t["table"], "engine": t["engine"],
+               "rows": t["rows"], "data_bytes": t["data"], "index_bytes": t["index"],
+               "size_bytes": _size(t), "partitioned": t["partitioned"]}
+        if t["duckdb"]:
+            row["free_bytes"] = None
+            row["stats_reason"] = duckdb_reason
+        inventory.append(row)
     if activity is not None:
         for row in inventory:
             if row["partitioned"]:
@@ -672,7 +709,7 @@ def compute_tables(server, raw, schemas=None, fresh=False, limit=DEFAULT_LIMIT, 
                  "fragmentation": max(0, len(fragmentation) - limit)},
         "notes": notes,
     })
-    _notes(server, raw, report, schemas, fresh, notes)
+    _notes(server, raw, report, schemas, fresh, notes, tables=tables)
     return report
 
 
@@ -743,6 +780,8 @@ def _missing_entry(server, t, indexes, columns):
              "kind": "not_null_unique" if usable else "no_usable_key",
              "status": "watch" if usable else "problem",
              "unique_keys": [{k: v for k, v in u.items() if k != "_parts"} for u in uniques]}
+    if t["duckdb"]:
+        entry["stats_reason"] = _duckdb_stats_reason(server)
     checks, fixes = [], []
     online = ", ALGORITHM=INPLACE, LOCK=NONE" if innodb else ""
     if usable:
@@ -755,6 +794,12 @@ def _missing_entry(server, t, indexes, columns):
                 "primary key. Replicas and tools that need a unique key can use it, but some checks look for a "
                 "PRIMARY KEY only. Declaring it as the primary key makes that explicit."
                 % (best["index"], best["columns"], "" if len(usable) == 1 else "in key order "))
+        elif t["duckdb"]:
+            entry["clustered_on"] = None
+            entry["why"] = (
+                "DuckDB has no clustered index. It keeps %s (%s) as table metadata and does not enforce uniqueness, "
+                "so check the key columns for duplicate values before declaring it as the primary key."
+                % (best["index"], best["columns"]))
         else:
             entry["clustered_on"] = None
             entry["why"] = ("%s has no clustered index. The unique key %s (%s) on NOT NULL columns identifies each "
@@ -802,46 +847,51 @@ def _missing_entry(server, t, indexes, columns):
                           "template": True, "names": [t["schema"], t["table"]]})
         name = next((n for n in SURROGATE_NAMES if n not in columns), "row_pk")
         lock = ", ALGORITHM=INPLACE, LOCK=SHARED" if innodb else ""
-        if _invisible_columns(server):
-            fixes.append({"label": "Or add an invisible surrogate key (SELECT * and INSERT without a column list "
-                                   "keep working)",
-                          "sql": "ALTER TABLE %s ADD COLUMN %s BIGINT UNSIGNED NOT NULL AUTO_INCREMENT INVISIBLE "
-                                 "PRIMARY KEY FIRST%s;" % (target, ident(name), lock),
-                          "names": [t["schema"], t["table"], name]})
-        else:
-            # Invisible columns arrived in MySQL 8.0.23 (sql_yacc.yy column_attribute: visibility).
-            fixes.append({"label": "Or add a surrogate key (this server has no invisible columns: SELECT * then "
-                                   "returns it, and an INSERT without a column list must give it a value)",
-                          "sql": "ALTER TABLE %s ADD COLUMN %s BIGINT UNSIGNED NOT NULL AUTO_INCREMENT "
-                                 "PRIMARY KEY FIRST%s;" % (target, ident(name), lock),
-                          "names": [t["schema"], t["table"], name]})
+        if not t["duckdb"]:
+            if _invisible_columns(server):
+                fixes.append({"label": "Or add an invisible surrogate key (SELECT * and INSERT without a column list "
+                                       "keep working)",
+                              "sql": "ALTER TABLE %s ADD COLUMN %s BIGINT UNSIGNED NOT NULL AUTO_INCREMENT INVISIBLE "
+                                     "PRIMARY KEY FIRST%s;" % (target, ident(name), lock),
+                              "names": [t["schema"], t["table"], name]})
+            else:
+                # Invisible columns arrived in MySQL 8.0.23 (sql_yacc.yy column_attribute: visibility).
+                fixes.append({"label": "Or add a surrogate key (this server has no invisible columns: SELECT * then "
+                                       "returns it, and an INSERT without a column list must give it a value)",
+                              "sql": "ALTER TABLE %s ADD COLUMN %s BIGINT UNSIGNED NOT NULL AUTO_INCREMENT "
+                                     "PRIMARY KEY FIRST%s;" % (target, ident(name), lock),
+                              "names": [t["schema"], t["table"], name]})
     entry["checks"] = checks
     entry["fixes"] = fixes
-    caveat = ("Adding a primary key rebuilds the table: it takes time and free disk space for a new copy of the "
-              "table, and replicas run the same ALTER after it finishes here, so they lag while they rebuild. ")
-    if innodb:
-        caveat += ("ALGORITHM=INPLACE, LOCK=NONE makes the server refuse instead of blocking writes when it cannot "
-                   "do it online, for example with a FULLTEXT or SPATIAL index%s. Adding an AUTO_INCREMENT column "
-                   "always blocks writes (LOCK=SHARED). "
-                   % (", or when columns must become NOT NULL outside strict SQL mode"
-                      if server.engine == "mysql" else ""))
-    elif server.engine == "mariadb" and (server.version_tuple or (0,)) >= (11, 2, 0):
-        if (t["engine"] or "").lower() == "myisam":
-            caveat += ("For a MyISAM table the copy holds a table read lock, so UPDATE and DELETE wait for the "
-                       "whole copy; only concurrent inserts continue. Adding an AUTO_INCREMENT column makes "
-                       "inserts wait too. ")
-        else:
-            caveat += ("%s cannot change the table in place, so the table is copied. Writes continue during the copy "
-                       "and are applied at the end, except when the ALTER adds an AUTO_INCREMENT column; then writes "
-                       "wait for the whole copy. " % (t["engine"] or "This engine"))
+    if t["duckdb"]:
+        caveat = ("DuckDB keeps the primary key as table metadata and does not enforce uniqueness, so check the key "
+                  "columns for duplicate values first. Try it on a copy or a replica first.")
     else:
-        caveat += "%s has no online ALTER: the table is copied and writes wait for the whole copy. " % (
-            t["engine"] or "This engine")
-    caveat += ("The ALTER waits for transactions that use the table, and queries on it queue behind that wait. Try "
-               "it on a copy or a replica first.")
-    if t["partitioned"]:
-        caveat += (" This table is partitioned: every unique key, the primary key included, must contain all "
-                   "columns of the partitioning function.")
+        caveat = ("Adding a primary key rebuilds the table: it takes time and free disk space for a new copy of the "
+                  "table, and replicas run the same ALTER after it finishes here, so they lag while they rebuild. ")
+        if innodb:
+            caveat += ("ALGORITHM=INPLACE, LOCK=NONE makes the server refuse instead of blocking writes when it cannot "
+                       "do it online, for example with a FULLTEXT or SPATIAL index%s. Adding an AUTO_INCREMENT column "
+                       "always blocks writes (LOCK=SHARED). "
+                       % (", or when columns must become NOT NULL outside strict SQL mode"
+                          if server.engine == "mysql" else ""))
+        elif server.engine == "mariadb" and (server.version_tuple or (0,)) >= (11, 2, 0):
+            if (t["engine"] or "").lower() == "myisam":
+                caveat += ("For a MyISAM table the copy holds a table read lock, so UPDATE and DELETE wait for the "
+                           "whole copy; only concurrent inserts continue. Adding an AUTO_INCREMENT column makes "
+                           "inserts wait too. ")
+            else:
+                caveat += ("%s cannot change the table in place, so the table is copied. Writes continue during the copy "
+                           "and are applied at the end, except when the ALTER adds an AUTO_INCREMENT column; then writes "
+                           "wait for the whole copy. " % (t["engine"] or "This engine"))
+        else:
+            caveat += "%s has no online ALTER: the table is copied and writes wait for the whole copy. " % (
+                t["engine"] or "This engine")
+        caveat += ("The ALTER waits for transactions that use the table, and queries on it queue behind that wait. Try "
+                   "it on a copy or a replica first.")
+        if t["partitioned"]:
+            caveat += (" This table is partitioned: every unique key, the primary key included, must contain all "
+                       "columns of the partitioning function.")
     entry["caveat"] = caveat
     return entry
 
@@ -1034,34 +1084,38 @@ def _before_80(server):
     return server.engine == "mysql" and any(version) and version < (8, 0, 0)
 
 
-def _notes(server, raw, report, schemas, fresh, notes):
+def _notes(server, raw, report, schemas, fresh, notes, tables=None):
+    tables = tables or {}
+    duckdb_keys = sorted(key for key, t in tables.items() if t.get("duckdb"))
+    innodb_count = report["summary"]["innodb"]
     stats = report["statistics"]
-    if server.engine == "mysql" and stats["cache_expiry_s"] is None and not raw.get("fresh_applied"):
-        if fresh:
-            notes.append("This MySQL has no information_schema statistics cache: every read asks InnoDB, so Fresh "
+    if not duckdb_keys or innodb_count > 0:
+        if server.engine == "mysql" and stats["cache_expiry_s"] is None and not raw.get("fresh_applied"):
+            if fresh:
+                notes.append("This MySQL has no information_schema statistics cache: every read asks InnoDB, so Fresh "
+                             "numbers changes nothing here.")
+        elif server.engine == "mysql":
+            expiry = stats["cache_expiry_s"]
+            if raw.get("fresh_applied"):
+                notes.append("Fresh numbers: information_schema_stats_expiry was set to 0 for myflames' own connection "
+                             "only (SET SESSION; the server setting is unchanged), so InnoDB was asked for every table "
+                             "in scope. That takes longer on servers with many tables.")
+            elif expiry:
+                notes.append("Row counts, sizes and free space come from a cache MySQL keeps for up to %s "
+                             "(information_schema_stats_expiry; partitioned tables are never cached), so they can be "
+                             "that old. Fresh numbers (--fresh) reads them from InnoDB now, for myflames' own "
+                             "connection only." % _duration_text(expiry))
+        elif fresh:
+            notes.append("MariaDB has no information_schema statistics cache: every read asks InnoDB, so Fresh "
                          "numbers changes nothing here.")
-    elif server.engine == "mysql":
-        expiry = stats["cache_expiry_s"]
-        if raw.get("fresh_applied"):
-            notes.append("Fresh numbers: information_schema_stats_expiry was set to 0 for myflames' own connection "
-                         "only (SET SESSION; the server setting is unchanged), so InnoDB was asked for every table "
-                         "in scope. That takes longer on servers with many tables.")
-        elif expiry:
-            notes.append("Row counts, sizes and free space come from a cache MySQL keeps for up to %s "
-                         "(information_schema_stats_expiry; partitioned tables are never cached), so they can be "
-                         "that old. Fresh numbers (--fresh) reads them from InnoDB now, for myflames' own "
-                         "connection only." % _duration_text(expiry))
-    elif fresh:
-        notes.append("MariaDB has no information_schema statistics cache: every read asks InnoDB, so Fresh "
-                     "numbers changes nothing here.")
-    notes.append("TABLE_ROWS, DATA_LENGTH and INDEX_LENGTH are InnoDB estimates from its table statistics, "
-                 "recalculated in the background after about 10%% of the rows change (persistent statistics, the "
-                 "default) or by ANALYZE TABLE. DATA_FREE is %s. It counts whole free extents and the unused "
-                 "space at the end of the file (an extent is 1 MiB with 4 to 16 KiB pages, 2 MiB with 32 KiB, "
-                 "4 MiB with 64 KiB), minus a reserve of 2 extents plus about 1%%; free pages in partly used "
-                 "extents and half-empty pages after scattered deletes are not in it, so it understates."
-                 % ("read from the tablespace every time" if not stats.get("cached") else
-                    "read with the other statistics, so it comes from the same cache unless Fresh numbers is on"))
+        notes.append("TABLE_ROWS, DATA_LENGTH and INDEX_LENGTH are InnoDB estimates from its table statistics, "
+                     "recalculated in the background after about 10%% of the rows change (persistent statistics, the "
+                     "default) or by ANALYZE TABLE. DATA_FREE is %s. It counts whole free extents and the unused "
+                     "space at the end of the file (an extent is 1 MiB with 4 to 16 KiB pages, 2 MiB with 32 KiB, "
+                     "4 MiB with 64 KiB), minus a reserve of 2 extents plus about 1%%; free pages in partly used "
+                     "extents and half-empty pages after scattered deletes are not in it, so it understates."
+                     % ("read from the tablespace every time" if not stats.get("cached") else
+                        "read with the other statistics, so it comes from the same cache unless Fresh numbers is on"))
     if raw.get("gipk_session"):
         notes.append("show_gipk_in_create_table_and_information_schema is OFF on this server; myflames turned it "
                      "ON for its own connection so generated invisible primary keys are visible.")
@@ -1099,11 +1153,17 @@ def _notes(server, raw, report, schemas, fresh, notes):
                      "tables; choose databases to read fewer."
                      % ("{:,}".format(report["summary"]["tables"]),
                         "MariaDB opened" if server.engine == "mariadb" else "Fresh numbers asked InnoDB about"))
-    other = report["summary"]["other_engines"]
-    if other:
+    other = report["summary"]["other_engines"] - len(duckdb_keys)
+    if other > 0:
         notes.append("%d %s not InnoDB: listed under missing primary keys when they lack one, never under free "
                      "space (DATA_FREE means something else for other engines)."
                      % (other, "table is" if other == 1 else "tables are"))
+    if duckdb_keys:
+        n = len(duckdb_keys)
+        noun = "1 DuckDB table is in scope" if n == 1 else "%s DuckDB tables are in scope" % _count_text(n)
+        notes.append("%s (%s): TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH and DATA_FREE are not reported by DuckDB "
+                     "(placeholder values are omitted); fragmentation, OPTIMIZE/ANALYZE, stale statistics and rebuild "
+                     "advice are skipped." % (noun, _bounded_names(duckdb_keys)))
     if report["summary"]["unknown_tablespace"] and report["tablespaces_known"]:
         notes.append("Some tablespaces could not be resolved (metadata lookup limits, unavailable definitions, "
                      "names myflames cannot decode, or tables created during the read); their free space "
@@ -1190,8 +1250,11 @@ def format_text(report):
                                                     ", ".join(item["tables"][:10])
                                                     + (" and %d more" % (len(item["tables"]) - 10)
                                                        if len(item["tables"]) > 10 else "")))
-    statements = [(m, next(x for x in m["fixes"] if not x.get("template")))
-                  for m in report["missing_primary_keys"] if m["fixes"]]
+    statements = []
+    for m in report["missing_primary_keys"]:
+        fix = next((x for x in m["fixes"] if not x.get("template")), None)
+        if fix:
+            statements.append((m, fix))
     statements += [(f, {"sql": f["fix_sql"]}) for f in flagged]
     if statements:
         lines += ["", "STATEMENTS TO REVIEW (never run by myflames; the report carries the checks and caveats)"]

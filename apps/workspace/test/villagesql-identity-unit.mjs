@@ -25,7 +25,7 @@ function declarations(file, names, dependencies = {}) {
   return out;
 }
 
-const identity = declarations("serverIdentity.ts", ["hasPerconaFeatures", "villageSQLLabel"]);
+const identity = declarations("serverIdentity.ts", ["hasPerconaFeatures", "villageSQLLabel", "aliSQLLabel", "namedProductLabel"]);
 // The Python release parser reads these exact vectors too. For malformed
 // releases, null proves that no partial or unsafe suffix infers a product.
 const releaseVectors = JSON.parse(readFileSync(
@@ -123,6 +123,13 @@ for (const suffix of ["-rc.1\u001b[31m", "-<b>rc.1</b>", "-rc.1-other", "-rc.1-1
 assert.equal(engineName("mysql", undefined, "VillageSQL"), "VillageSQL ? (?)");
 assert.equal(engineLabel({ engine: "mysql", server_version: null, server_product: "VillageSQL" }), "VillageSQL ? (?)");
 assert.equal(identity.villageSQLLabel("8.4.11", "percona", "MySQL"), null);
+// AliSQL: the label mirrors server_info.alisql_version and never carries raw suffix text.
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-dev"), "AliSQL 8.0.44-3");
+assert.equal(identity.namedProductLabel("8.0.44-3-alisql-dev", null, "AliSQL"), "AliSQL 8.0.44-3");
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-dev;x"), null);
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-" + "a".repeat(41)), null);
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-" + "a".repeat(41), "AliSQL"), "AliSQL ?");
+assert.equal(identity.aliSQLLabel("8.4.11-11", "Percona Server"), null);
 
 for (const [engine, version, product, short, full] of [
   ["mysql", "8.4.11", "MySQL", "MySQL 8.4.11", "MySQL 8.4.11"],
@@ -206,9 +213,9 @@ function receiptEffect() {
     sessions, memory, waits, io, locks, indexes, tables, config, instruments, extensions, replication, cluster,
     accounts, diagram, maintenance, service, analysis, topStatements } = context; return (${effects[0]})(); };`;
   const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  const step = new Function("useRef", "Date", "setLastRead", "setServerFlavor", "villageSQLLabel", compiled)(
+  const step = new Function("useRef", "Date", "setLastRead", "setServerFlavor", "namedProductLabel", compiled)(
     current => ({ current }), { now: () => clock },
-    update => { lastRead = update(lastRead || {}); }, update => { serverFlavor = update(serverFlavor || {}); }, identity.villageSQLLabel);
+    update => { lastRead = update(lastRead || {}); }, update => { serverFlavor = update(serverFlavor || {}); }, identity.namedProductLabel);
   const context = { activeKey: "current", readiness: {}, health: {}, maintenance: {}, topStatements: {} };
   for (const name of ["innodb", "errorlog", "sessions", "memory", "waits", "io", "locks", "indexes", "tables", "config",
     "instruments", "extensions", "replication", "cluster", "accounts", "diagram", "service", "analysis"]) context[name] = null;

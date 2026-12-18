@@ -13,6 +13,7 @@ import math
 import re
 import json
 
+from . import plan_duckdb
 from .complexity import compute_complexity
 
 
@@ -152,6 +153,8 @@ def _suggest_indexes(root):
     Looks for Filter nodes whose conditions sit above full-table-scan nodes.
     Returns a list of dicts: ``{"table", "columns", "ddl", "reason"}``.
     """
+    if isinstance(root, dict) and root.get("engine") == "duckdb":
+        return []
     suggestions = []
     seen_ddl = set()
 
@@ -282,6 +285,8 @@ def _suggest_sort_indexes(root, seen_ddl):
     shape as :func:`_suggest_indexes` so the sidecar / digest / HTML card
     render it unchanged.
     """
+    if isinstance(root, dict) and root.get("engine") == "duckdb":
+        return []
     out = []
 
     def _walk(node):
@@ -855,6 +860,12 @@ def parse_node(node, parent_limit=None):
     for field in ("lookup_condition", "limit"):
         if field in node:
             details[field] = node[field]
+    for field in ("duckdb_self_ms", "rows_scanned", "row_groups_scanned", "total_row_groups_to_scan"):
+        if field in node:
+            details[field] = node[field]
+    for field in ("duckdb_dialect", "duckdb_cpu_ms", "duckdb_wall_ms", "duckdb_estimates_only"):
+        if field in node:
+            result[field] = node[field]
     # Attach Big O complexity once so every downstream consumer (flamegraph,
     # bargraph, tree, diagram, JSON sidecar) reads the same field. Returns
     # None for unknowns; we only insert the key when we have a real answer.
@@ -913,6 +924,53 @@ def _loads(text):
         raise ValueError(_PLAN_DEPTH_ERROR) from None
 
 
+class _DuplicateMember(ValueError):
+    pass
+
+
+def _unique_members_hook(pairs):
+    """_join_members_hook that refuses any other repeated key."""
+    seen = set()
+    for key, _ in pairs:
+        if key in seen and key not in _JOIN_MEMBER_KEYS:
+            raise _DuplicateMember(key)
+        seen.add(key)
+    return _join_members_hook(pairs)
+
+
+def _repair_mariadb_json_strings(text):
+    """Escape raw MariaDB string members, or return None if none changed.
+
+    Json_writer::add_str (sql/my_json_writer.cc, MariaDB 11.8) encloses
+    raw bytes in quotes without JSON escaping. Its pretty-printed member
+    occupies one line, so the first value quote and final quote delimit it,
+    including any quotes/backslashes in SQL expressions. Only call this
+    after every existing JSON loading path failed: valid JSON escapes must
+    retain their normal meaning.
+    """
+    lines = text.split("\n")
+    changed = False
+    for index, line in enumerate(lines):
+        # Match only the member prefix, never a greedy/backtracking value
+        # expression. Slicing and replacement scan each line a fixed number
+        # of times, even for multi-megabyte values or a missing closing quote.
+        member = re.match(r'^[ \t]*"[A-Za-z_][A-Za-z_0-9]*"[ \t]*:[ \t]*"', line)
+        if member is None:
+            continue
+        tail = line.rstrip(" \t\r")
+        if tail.endswith(","):
+            tail = tail[:-1].rstrip(" \t\r")
+        end = len(tail) - 1
+        if end < member.end() or tail[end] != '"':
+            continue
+        value = line[member.end():end]
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        if escaped != value:
+            lines[index] = line[:member.end()] + escaped + line[end:]
+            changed = True
+    return "\n".join(lines) if changed else None
+
+
 def load_explain_json(text):
     """Load EXPLAIN JSON, tolerating common MySQL CLI output quirks.
 
@@ -924,6 +982,7 @@ def load_explain_json(text):
     - UTF-8 BOM
     - MariaDB 10.6 joins with repeated ``"table"`` keys
       (:func:`_join_members_hook`)
+    - Unescaped MariaDB string members, only after all normal loads fail
     """
     # Strip UTF-8 BOM
     text = text.lstrip("\ufeff")
@@ -969,6 +1028,7 @@ def load_explain_json(text):
     # MySQL outputs literal \n and \t instead of real newlines/tabs.
     # Replace literal backslash-n/t (outside of JSON string values) with
     # real newlines — but only if the text looks like single-line JSON.
+    unescaped = None
     if "\n" not in text.strip() and "\\n" in text:
         unescaped = text.replace("\\n", "\n").replace("\\t", "\t")
         try:
@@ -985,11 +1045,39 @@ def load_explain_json(text):
         except json.JSONDecodeError:
             pass
 
-    raise ValueError(
+    # Last resort: MariaDB writes raw SQL text inside JSON string values.
+    # Reuse client newline/tab cleanup and leading-warning removal, but do
+    # not let this fallback change any input an earlier attempt accepted.
+    repair_text = unescaped if unescaped is not None else text
+    json_start = re.search(r'[{\[]', repair_text)
+    if json_start:
+        repair_text = repair_text[json_start.start():]
+    if repair_text is not text:
+        # The cleaned text may already be valid JSON: never escape it again.
+        try:
+            return _loads(repair_text)
+        except json.JSONDecodeError:
+            pass
+    repaired = _repair_mariadb_json_strings(repair_text)
+    if repaired is not None:
+        # A repaired plan never repeats a member (other than 10.6 join
+        # members): a value written across lines (an identifier holding a
+        # newline) must not overwrite a real member.
+        try:
+            return json.loads(repaired, object_pairs_hook=_unique_members_hook)
+        except RecursionError:
+            raise ValueError(_PLAN_DEPTH_ERROR) from None
+        except (_DuplicateMember, json.JSONDecodeError):
+            pass
+
+    message = (
         "Cannot parse as JSON. If using mysql CLI, add -s -N -r flags: "
         "mysql -s -N -r -e 'EXPLAIN ANALYZE FORMAT=JSON ...' or "
         "mariadb -s -N -r -e 'ANALYZE FORMAT=JSON ...'"
     )
+    if repaired is not None:
+        message += ". The plan text contains quotes or backslashes MariaDB did not escape."
+    raise ValueError(message)
 
 
 def _is_mariadb_format(data):
@@ -2333,7 +2421,7 @@ def hide_parsed_plan_literals(root):
     from .plan_privacy import hide_plan_literals
     result = copy.deepcopy(root)
     for node in flatten_nodes(result):
-        details = hide_plan_literals(node.get("details") or {})
+        details = hide_plan_literals(node.get("details") or {}, engine=root.get("engine"))
         node["details"] = details
         operation = details.get("operation") or "unknown"
         node["short_label"] = build_short_label(operation, details.get("table_name"),
@@ -2351,8 +2439,10 @@ def hide_plan_json_literals(text):
     Preserve duplicate MariaDB join members using the canonical loader's hook.
     Only sharing paths call this; original plans and live sessions stay intact.
     """
-    from .plan_privacy import hide_plan_literals
-    return json.dumps(hide_plan_literals(load_explain_json(text)), ensure_ascii=False)
+    from .plan_privacy import hide_plan_literals, validate_depth
+    data = load_explain_json(text)
+    validate_depth(data)
+    return json.dumps(hide_plan_literals(data, _depth=0), ensure_ascii=False)
 
 
 def parse_explain(text):
@@ -2373,46 +2463,64 @@ def parse_explain(text):
         if isinstance(item, (dict, list)):
             values = item.values() if isinstance(item, dict) else item
             stack.extend((value, depth + 1) for value in values)
-    # The text parsed as JSON, but a plan is always a JSON object. A scalar or
-    # array (e.g. "42", "null", "[]") would make the membership tests below
-    # raise an opaque TypeError, so reject it here with a clear ValueError —
-    # the single documented failure type every caller (CLI, MCP) relies on.
-    if not isinstance(data, dict):
-        raise ValueError(
-            "Expected a JSON object (an EXPLAIN/ANALYZE FORMAT=JSON plan), "
-            "got {}. Make sure you are passing the FORMAT=JSON output of "
-            "EXPLAIN ANALYZE, not a scalar or array.".format(type(data).__name__)
-        )
-    _check_plan_numbers(data)
-    # MySQL 9.7+ wraps the plan in a "query_plan" key
-    if "query_plan" in data and isinstance(data["query_plan"], dict):
-        data = data["query_plan"]
-    engine = "mysql"
-    if _is_mariadb_format(data):
-        # MySQL format version 1 shares the query_block layout but carries
-        # MySQL-only keys (cost_info, rows_examined_per_scan, ...); MariaDB
-        # writes "cost" (11.0+) and "rows" instead (sql_explain.cc).
-        if not _has_mysql_v1_keys(data):
-            engine = "mariadb"
+    # DuckDB profiles (2.0 object, 1.5 object, or plain EXPLAIN array) normalize
+    # into the shared operation/inputs shape before parse_node runs.
+    if plan_duckdb.is_error_profile(data):
+        raise ValueError(plan_duckdb.ERROR_PROFILE_TEXT)
+    if plan_duckdb.is_duckdb_profile(data):
+        _check_plan_numbers(data)
         try:
-            data = _normalize_mariadb(data)
+            data = plan_duckdb.normalize(data)
         except RecursionError:
             raise ValueError(depth_error) from None
         except (TypeError, AttributeError, KeyError) as exc:
-            # The input may be JSON without having the engine's plan shape.
-            # Keep this conversion at the parser boundary: failures during
-            # later analysis or rendering are still internal errors.
             raise ValueError("Not a valid EXPLAIN plan: %s" % exc) from None
-    elif "operation" not in data:
-        raise ValueError(
-            "Not an EXPLAIN FORMAT=JSON plan: expected an \"operation\" tree "
-            "(MySQL explain_json_format_version=2), a \"query_block\" object "
-            "(MariaDB, or MySQL format version 1), or a \"query_plan\" envelope.")
+        _check_plan_numbers(data)
+        engine = "duckdb"
+    else:
+        # The text parsed as JSON, but a plan is always a JSON object. A scalar or
+        # array (e.g. "42", "null", "[]") would make the membership tests below
+        # raise an opaque TypeError, so reject it here with a clear ValueError —
+        # the single documented failure type every caller (CLI, MCP) relies on.
+        if not isinstance(data, dict):
+            raise ValueError(
+                "Expected a JSON object (an EXPLAIN/ANALYZE FORMAT=JSON plan), "
+                "got {}. Make sure you are passing the FORMAT=JSON output of "
+                "EXPLAIN ANALYZE, not a scalar or array.".format(type(data).__name__)
+            )
+        _check_plan_numbers(data)
+        # MySQL 9.7+ wraps the plan in a "query_plan" key
+        if "query_plan" in data and isinstance(data["query_plan"], dict):
+            data = data["query_plan"]
+        engine = "mysql"
+        if _is_mariadb_format(data):
+            # MySQL format version 1 shares the query_block layout but carries
+            # MySQL-only keys (cost_info, rows_examined_per_scan, ...); MariaDB
+            # writes "cost" (11.0+) and "rows" instead (sql_explain.cc).
+            if not _has_mysql_v1_keys(data):
+                engine = "mariadb"
+            try:
+                data = _normalize_mariadb(data)
+            except RecursionError:
+                raise ValueError(depth_error) from None
+            except (TypeError, AttributeError, KeyError) as exc:
+                # The input may be JSON without having the engine's plan shape.
+                # Keep this conversion at the parser boundary: failures during
+                # later analysis or rendering are still internal errors.
+                raise ValueError("Not a valid EXPLAIN plan: %s" % exc) from None
+        elif "operation" not in data:
+            raise ValueError(
+                "Not an EXPLAIN FORMAT=JSON plan: expected an \"operation\" tree "
+                "(MySQL explain_json_format_version=2), a \"query_block\" object "
+                "(MariaDB, or MySQL format version 1), or a \"query_plan\" envelope.")
     try:
         root = parse_node(data)
         if not root:
             raise ValueError("Failed to parse EXPLAIN JSON")
         root["engine"] = engine
+        if engine == "duckdb":
+            for node in flatten_nodes(root):
+                (node.get("details") or {}).pop("complexity", None)
         _assign_node_ids(root)
         _annotate_misestimates(root)
     except RecursionError:
@@ -3664,17 +3772,19 @@ def analyze_plan(root):
         for child in node.get("children") or []:
             _scan(child)
 
-    _scan(root)
+    is_duckdb = root.get("engine") == "duckdb"
+    if not is_duckdb:
+        _scan(root)
 
     # Detect @@optimizer_switch flags that are actually visible in this plan
     # and surface a one-line explanation per flag.
-    optimizer_switches = _detect_optimizer_switches(root)
+    optimizer_switches = [] if is_duckdb else _detect_optimizer_switches(root)
 
     # Detect non-sargable join predicates (CONCAT/CAST/LOWER/… applied to
     # a join column). These are a common cause of "why is my plan so slow"
     # questions because the cost lives in the server layer and shows up as
     # a wide-base-no-pyramid shape on the flamegraph.
-    nonsargable_joins = _detect_nonsargable_joins(root)
+    nonsargable_joins = [] if is_duckdb else _detect_nonsargable_joins(root)
 
     features = []
     # Carry over the structured detections as display strings. Each feature
@@ -3767,7 +3877,7 @@ def analyze_plan(root):
                     "aliases" if len(tables) > 1 else "alias",
                     ", ".join(tables))
             )
-        else:
+        elif root.get("engine") != "duckdb":
             suggestions.append(
                 "Refresh statistics with ANALYZE TABLE {}. If a filter on a "
                 "non-indexed column stays misestimated, add a histogram: on MySQL "

@@ -1,0 +1,3 @@
+STOP REPLICA; SET GLOBAL replica_parallel_workers=4; START REPLICA;
+ERROR 7525 (HY000) at line 1: [DuckDB] Batch Multi Trx is not supported when replica_parallel_workers > 0
+(duckdb_multi_trx_in_batch=1; recorded 2026-12-18 on duck-ali-replica; reverted to replica_parallel_workers=0)

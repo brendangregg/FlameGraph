@@ -1,0 +1,8 @@
+# MariaDB with the DuckDB storage engine plugin (mariadb-plugin-duckdb).
+# The package ships /etc/mysql/mariadb.conf.d/duckdb.cnf (plugin-load-add=ha_duckdb.so,
+# plugin-maturity=gamma, duckdb-allow-run-in-duckdb=ON).
+ARG MARIADB_TAG=11.8
+FROM mariadb:${MARIADB_TAG}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends mariadb-plugin-duckdb \
+ && rm -rf /var/lib/apt/lists/*

@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://myflames.dev/schemas/compare-v1.json",
   "title": "myflames compare sidecar v1",
-  "description": "Structured diff emitted alongside the HTML comparison report from myflames.output_compare. Pairs with docs/schemas/sidecar-v1.json — single-plan analyses live in that schema, before/after diffs live here.",
+  "description": "Structured diff (compare-1.1) emitted alongside the HTML comparison report from myflames.output_compare. Pairs with docs/schemas/sidecar-v1.json: single-plan analyses live in that schema, before/after diffs live here.",
   "type": "object",
   "required": ["schema_version", "generated_at", "myflames_version", "before", "after", "summary", "deltas"],
   "properties": {
     "$schema":         { "type": "string", "format": "uri" },
-    "schema_version":  { "type": "string", "enum": ["compare-1.0"] },
+    "schema_version":  { "type": "string", "enum": ["compare-1.1"] },
     "generated_at":    { "type": "string", "format": "date-time" },
     "myflames_version":{ "type": "string" },
     "before":          { "$ref": "#/$defs/planSide" },
@@ -16,11 +16,19 @@
       "type": "object",
       "required": ["time_delta_ms", "regressions", "improvements", "unchanged"],
       "properties": {
-        "time_delta_ms":  { "type": "number" },
-        "time_delta_pct": { "type": ["number", "null"] },
-        "regressions":    { "type": "integer", "minimum": 0 },
-        "improvements":   { "type": "integer", "minimum": 0 },
-        "unchanged":      { "type": "integer", "minimum": 0 }
+        "timing_available":  { "type": "boolean" },
+        "timing_comparable": { "type": "boolean" },
+        "time_delta_ms":     { "type": "number" },
+        "time_delta_pct":    { "type": ["number", "null"] },
+        "regressions":       { "type": "integer", "minimum": 0 },
+        "improvements":      { "type": "integer", "minimum": 0 },
+        "unchanged":         { "type": "integer", "minimum": 0 },
+        "unmeasured":        { "type": "integer", "minimum": 0 },
+        "not_comparable":    { "type": "integer", "minimum": 0 },
+        "added":             { "type": "integer", "minimum": 0 },
+        "removed":           { "type": "integer", "minimum": 0 },
+        "changed":           { "type": "integer", "minimum": 0 },
+        "uncertain":         { "type": "integer", "minimum": 0 }
       }
     },
     "deltas": {
@@ -33,17 +41,30 @@
       "type": "object",
       "required": ["total_time_ms", "operator_count"],
       "properties": {
-        "total_time_ms":  { "type": "number" },
-        "operator_count": { "type": "integer", "minimum": 0 },
-        "root_node_id":   { "type": "string", "pattern": "^n:[0-9a-f]{12}$" }
+        "total_time_ms":    { "type": "number" },
+        "timing_available": { "type": "boolean" },
+        "timing_basis":     { "type": "string", "enum": ["wall", "cpu_summed_over_threads"] },
+        "operator_count":   { "type": "integer", "minimum": 0 },
+        "root_node_id":     { "type": "string", "pattern": "^n:[0-9a-f]{12}$" }
       }
     },
     "change": {
       "type": "object",
       "properties": {
-        "before":     { "type": ["number", "null"] },
-        "after":      { "type": ["number", "null"] },
-        "change_pct": { "type": ["number", "null"] }
+        "before_measured": { "type": "boolean" },
+        "after_measured":  { "type": "boolean" },
+        "before":          { "type": ["number", "null"] },
+        "after":           { "type": ["number", "null"] },
+        "change_pct":      { "type": ["number", "null"] }
+      }
+    },
+    "matching": {
+      "type": "object",
+      "required": ["method", "confidence", "status"],
+      "properties": {
+        "method":     { "type": "string" },
+        "confidence": { "type": "string", "enum": ["high", "medium", "uncertain"] },
+        "status":     { "type": "string", "enum": ["unchanged", "changed", "added", "removed", "uncertain"] }
       }
     },
     "delta": {
@@ -51,13 +72,17 @@
       "required": ["short_label", "classification"],
       "properties": {
         "short_label":    { "type": "string" },
+        "before_label":   { "type": "string" },
+        "after_label":    { "type": "string" },
+        "matching":       { "$ref": "#/$defs/matching" },
         "before_node_id": { "type": "string" },
         "after_node_id":  { "type": "string" },
+        "measured":       { "type": "boolean" },
         "self_time_ms":   { "$ref": "#/$defs/change" },
         "rows":           { "$ref": "#/$defs/change" },
         "classification": {
           "type": "string",
-          "enum": ["improved", "regressed", "unchanged", "new_or_removed"]
+          "enum": ["improved", "regressed", "unchanged", "new_or_removed", "uncertain", "unmeasured", "not_comparable"]
         }
       }
     }

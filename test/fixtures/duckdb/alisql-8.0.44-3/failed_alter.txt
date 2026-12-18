@@ -1,0 +1,9 @@
+ERROR 1173 (42000) at line 1: This table type requires a primary key
+ERROR 1173 (42000) at line 5: This table type requires a primary key
+Table	Create Table
+gen_col2	CREATE TABLE `gen_col2` (
+  `id` int NOT NULL,
+  `a` int DEFAULT NULL,
+  `b` int GENERATED ALWAYS AS ((`a` * 2)) VIRTUAL,
+  PRIMARY KEY (`id`)
+) ENGINE=DUCKDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci

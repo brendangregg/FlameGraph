@@ -19,3 +19,18 @@ export function villageSQLLabel(version?: string | null, base?: string | null, p
   const codebase = base === "percona" ? "Percona Server " : base === "mysql" ? "MySQL " : "";
   return `${name} (${codebase}${upstream})`;
 }
+
+/** "AliSQL 8.0.44-3" for "8.0.44-3-alisql-dev"; null for another product. Mirrors
+ * server_info.alisql_version: a bounded shape, never raw server text. */
+export function aliSQLLabel(version?: string | null, product?: string | null): string | null {
+  const match = version && version.length <= 96
+    ? version.match(/^[ \t\r\n\f\v]*(\d{1,3}\.\d{1,3}\.\d{1,3}(?:-\d{1,6})?)-alisql(?:-[0-9A-Za-z.]{1,40})?[ \t\r\n\f\v]*$/i)
+    : null;
+  if (!match && product !== "AliSQL") return null;
+  return `AliSQL ${match?.[1] || "?"}`;
+}
+
+/** The label for a product whose version text must not be shown raw (VillageSQL, AliSQL), else null. */
+export function namedProductLabel(version?: string | null, base?: string | null, product?: string | null): string | null {
+  return villageSQLLabel(version, base, product) || aliSQLLabel(version, product);
+}

@@ -1,0 +1,134 @@
+{
+  "total_bytes_written": 0,
+  "total_bytes_read": 0,
+  "system_peak_temp_dir_size": 0,
+  "system_peak_buffer_memory": 43974656,
+  "rows_returned": 0,
+  "wal_replay_entry_count": 0,
+  "result_set_size": 0,
+  "query_name": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT kind, COUNT(*) AS n, AVG(value) AS avg_value FROM duckdb.duck_lab.events GROUP BY kind",
+  "waiting_to_attach_latency": 0.0,
+  "write_to_wal_latency": 0.0,
+  "latency": 0.004709791,
+  "extra_info": {},
+  "total_memory_allocated": 1572864,
+  "cumulative_cardinality": 400008,
+  "cpu_time": 0.006890499000000002,
+  "commit_local_storage_latency": 0.0,
+  "cumulative_rows_scanned": 200000,
+  "checkpoint_latency": 0.0,
+  "blocked_thread_time": 0.0,
+  "attach_replay_wal_latency": 0.0,
+  "attach_load_storage_latency": 0.0,
+  "children": [
+    {
+      "system_peak_temp_dir_size": 0,
+      "system_peak_buffer_memory": 0,
+      "result_set_size": 0,
+      "operator_timing": 2.5e-07,
+      "operator_name": "EXPLAIN_ANALYZE",
+      "extra_info": {},
+      "cumulative_cardinality": 400008,
+      "cpu_time": 0.006890499000000002,
+      "operator_rows_scanned": 0,
+      "cumulative_rows_scanned": 200000,
+      "operator_cardinality": 0,
+      "operator_type": "EXPLAIN_ANALYZE",
+      "children": [
+        {
+          "system_peak_temp_dir_size": 0,
+          "system_peak_buffer_memory": 0,
+          "result_set_size": 128,
+          "operator_timing": 5.420000000000001e-07,
+          "operator_name": "PROJECTION",
+          "extra_info": {
+            "Projections": [
+              "kind",
+              "n",
+              "avg_value"
+            ],
+            "Estimated Cardinality": "100000"
+          },
+          "cumulative_cardinality": 400008,
+          "cpu_time": 0.006890249000000002,
+          "operator_rows_scanned": 0,
+          "cumulative_rows_scanned": 200000,
+          "operator_cardinality": 4,
+          "operator_type": "PROJECTION",
+          "children": [
+            {
+              "system_peak_temp_dir_size": 0,
+              "system_peak_buffer_memory": 0,
+              "result_set_size": 192,
+              "operator_timing": 0.0018347960000000005,
+              "operator_name": "HASH_GROUP_BY",
+              "extra_info": {
+                "Groups": "#0",
+                "Aggregates": [
+                  "__collated_group",
+                  "count_star()",
+                  "avg(#2)"
+                ],
+                "Estimated Cardinality": "100000"
+              },
+              "cumulative_cardinality": 400004,
+              "cpu_time": 0.006889707000000002,
+              "operator_rows_scanned": 0,
+              "cumulative_rows_scanned": 200000,
+              "operator_cardinality": 4,
+              "operator_type": "HASH_GROUP_BY",
+              "children": [
+                {
+                  "system_peak_temp_dir_size": 0,
+                  "system_peak_buffer_memory": 0,
+                  "result_set_size": 8000000,
+                  "operator_timing": 0.0036641240000000004,
+                  "operator_name": "PROJECTION",
+                  "extra_info": {
+                    "Projections": [
+                      "lower(strip_accents(kind))",
+                      "kind",
+                      "value"
+                    ],
+                    "Estimated Cardinality": "200000"
+                  },
+                  "cumulative_cardinality": 400000,
+                  "cpu_time": 0.005054911000000001,
+                  "operator_rows_scanned": 0,
+                  "cumulative_rows_scanned": 200000,
+                  "operator_cardinality": 200000,
+                  "operator_type": "PROJECTION",
+                  "children": [
+                    {
+                      "system_peak_temp_dir_size": 0,
+                      "system_peak_buffer_memory": 0,
+                      "result_set_size": 4800000,
+                      "operator_timing": 0.0013907870000000008,
+                      "operator_name": "SEQ_SCAN",
+                      "extra_info": {
+                        "Table": "duckdb.duck_lab.events",
+                        "Type": "Sequential Scan",
+                        "Projections": [
+                          "kind",
+                          "value"
+                        ],
+                        "Estimated Cardinality": "200000"
+                      },
+                      "cumulative_cardinality": 200000,
+                      "cpu_time": 0.0013907870000000008,
+                      "operator_rows_scanned": 200000,
+                      "cumulative_rows_scanned": 200000,
+                      "operator_cardinality": 200000,
+                      "operator_type": "TABLE_SCAN",
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

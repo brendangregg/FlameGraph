@@ -1,0 +1,109 @@
+EXPLAIN FROM DUCKDB
+logical_plan
+┌───────────────────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│        Expressions:       │
+│            kind           │
+│             n             │
+│         avg_value         │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         AGGREGATE         │
+│    ────────────────────   │
+│          Groups:          │
+│ lower(strip_accents(kind))│
+│                           │
+│        Expressions:       │
+│      __collated_group     │
+│        count_star()       │
+│         avg(value)        │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│          SEQ_SCAN         │
+│    ────────────────────   │
+│           Table:          │
+│   duckdb.duck_lab.events  │
+│                           │
+│   Type: Sequential Scan   │
+└───────────────────────────┘
+logical_opt
+┌───────────────────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│        Expressions:       │
+│            kind           │
+│             n             │
+│         avg_value         │
+│                           │
+│       ~100,000 rows       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         AGGREGATE         │
+│    ────────────────────   │
+│          Groups:          │
+│ lower(strip_accents(kind))│
+│                           │
+│        Expressions:       │
+│      __collated_group     │
+│        count_star()       │
+│         avg(value)        │
+│                           │
+│       ~100,000 rows       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│          SEQ_SCAN         │
+│    ────────────────────   │
+│           Table:          │
+│   duckdb.duck_lab.events  │
+│                           │
+│   Type: Sequential Scan   │
+│                           │
+│       ~200,000 rows       │
+└───────────────────────────┘
+physical_plan
+┌───────────────────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│            kind           │
+│             n             │
+│         avg_value         │
+│                           │
+│       ~100,000 rows       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│       HASH_GROUP_BY       │
+│    ────────────────────   │
+│         Groups: #0        │
+│                           │
+│        Aggregates:        │
+│      __collated_group     │
+│        count_star()       │
+│          avg(#2)          │
+│                           │
+│       ~100,000 rows       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│ lower(strip_accents(kind))│
+│            kind           │
+│           value           │
+│                           │
+│       ~200,000 rows       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│          SEQ_SCAN         │
+│    ────────────────────   │
+│           Table:          │
+│   duckdb.duck_lab.events  │
+│                           │
+│   Type: Sequential Scan   │
+│                           │
+│        Projections:       │
+│            kind           │
+│           value           │
+│                           │
+│       ~200,000 rows       │
+└───────────────────────────┘
+
