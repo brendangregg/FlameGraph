@@ -1,6 +1,6 @@
-stdin:6:5-33: WARNING: Return value discarded.
-    delete(@mysock, args.skaddr);
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:7:7-35: WARNING: Return value discarded.
+      delete(@mysock, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 {"type": "attached_probes", "count": 4, "data": {"probes": 4}}
-{"type": "map", "data": {"@drops": {"tcp_v4_rcv": 3, "tcp_data_queue": 4, "sk_stream_kill_queues": 15}}}
-{"type": "map", "data": {"@retransmits": {"127.0.0.1,52308": 1, "127.0.0.1,3306": 13}}}
+{"type": "map", "data": {"@drops": {"sk_stream_kill_queues": 14}}}
+{"type": "map", "data": {"@retransmits": {"127.0.0.1,3306": 6}}}

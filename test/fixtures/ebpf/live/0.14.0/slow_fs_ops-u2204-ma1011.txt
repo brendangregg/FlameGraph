@@ -1,5 +1,3 @@
 {"type": "attached_probes", "data": {"probes": 7}}
-{"type": "printf", "data": "fs\t8109\t4001\tmariadbd\twrite\t25191\tmysql/ib_logfile0\n"}
 
 
-{"type": "map", "data": {"@ts_w": {"4001": 7080441689374}}}

@@ -1,2 +1,8 @@
+stdin:9:5-34: WARNING: Return value discarded.
+    delete(@target_threads, $tid);
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:14:36-65: WARNING: Return value discarded.
+  if (@target_threads[$tid] > 0) { delete(@target_threads, $tid); }
+                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
-{"type": "attached_probes", "count": 3, "data": {"probes": 3}}
+{"type": "attached_probes", "count": 5, "data": {"probes": 5}}

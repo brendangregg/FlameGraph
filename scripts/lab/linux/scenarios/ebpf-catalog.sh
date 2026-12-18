@@ -6,7 +6,9 @@
 # program on stdin, stdout and stderr merged.
 #
 # Input: $EBPF_CATALOG_DIR (default ~/ebpf-catalog) holding, per entry ID: ID.bt (the program), ID.budget (kill budget
-# seconds) and ID.seconds (recording seconds), plus pid (the server PID read on this guest). The Mac driver
+# seconds), ID.seconds (recording seconds) and ID.argv (the exact `sudo -n -- ...` argv of this bpftrace version, one token
+# per line, from galera_host.trace_argv: bpftrace older than 0.20 runs behind /usr/bin/env with its BPFTRACE_* assignments),
+# plus pid (the server PID read on this guest). The Mac driver
 # (local/ebpf-1218/lab/run_catalog.py) renders and pushes them.
 # Output: ID.out (merged output) and ID.meta.json (entry, exit code, elapsed seconds) in $EBPF_CATALOG_DIR/out, and one
 # JSON summary on stdout. Progress goes to stderr; no password is ever printed.
@@ -95,17 +97,22 @@ for f in "$DIR"/*.bt; do
   secs="$(cat "$DIR/$id.seconds")"
   budget="$(cat "$DIR/$id.budget")"
   log "$id: ${secs}s, kill budget ${budget}s"
+  if [[ -f "$DIR/$id.argv" ]]; then
+    mapfile -t TRACE_ARGV < "$DIR/$id.argv"
+  else
+    TRACE_ARGV=(sudo -n -- "$(readlink -f "$(command -v bpftrace)")" -f json -)
+  fi
   start="$(date +%s)"
-  sudo -n -u ops -- timeout -s INT -k "$budget" "$((secs + budget))" sudo -n -- bpftrace -f json - < "$f" >"$OUT/$id.out" 2>&1
+  sudo -n -u ops -- timeout -s INT -k "$budget" "$((secs + budget))" "${TRACE_ARGV[@]}" < "$f" >"$OUT/$id.out" 2>&1
   rc=$?
   elapsed=$(( $(date +%s) - start ))
   log "$id: exit $rc after ${elapsed}s, $(wc -c <"$OUT/$id.out") bytes"
-  python3 - "$id" "$rc" "$elapsed" "$secs" "$budget" "$KERNEL" "$SERVER_VERSION" "$BPF_VERSION" "$PID" >"$OUT/$id.meta.json" <<'PY'
+  python3 - "$id" "$rc" "$elapsed" "$secs" "$budget" "$KERNEL" "$SERVER_VERSION" "$BPF_VERSION" "$PID" "${TRACE_ARGV[*]}" >"$OUT/$id.meta.json" <<'PY'
 import json, sys
-i, rc, el, secs, budget, kernel, server, bpf, pid = sys.argv[1:]
+i, rc, el, secs, budget, kernel, server, bpf, pid, argv = sys.argv[1:]
 print(json.dumps({"entry": i, "exit_code": int(rc), "seconds": int(el), "requested_seconds": int(secs),
                   "kill_budget_s": int(budget), "kernel": kernel, "server_version": server,
-                  "bpftrace_version": bpf, "pid": int(pid)}, indent=2))
+                  "bpftrace_version": bpf, "pid": int(pid), "argv": argv}, indent=2))
 PY
 done
 

@@ -1,16 +1,16 @@
-stdin:22:15-16: WARNING: Addrspace mismatch
+stdin:10:15-16: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt->max_fds) {
               ~
-stdin:25:45-46: WARNING: Addrspace mismatch
+stdin:13:45-46: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                             ~
-stdin:61:15-16: WARNING: Addrspace mismatch
+stdin:30:15-16: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt->max_fds) {
               ~
-stdin:64:45-46: WARNING: Addrspace mismatch
+stdin:33:45-46: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                             ~
 {"type": "attached_probes", "data": {"probes": 5}}
 
 
-{"type": "hist", "data": {"@fsync_us": {"#innodb_redo,#ib_redo25_tmp": [{"min": 4096, "max": 8191, "count": 1}], "mysql,#innodb_redo": [{"min": 2048, "max": 4095, "count": 1}], "mysql,ibdata1": [{"min": 512, "max": 1023, "count": 1}], "#innodb_redo,#ib_redo21": [{"min": 512, "max": 1023, "count": 2}], "#innodb_redo,#ib_redo22": [{"min": 256, "max": 511, "count": 1}, {"min": 512, "max": 1023, "count": 0}, {"min": 1024, "max": 2047, "count": 1}], "lab_cat,sbtest1.ibd": [{"min": 256, "max": 511, "count": 5}, {"min": 512, "max": 1023, "count": 1}], "mysql,undo_001": [{"min": 256, "max": 511, "count": 7}, {"min": 512, "max": 1023, "count": 1}, {"min": 1024, "max": 2047, "count": 1}, {"min": 2048, "max": 4095, "count": 1}], "mysql,undo_002": [{"min": 256, "max": 511, "count": 4}, {"min": 512, "max": 1023, "count": 5}, {"min": 1024, "max": 2047, "count": 0}, {"min": 2048, "max": 4095, "count": 0}, {"min": 4096, "max": 8191, "count": 0}, {"min": 8192, "max": 16383, "count": 1}], "#innodb_redo,#ib_redo24": [{"min": 512, "max": 1023, "count": 15}, {"min": 1024, "max": 2047, "count": 159}, {"min": 2048, "max": 4095, "count": 184}, {"min": 4096, "max": 8191, "count": 212}, {"min": 8192, "max": 16383, "count": 36}, {"min": 16384, "max": 32767, "count": 4}], "mysql,binlog.000008": [{"min": 512, "max": 1023, "count": 5}, {"min": 1024, "max": 2047, "count": 29}, {"min": 2048, "max": 4095, "count": 210}, {"min": 4096, "max": 8191, "count": 508}, {"min": 8192, "max": 16383, "count": 98}, {"min": 16384, "max": 32767, "count": 4}], "#innodb_redo,#ib_redo25": [{"min": 256, "max": 511, "count": 3}, {"min": 512, "max": 1023, "count": 28}, {"min": 1024, "max": 2047, "count": 250}, {"min": 2048, "max": 4095, "count": 345}, {"min": 4096, "max": 8191, "count": 332}, {"min": 8192, "max": 16383, "count": 60}]}}}
+{"type": "hist", "data": {"@fsync_us": {"#innodb_redo,#ib_redo35_tmp": [{"min": 4096, "max": 8191, "count": 1}], "mysql,#innodb_redo": [{"min": 4096, "max": 8191, "count": 1}], "mysql,ibdata1": [{"min": 512, "max": 1023, "count": 1}], "#innodb_redo,#ib_redo31": [{"min": 512, "max": 1023, "count": 1}, {"min": 1024, "max": 2047, "count": 1}], "#innodb_redo,#ib_redo32": [{"min": 512, "max": 1023, "count": 1}, {"min": 1024, "max": 2047, "count": 0}, {"min": 2048, "max": 4095, "count": 1}], "lab_cat,sbtest1.ibd": [{"min": 512, "max": 1023, "count": 4}, {"min": 1024, "max": 2047, "count": 2}], "mysql,undo_001": [{"min": 256, "max": 511, "count": 5}, {"min": 512, "max": 1023, "count": 2}, {"min": 1024, "max": 2047, "count": 1}], "mysql,undo_002": [{"min": 256, "max": 511, "count": 2}, {"min": 512, "max": 1023, "count": 5}, {"min": 1024, "max": 2047, "count": 2}], "#innodb_redo,#ib_redo35": [{"min": 512, "max": 1023, "count": 1}, {"min": 1024, "max": 2047, "count": 13}, {"min": 2048, "max": 4095, "count": 22}, {"min": 4096, "max": 8191, "count": 22}, {"min": 8192, "max": 16383, "count": 4}], "mysql,binlog.000008": [{"min": 256, "max": 511, "count": 1}, {"min": 512, "max": 1023, "count": 6}, {"min": 1024, "max": 2047, "count": 21}, {"min": 2048, "max": 4095, "count": 254}, {"min": 4096, "max": 8191, "count": 493}, {"min": 8192, "max": 16383, "count": 82}, {"min": 16384, "max": 32767, "count": 3}], "#innodb_redo,#ib_redo34": [{"min": 256, "max": 511, "count": 4}, {"min": 512, "max": 1023, "count": 49}, {"min": 1024, "max": 2047, "count": 401}, {"min": 2048, "max": 4095, "count": 489}, {"min": 4096, "max": 8191, "count": 527}, {"min": 8192, "max": 16383, "count": 112}, {"min": 16384, "max": 32767, "count": 4}]}}}

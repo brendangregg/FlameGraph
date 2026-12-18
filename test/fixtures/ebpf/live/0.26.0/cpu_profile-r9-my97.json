@@ -1,4 +1,5 @@
 {
+  "argv": "sudo -n -- /usr/bin/bpftrace -f json -",
   "bpftrace_version": "v0.26.0",
   "entry": "cpu_profile",
   "exit_code": 0,
@@ -6,7 +7,7 @@
   "kill_budget_s": 45,
   "pid": 1644,
   "requested_seconds": 10,
-  "seconds": 17,
+  "seconds": 18,
   "server_version": "9.7.4",
   "vm": "r9-my97"
 }

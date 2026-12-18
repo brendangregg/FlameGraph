@@ -1,4 +1,5 @@
 {
+  "argv": "sudo -n -- /usr/bin/env BPFTRACE_MAP_KEYS_MAX=16384 BPFTRACE_CACHE_USER_SYMBOLS=1 /usr/bin/bpftrace -f json -",
   "bpftrace_version": "v0.14.0",
   "entry": "cpu_profile",
   "exit_code": 0,
@@ -6,7 +7,7 @@
   "kill_budget_s": 150,
   "pid": 597,
   "requested_seconds": 10,
-  "seconds": 21,
+  "seconds": 11,
   "server_version": "10.11.20-MariaDB-ubu2204",
   "vm": "u2204-ma1011"
 }

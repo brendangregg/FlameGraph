@@ -1,16 +1,16 @@
-stdin:22:15-16: WARNING: Addrspace mismatch
+stdin:10:15-16: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt->max_fds) {
               ~
-stdin:25:39-40: WARNING: Addrspace mismatch
+stdin:13:39-40: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                       ~
-stdin:61:15-16: WARNING: Addrspace mismatch
+stdin:30:15-16: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt->max_fds) {
               ~
-stdin:64:39-40: WARNING: Addrspace mismatch
+stdin:33:39-40: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                       ~
 {"type": "attached_probes", "data": {"probes": 5}}
 
 
-{"type": "hist", "data": {"@fsync_us": {",": [{"min": 128, "max": 255, "count": 4}, {"min": 256, "max": 511, "count": 1268}, {"min": 512, "max": 1023, "count": 725}, {"min": 1024, "max": 2047, "count": 1214}, {"min": 2048, "max": 4095, "count": 253}, {"min": 4096, "max": 8191, "count": 13}]}}}
+{"type": "hist", "data": {"@fsync_us": {",": [{"min": 128, "max": 255, "count": 9}, {"min": 256, "max": 511, "count": 1282}, {"min": 512, "max": 1023, "count": 737}, {"min": 1024, "max": 2047, "count": 1120}, {"min": 2048, "max": 4095, "count": 234}, {"min": 4096, "max": 8191, "count": 10}]}}}

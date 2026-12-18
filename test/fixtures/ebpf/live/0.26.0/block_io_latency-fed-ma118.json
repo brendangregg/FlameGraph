@@ -1,4 +1,5 @@
 {
+  "argv": "sudo -n -- /usr/bin/bpftrace -f json -",
   "bpftrace_version": "v0.26.0",
   "entry": "block_io_latency",
   "exit_code": 0,
@@ -6,7 +7,7 @@
   "kill_budget_s": 25,
   "pid": 636,
   "requested_seconds": 10,
-  "seconds": 12,
+  "seconds": 11,
   "server_version": "11.8.10-MariaDB",
   "vm": "fed-ma118"
 }

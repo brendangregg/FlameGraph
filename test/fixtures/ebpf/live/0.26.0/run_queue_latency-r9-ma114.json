@@ -1,4 +1,5 @@
 {
+  "argv": "sudo -n -- /usr/bin/bpftrace -f json -",
   "bpftrace_version": "v0.26.0",
   "entry": "run_queue_latency",
   "exit_code": 0,

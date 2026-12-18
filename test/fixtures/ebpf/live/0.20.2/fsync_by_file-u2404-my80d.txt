@@ -1,16 +1,16 @@
-stdin:22:15-16: WARNING: Addrspace mismatch
+stdin:10:15-16: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt->max_fds) {
               ~
-stdin:25:45-46: WARNING: Addrspace mismatch
+stdin:13:45-46: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                             ~
-stdin:61:15-16: WARNING: Addrspace mismatch
+stdin:30:15-16: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt->max_fds) {
               ~
-stdin:64:45-46: WARNING: Addrspace mismatch
+stdin:33:45-46: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                             ~
 {"type": "attached_probes", "data": {"probes": 5}}
 
 
-{"type": "hist", "data": {"@fsync_us": {"#innodb_redo,#ib_redo29_tmp": [{"min": 4096, "max": 8191, "count": 1}], "mysql,#innodb_redo": [{"min": 2048, "max": 4095, "count": 1}], "#innodb_redo,#ib_redo26": [{"min": 2048, "max": 4095, "count": 1}, {"min": 4096, "max": 8191, "count": 0}, {"min": 8192, "max": 16383, "count": 1}], "mysql,undo_001": [{"min": 2048, "max": 4095, "count": 1}, {"min": 4096, "max": 8191, "count": 2}, {"min": 8192, "max": 16383, "count": 1}], "mysql,undo_002": [{"min": 1024, "max": 2047, "count": 4}, {"min": 2048, "max": 4095, "count": 1}], "lab_cat,sbtest1.ibd": [{"min": 1024, "max": 2047, "count": 1}, {"min": 2048, "max": 4095, "count": 2}, {"min": 4096, "max": 8191, "count": 8}, {"min": 8192, "max": 16383, "count": 9}], "mysql,#ib_16384_0.dblwr": [{"min": 2048, "max": 4095, "count": 3}, {"min": 4096, "max": 8191, "count": 13}, {"min": 8192, "max": 16383, "count": 4}], "#innodb_redo,#ib_redo28": [{"min": 512, "max": 1023, "count": 4}, {"min": 1024, "max": 2047, "count": 18}, {"min": 2048, "max": 4095, "count": 180}, {"min": 4096, "max": 8191, "count": 355}, {"min": 8192, "max": 16383, "count": 65}, {"min": 16384, "max": 32767, "count": 3}], "mysql,binlog.000009": [{"min": 256, "max": 511, "count": 2}, {"min": 512, "max": 1023, "count": 1}, {"min": 1024, "max": 2047, "count": 15}, {"min": 2048, "max": 4095, "count": 244}, {"min": 4096, "max": 8191, "count": 402}, {"min": 8192, "max": 16383, "count": 79}, {"min": 16384, "max": 32767, "count": 3}], "#innodb_redo,#ib_redo29": [{"min": 512, "max": 1023, "count": 3}, {"min": 1024, "max": 2047, "count": 29}, {"min": 2048, "max": 4095, "count": 217}, {"min": 4096, "max": 8191, "count": 454}, {"min": 8192, "max": 16383, "count": 90}, {"min": 16384, "max": 32767, "count": 3}]}}}
+{"type": "hist", "data": {"@fsync_us": {"mysql,undo_001": [{"min": 4096, "max": 8191, "count": 1}], "#innodb_redo,#ib_redo34": [{"min": 512, "max": 1023, "count": 1}, {"min": 1024, "max": 2047, "count": 0}, {"min": 2048, "max": 4095, "count": 0}, {"min": 4096, "max": 8191, "count": 1}], "mysql,undo_002": [{"min": 2048, "max": 4095, "count": 2}, {"min": 4096, "max": 8191, "count": 0}, {"min": 8192, "max": 16383, "count": 1}], "lab_cat,sbtest1.ibd": [{"min": 2048, "max": 4095, "count": 7}, {"min": 4096, "max": 8191, "count": 10}, {"min": 8192, "max": 16383, "count": 5}, {"min": 16384, "max": 32767, "count": 1}], "mysql,#ib_16384_0.dblwr": [{"min": 2048, "max": 4095, "count": 4}, {"min": 4096, "max": 8191, "count": 11}, {"min": 8192, "max": 16383, "count": 7}, {"min": 16384, "max": 32767, "count": 1}], "mysql,binlog.000009": [{"min": 512, "max": 1023, "count": 4}, {"min": 1024, "max": 2047, "count": 6}, {"min": 2048, "max": 4095, "count": 241}, {"min": 4096, "max": 8191, "count": 425}, {"min": 8192, "max": 16383, "count": 79}, {"min": 16384, "max": 32767, "count": 5}], "#innodb_redo,#ib_redo37": [{"min": 512, "max": 1023, "count": 4}, {"min": 1024, "max": 2047, "count": 30}, {"min": 2048, "max": 4095, "count": 407}, {"min": 4096, "max": 8191, "count": 847}, {"min": 8192, "max": 16383, "count": 127}, {"min": 16384, "max": 32767, "count": 9}]}}}

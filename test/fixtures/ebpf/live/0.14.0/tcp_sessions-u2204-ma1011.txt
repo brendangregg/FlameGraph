@@ -1,7 +1,7 @@
 {"type": "attached_probes", "data": {"probes": 2}}
 
 
-{"type": "map", "data": {"@closes": {"127.0.0.1,inbound": 31, "127.0.0.1,outbound": 31}}}
+{"type": "map", "data": {"@closes": {"127.0.0.1,inbound": 31}}}
 {"type": "map", "data": {"@duration_count": {"127.0.0.1,inbound": 31}}}
-{"type": "map", "data": {"@duration_ms": {"127.0.0.1,inbound": 277}}}
+{"type": "map", "data": {"@duration_ms": {"127.0.0.1,inbound": 266}}}
 {"type": "map", "data": {"@opens": {"127.0.0.1,inbound": 31}}}

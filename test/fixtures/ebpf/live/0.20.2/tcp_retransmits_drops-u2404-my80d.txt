@@ -1,5 +1,5 @@
 {"type": "attached_probes", "data": {"probes": 4}}
 
 
-{"type": "map", "data": {"@drops": {"tcp_v4_rcv": 2, "sk_stream_kill_queues": 11}}}
-{"type": "map", "data": {"@retransmits": {"127.0.0.1,43492": 1, "127.0.0.1,43426": 1, "127.0.0.1,43352": 1, "127.0.0.1,3306": 8}}}
+{"type": "map", "data": {"@drops": {"tcp_v4_rcv": 2, "tcp_data_queue": 2, "sk_stream_kill_queues": 14}}}
+{"type": "map", "data": {"@retransmits": {"127.0.0.1,35186": 1, "127.0.0.1,35272": 1, "127.0.0.1,35332": 1, "127.0.0.1,3306": 10}}}

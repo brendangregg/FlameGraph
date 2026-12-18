@@ -1,51 +1,51 @@
-stdin:25:41-56: WARNING: Addrspace mismatch
+stdin:13:41-56: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                         ~~~~~~~~~~~~~~~
-stdin:64:41-56: WARNING: Addrspace mismatch
+stdin:33:41-56: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                         ~~~~~~~~~~~~~~~
-stdin:22:11-37: WARNING: Addrspace mismatch
+stdin:10:11-37: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt.max_fds) {
           ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:61:11-37: WARNING: Addrspace mismatch
+stdin:30:11-37: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt.max_fds) {
           ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:25:41-56: WARNING: Addrspace mismatch
+stdin:13:41-56: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                         ~~~~~~~~~~~~~~~
-stdin:64:41-56: WARNING: Addrspace mismatch
+stdin:33:41-56: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                         ~~~~~~~~~~~~~~~
-stdin:22:11-37: WARNING: Addrspace mismatch
+stdin:10:11-37: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt.max_fds) {
           ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:61:11-37: WARNING: Addrspace mismatch
+stdin:30:11-37: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt.max_fds) {
           ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:25:41-56: WARNING: Addrspace mismatch
+stdin:13:41-56: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                         ~~~~~~~~~~~~~~~
-stdin:64:41-56: WARNING: Addrspace mismatch
+stdin:33:41-56: WARNING: Addrspace mismatch
           $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
                                         ~~~~~~~~~~~~~~~
-stdin:22:11-37: WARNING: Addrspace mismatch
+stdin:10:11-37: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt.max_fds) {
           ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:61:11-37: WARNING: Addrspace mismatch
+stdin:30:11-37: WARNING: Addrspace mismatch
       if ($fd < (uint64)$fdt.max_fds) {
           ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:12:3-20: WARNING: Return value discarded.
+stdin:44:3-20: WARNING: Return value discarded.
   delete(@ts, tid);
   ~~~~~~~~~~~~~~~~~
-stdin:13:3-20: WARNING: Return value discarded.
-  delete(@fd, tid);
-  ~~~~~~~~~~~~~~~~~
-stdin:51:3-20: WARNING: Return value discarded.
+stdin:45:3-22: WARNING: Return value discarded.
+  delete(@file, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:69:3-20: WARNING: Return value discarded.
   delete(@ts, tid);
   ~~~~~~~~~~~~~~~~~
-stdin:52:3-20: WARNING: Return value discarded.
-  delete(@fd, tid);
-  ~~~~~~~~~~~~~~~~~
+stdin:70:3-22: WARNING: Return value discarded.
+  delete(@file, tid);
+  ~~~~~~~~~~~~~~~~~~~
 WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
 {"type": "attached_probes", "count": 5, "data": {"probes": 5}}
-{"type": "hist", "data": {"@fsync_us": {"mysql,ib_logfile0": [{"min": 256, "max": 511, "count": 280},{"min": 512, "max": 1023, "count": 547},{"min": 1024, "max": 2047, "count": 1117},{"min": 2048, "max": 4095, "count": 551},{"min": 4096, "max": 8191, "count": 20},{"min": 8192, "max": 16383, "count": 8}]}}}
+{"type": "hist", "data": {"@fsync_us": {"lab_cat,sbtest1.ibd": [{"min": 1024, "max": 2047, "count": 1}], "mysql,ibdata1": [{"min": 256, "max": 511, "count": 1}], "mysql,undo001": [{"min": 256, "max": 511, "count": 1},{"min": 512, "max": 1023, "count": 1},{"min": 1024, "max": 2047, "count": 0},{"min": 2048, "max": 4095, "count": 0},{"min": 4096, "max": 8191, "count": 0},{"min": 8192, "max": 16383, "count": 0},{"min": 16384, "max": 32767, "count": 1}], "mysql,ib_logfile0": [{"min": 128, "max": 255, "count": 2},{"min": 256, "max": 511, "count": 309},{"min": 512, "max": 1023, "count": 1003},{"min": 1024, "max": 2047, "count": 1423},{"min": 2048, "max": 4095, "count": 92},{"min": 4096, "max": 8191, "count": 13},{"min": 8192, "max": 16383, "count": 5}]}}}

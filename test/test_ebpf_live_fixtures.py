@@ -1,10 +1,11 @@
-"""Live recordings captured on the Linux VM lab (lane L, rerecorded by LIVE2, 2026-12-18) through ebpf_catalog.parse.
+"""Live recordings captured on the Linux VM lab (lane L, rerecorded by LIVE2 and LIVE3, 2026-12-18) through ebpf_catalog.parse.
 
 Every fixture under test/fixtures/ebpf/live/<bpftrace version>/ is the raw merged stdout and stderr of
 `timeout -s INT -k KB (N+KB) sudo -n -- bpftrace -f json -` run as user ops with sysbench oltp_read_write loading the
 server (scripts/lab/linux/scenarios/ebpf-catalog.sh), next to a JSON header (vm, kernel, server version, entry, exit
-code, seconds). KNOWN_ERRORS lists the recordings whose parse is an error today; each is a recorded product finding
-(live2 report; raw evidence in local/ebpf-1218/lab/live2/). When a fix lands, the entry moves out of KNOWN_ERRORS and the generic assertions
+code, seconds). bpftrace before 0.20 ran behind the exact `/usr/bin/env BPFTRACE_*` prefix of galera_host.trace_argv (the
+header's argv field). KNOWN_ERRORS lists the recordings whose parse is an error today (none after LIVE3; raw evidence in
+local/ebpf-1218/lab/live3/). When a fix lands, the entry moves out of KNOWN_ERRORS and the generic assertions
 apply to it.
 """
 import glob
@@ -17,11 +18,10 @@ from myflames import ebpf_catalog
 
 LIVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ebpf", "live")
 
-KNOWN_ERRORS = {
-    # bpftrace 0.17.0 on Debian 12 (kernel 6.1): the map print dies on "failed to look up stack id -17" and the process
-    # does not exit on SIGINT, so only the kill budget ends it (exit 124 after 170 s); live2 report finding F1.
-    'off_cpu-deb12-ps84': ('bpftrace output contains a malformed or truncated event.', True),
-}
+# LIVE3 (2026-12-18): with the run queue, TCP, off-CPU, fsync and page-fault changes, the decoder fixes and the
+# /usr/bin/env prefix for bpftrace before 0.20, all 70 recordings parse. A recording that fails again goes here with
+# its message and retryable flag.
+KNOWN_ERRORS = {}
 
 
 def _fixtures():
@@ -73,9 +73,9 @@ class LiveFixtureParseTest(unittest.TestCase):
         # No supplied thread list: completeness uses server function names, including demangled arguments.
         # 0.26 now records address-free stacks, so its ratio is a float like every other version.
         expected = {
-            "u2204-ma1011": (364, 0.0), "deb12-ps84": (255, 0.4353),
-            "u2404-my80d": (179, 0.419), "u2404-my84": (196, 0.3878),
-            "fed-ma118": (329, 0.0426), "r9-ma114": (303, 0.0429), "r9-my97": (256, 0.0547),
+            "u2204-ma1011": (385, 0.0), "deb12-ps84": (250, 0.48),
+            "u2404-my80d": (206, 0.3592), "u2404-my84": (200, 0.42),
+            "fed-ma118": (333, 0.039), "r9-ma114": (350, 0.06), "r9-my97": (298, 0.094),
         }
         for stem, version, meta, text in _fixtures():
             if meta["entry"] != "cpu_profile":
@@ -110,6 +110,14 @@ class LiveFixtureParseTest(unittest.TestCase):
                 else:
                     # finding: vfs_fsync_range is largely inlined, so several VMs record few or no fsyncs
                     self.assertEqual(result["kind"], "histogram")
+                    labels = [series["label"] for series in result["series"]]
+                    if version == "0.14.0":
+                        # 0.14 prints a multi-key map under the key ",", so the file name is not recorded.
+                        self.assertEqual(labels, ["other"])
+                    else:
+                        self.assertIn("redo log", labels)
+                        if meta["vm"] in ("deb12-ps84", "u2404-my80d", "u2404-my84", "r9-my97"):
+                            self.assertIn("binary log", labels)
 
 
 if __name__ == "__main__":

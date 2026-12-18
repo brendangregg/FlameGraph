@@ -1,7 +1,7 @@
-stdin:6:5-33: WARNING: Return value discarded.
-    delete(@mysock, args.skaddr);
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:7:7-35: WARNING: Return value discarded.
+      delete(@mysock, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
 {"type": "attached_probes", "count": 4, "data": {"probes": 4}}
-{"type": "map", "data": {"@drops": {"tcp_rcv_state_process": 1, "tcp_rcv_established": 1, "tcp_v4_rcv": 8, "sk_stream_kill_queues": 15}}}
+{"type": "map", "data": {"@drops": {"tcp_rcv_established": 1, "tcp_v4_rcv": 9, "sk_stream_kill_queues": 11}}}
 {"type": "map", "data": {"@retransmits": {"127.0.0.1,3306": 21}}}

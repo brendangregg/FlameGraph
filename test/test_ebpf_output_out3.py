@@ -57,13 +57,20 @@ class OutputOut3Tests(unittest.TestCase):
         summary = output.histogram(events[0]["data"]["worker"], "us")
         self.assertEqual(summary["count"], 12)
 
-        # Live 0.26.0 run_queue_latency fixture has two "1644,mysqld" entries.
-        r9_path = FIXTURES / "live" / "0.26.0" / "run_queue_latency-r9-my97.txt"
+        # The earlier live 0.26.0 run_queue_latency recording (LIVE2) has two "1644,mysqld" entries.
+        r9_path = FIXTURES / "r9-run-queue-duplicate-keys.txt"
         r9_events = output.read_events(r9_path.read_text(encoding="utf-8"), "0.26.0")
         hist_ev = [ev for ev in r9_events if ev.get("type") == "hist"][0]
         buckets_1644 = hist_ev["data"]["1644,mysqld"]
         self.assertEqual(sum(b["count"] for b in buckets_1644), 27)
         self.assertEqual(buckets_1644[0], {"min": 2, "max": 3, "count": 20})
+
+        # LIVE3 recording of the same program: one entry per thread, same decoder.
+        live_path = FIXTURES / "live" / "0.26.0" / "run_queue_latency-r9-my97.txt"
+        live_events = output.read_events(live_path.read_text(encoding="utf-8"), "0.26.0")
+        live_hist = [ev for ev in live_events if ev.get("type") == "hist"][0]
+        self.assertEqual(sum(b["count"] for b in live_hist["data"]["1644,mysqld"]), 26)
+        self.assertEqual(live_hist["data"]["1644,mysqld"][0], {"min": 2, "max": 3, "count": 20})
 
     def test_duplicate_other_value_kinds_keep_last_with_counted_note(self):
         lines = [
@@ -122,8 +129,8 @@ class OutputOut3Tests(unittest.TestCase):
         by_dir_017 = {(r["peer"], r["direction"]): r for r in res_017["rows"]}
         self.assertEqual(by_dir_017[("127.0.0.1", "inbound")]["opens"], 24)
         self.assertEqual(by_dir_017[("127.0.0.1", "inbound")]["closes"], 24)
-        self.assertEqual(by_dir_017[("127.0.0.1", "inbound")]["avg_duration_ms"], 91.12)
-        self.assertEqual(by_dir_017[("127.0.0.1", "outbound")]["closes"], 23)
+        self.assertEqual(by_dir_017[("127.0.0.1", "inbound")]["avg_duration_ms"], 88.75)
+        self.assertNotIn(("127.0.0.1", "outbound"), by_dir_017)
         self.assertNotIn("notes", res_017)
 
         path_020 = FIXTURES / "live" / "0.20.2" / "tcp_sessions-u2404-my84.txt"
@@ -132,8 +139,8 @@ class OutputOut3Tests(unittest.TestCase):
         by_dir_020 = {(r["peer"], r["direction"]): r for r in res_020["rows"]}
         self.assertEqual(by_dir_020[("127.0.0.1", "inbound")]["opens"], 24)
         self.assertEqual(by_dir_020[("127.0.0.1", "inbound")]["closes"], 24)
-        self.assertEqual(by_dir_020[("127.0.0.1", "inbound")]["avg_duration_ms"], 68.42)
-        self.assertEqual(by_dir_020[("127.0.0.1", "outbound")]["closes"], 21)
+        self.assertEqual(by_dir_020[("127.0.0.1", "inbound")]["avg_duration_ms"], 67.96)
+        self.assertNotIn(("127.0.0.1", "outbound"), by_dir_020)
         self.assertNotIn("notes", res_020)
 
     def test_compiler_warning_attaches_at_most_two_indented_context_lines(self):
@@ -283,7 +290,7 @@ class OutputOut3Tests(unittest.TestCase):
         self.assertTrue(any("842 diagnostics" in n and "lost" in n for n in parsed["notes"]))
 
         # Original truncated fixture stays a known error.
-        orig_path = FIXTURES / "live" / "0.17.0" / "off_cpu-deb12-ps84.txt"
+        orig_path = FIXTURES / "deb12-offcpu-truncated.txt"
         orig_res = catalog.parse("off_cpu", orig_path.read_text(encoding="utf-8"), "0.17.0")
         self.assertEqual(orig_res, {"error": "bpftrace output contains a malformed or truncated event.", "retryable": True})
 

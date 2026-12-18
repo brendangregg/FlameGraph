@@ -1,4 +1,5 @@
 {
+  "argv": "sudo -n -- /usr/bin/bpftrace -f json -",
   "bpftrace_version": "v0.20.2",
   "entry": "block_io_latency",
   "exit_code": 0,
@@ -6,7 +7,7 @@
   "kill_budget_s": 25,
   "pid": 809,
   "requested_seconds": 10,
-  "seconds": 12,
+  "seconds": 11,
   "server_version": "8.0.46-0ubuntu0.24.04.6",
   "vm": "u2404-my80d"
 }

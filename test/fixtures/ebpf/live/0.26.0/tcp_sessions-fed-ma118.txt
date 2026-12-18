@@ -1,17 +1,11 @@
-stdin:18:22-27: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-      $ms = (uint64)(nsecs - $st) / 1000000;
-                     ~~~~~
-stdin:18:30-33: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-      $ms = (uint64)(nsecs - $st) / 1000000;
-                             ~~~
-stdin:35:5-35: WARNING: Return value discarded.
-    delete(@conn_ts, args.skaddr);
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:36:5-32: WARNING: Return value discarded.
-    delete(@owned, args.skaddr);
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:29:7-37: WARNING: Return value discarded.
+      delete(@conn_ts, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:38:7-34: WARNING: Return value discarded.
+      delete(@owned, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 {"type": "attached_probes", "count": 2, "data": {"probes": 2}}
-{"type": "map", "data": {"@closes": {"127.0.0.1,outbound": 24, "127.0.0.1,inbound": 25}}}
+{"type": "map", "data": {"@closes": {"127.0.0.1,inbound": 25}}}
 {"type": "map", "data": {"@duration_count": {"127.0.0.1,inbound": 25}}}
-{"type": "map", "data": {"@duration_ms": {"127.0.0.1,inbound": 1711}}}
+{"type": "map", "data": {"@duration_ms": {"127.0.0.1,inbound": 1739}}}
 {"type": "map", "data": {"@opens": {"127.0.0.1,inbound": 25}}}
