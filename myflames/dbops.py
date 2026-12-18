@@ -1589,7 +1589,14 @@ def _select_function_checks(upper, idents, native_functions=None, select_parens=
             if name in (native_functions or _READ_FUNCTIONS) and (name not in _SPACE_SENSITIVE_FUNCTIONS or
                                            matches[i].end() == matches[i + 1].start()):
                 continue
-        if not qualified and not quoted and name.startswith(_ADMIN_FUNCTION_PREFIXES):
+        if name == "RUN_IN_DUCKDB":
+            found.append(_verdict("risky", "server", "run_in_duckdb runs any DuckDB SQL with DuckDB's own access "
+                                  "(including files when duckdb_allow_file_io is ON) and executes the query it is given."))
+        elif name.startswith(("DUCKDB_LOAD_", "DUCKDB_EXPORT_")) or name in ("DUCKDB_CHECKPOINT", "DUCKDB_ANALYZE"):
+            found.append(_verdict("risky", "server", "%s reads or writes server files or changes DuckDB state." % name))
+        elif not qualified and token != "''" and name.startswith(_ADMIN_FUNCTION_PREFIXES):
+            # A backquoted name still calls the loadable function; only a
+            # schema-qualified name means a stored function.
             found.append(_verdict("risky", "server", "This administrative function may change server state."))
         else:
             found.append(_verdict("risky", "unknown", ("BENCHMARK runs an expression many times and can load the server."
@@ -1597,6 +1604,50 @@ def _select_function_checks(upper, idents, native_functions=None, select_parens=
                                    "This function is not a verified native reader; "
                                    "it may run a stored routine or a user-defined function with side effects.")))
     return found
+
+
+# INSERT/REPLACE target columns declare names, not a call to the table.
+# Use only the shared scanner's masked code, and accept only a column-name
+# list: an unresolved list (especially one containing a call) stays visible.
+_INSERT_COLUMN_NAME = r"(?:`\d+`|''|%s+)" % _IDENT_CHAR
+_INSERT_TARGET_COLUMNS = re.compile(
+    r"\b(?:INSERT|REPLACE)\b(?:\s+(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE)\b)*"
+    r"\s*(?:INTO\b)?\s*%s(?:\s*\.\s*%s)?\s*"
+    r"(?:PARTITION\s*\([^()]*\)\s*)?(?P<columns>\(\s*(?:%s(?:\s*,\s*%s)*)?\s*\))"
+    % (_INSERT_COLUMN_NAME, _INSERT_COLUMN_NAME, _INSERT_COLUMN_NAME, _INSERT_COLUMN_NAME))
+
+# CREATE [TEMPORARY] TABLE name (columns ...): the table name is not a call.
+_CREATE_TABLE_TARGET = re.compile(
+    r"\bCREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>%s(?:\s*\.\s*%s)?)"
+    % (_INSERT_COLUMN_NAME, _INSERT_COLUMN_NAME))
+
+
+def _write_function_checks(upper, idents, verdict, native_functions=None, select_parens=None):
+    """Keep risky expression effects without changing ordinary write reasons.
+
+    Scan the complete statement, including CTEs, SET right-hand sides and
+    nested SELECT sources. Only target column declarations and CREATE TABLE
+    target names are excluded.
+    SELECT's session/lock effects already fit the ordinary write policy;
+    calls with a server effect must still require confirmation on Development.
+    """
+    expressions = _INSERT_TARGET_COLUMNS.sub(
+        lambda match: match.group()[:match.start('columns') - match.start()] + ' ', upper)
+    expressions = _CREATE_TABLE_TARGET.sub(
+        lambda match: match.group()[:match.start('name') - match.start()] + ' ', expressions)
+    # Only calls with a known server effect (DuckDB runners and file
+    # functions, administrative functions) raise a write to risky. Unknown
+    # or stored functions keep the enclosing write's verdict, as before:
+    # the statement is already reviewed as a write.
+    found = [check for check in _select_function_checks(expressions, idents, native_functions, select_parens)
+             if check['kind'] == 'risky' and check['category'] == 'server']
+    if not found:
+        return verdict
+    # Keep a concrete server effect (including an existing CALL DuckDB
+    # verdict) ahead of unknown calls or the enclosing write's category.
+    verdicts = found + [verdict]
+    verdicts.sort(key=lambda check: check['category'] == 'server', reverse=True)
+    return _worst(verdicts)
 
 
 def _select_checks(upper, idents, into=True, native_functions=None, select_parens=None):
@@ -2228,6 +2279,10 @@ def _classify_code(upper, idents, key_columns, native_functions=None, select_par
         return _verdict("risky", "unknown", "DO evaluates expressions without returning a result, so it runs only "
                                             "for their effects; a stored function can change data.")
     if word in ("CALL", "EXECUTE"):
+        call = re.match(r"\s*(`\d+`|[A-Z_$][A-Z0-9_$]*)\s*\.\s*(`\d+`|[A-Z_$][A-Z0-9_$]*)\s*\(", after)
+        if word == "CALL" and call and tuple(_name(part, idents).upper() for part in call.groups()) == ("DBMS_DUCKDB", "QUERY"):
+            return _verdict("risky", "server", "dbms_duckdb.query runs any DuckDB SQL with DuckDB's own access "
+                            "and executes the query it is given.")
         return _verdict("risky", "unknown", "myflames cannot see which statements %s runs." % word)
     if word in ("INSTALL", "UNINSTALL"):
         return _verdict("risky", "server", "%s loads or removes a plugin or component." % word)
@@ -2258,7 +2313,21 @@ def _classify_statement(stmt, key_columns, native_functions=None, select_parens=
         return {"kind": "risky", "category": category, "reasons": reasons}
     parts = [p for p in stmt["code"].upper().split(";") if p.strip()]
     idents = _with_string_facts(stmt)
-    verdicts = [_classify_code(p, idents, key_columns, native_functions, select_parens) for p in parts]
+    verdicts = []
+    for part in parts:
+        verdict = _classify_code(part, idents, key_columns, native_functions, select_parens)
+        # Merge once per complete server statement, after resolving wrappers.
+        # SET STATEMENT's inner classifier has no engine/version facts, so
+        # checking there would mistake known native readers for risky calls.
+        # SELECT and plain EXPLAIN already check their expressions directly.
+        # Every other write (CREATE TEMPORARY TABLE ... SELECT, EXPLAIN ...
+        # INTO @var) gets the same server-effect checks.
+        verb = _verb(part)
+        if verdict["kind"] == "write" or verb.partition(' ')[0] in (
+                "SET", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE") or verb in (
+                "EXPLAIN ANALYZE", "DESCRIBE ANALYZE", "DESC ANALYZE", "ANALYZE"):
+            verdict = _write_function_checks(part, idents, verdict, native_functions, select_parens)
+        verdicts.append(verdict)
     verdict = _worst(verdicts)
     if len(parts) > 1:
         verdict["reasons"].append(REASON_MULTI)

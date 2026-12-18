@@ -40,7 +40,7 @@ import threading
 import time
 import uuid
 
-from .server_info import detect_flavor, product_identity
+from .server_info import detect_flavor, duckdb_facet_from, duckdb_route, product_identity
 from .text_format import _TERMINAL_CONTROLS, terminal_text
 
 # Bound both pipes independently: stderr can be large even for a tiny result.
@@ -1672,6 +1672,7 @@ class MySQLConnection:
         self._version_cache = None
         self._version_comment_cache = None
         self._villagesql_version_cache = None
+        self._duckdb_facet_cache = None
         self._is_mariadb_cache = None
         # Server-built, request-local selection advice for bounded peer reads.
         # It never enters endpoint facts and cannot establish server identity.
@@ -2621,7 +2622,7 @@ class MySQLConnection:
             raise error
         return _client_text(proc.stdout)
 
-    def query_rows(self, sql):
+    def query_rows(self, sql, timeout=None):
         """Run *sql* and return a list of list-of-strings (one per row).
 
         Empty rows are skipped. Values are un-escaped (``\\n`` → newline,
@@ -2629,7 +2630,7 @@ class MySQLConnection:
         TABLE output directly. No type coercion is done — callers convert
         to int/float as needed.
         """
-        text = self.run(sql)
+        text = self.run(sql, timeout=timeout) if timeout else self.run(sql)
         rows = []
         # Batch mode escapes only \0, \t, \n and \\ inside values, so a raw
         # \r (a CRLF statement) or other line-break characters can appear in
@@ -2720,6 +2721,38 @@ class MySQLConnection:
             except ConnectorError:
                 self._villagesql_version_cache = ""
         return self._villagesql_version_cache or None
+
+    def duckdb_facet(self, version=None, version_comment=None, timeout=None):
+        """``{"route", "enabled", "duckdb_version"}`` or None; cached even when unavailable.
+
+        The product is identified first: MySQL-family servers other than
+        AliSQL return None and send no query. MariaDB reads the
+        ``Duckdb_version`` status row (the ha_duckdb plugin); AliSQL reads
+        ``duckdb_mode``. A read that fails or times out (*timeout* seconds,
+        the connection's query timeout by default) leaves ``enabled`` None.
+        The cache is kept per route and server version, so a changed
+        identity reads again.
+        """
+        version = self.server_version() if version is None else version
+        if version_comment is None:
+            try:
+                version_comment = self.server_version_comment()
+            except ConnectorError:
+                version_comment = ""
+        route = duckdb_route(product_identity(version, version_comment))
+        if route is None:
+            return None
+        key = (route, version)
+        if self._duckdb_facet_cache is None or self._duckdb_facet_cache[0] != key:
+            statement = ("SHOW GLOBAL STATUS LIKE 'Duckdb_version'" if route == "mariadb-plugin"
+                         else "SHOW GLOBAL VARIABLES LIKE 'duckdb_mode'")
+            try:
+                rows = self.query_rows(statement, timeout=timeout) if timeout else self.query_rows(statement)
+                facet = duckdb_facet_from(route, rows)
+            except ConnectorError:
+                facet = {"route": route, "enabled": None, "duckdb_version": None}
+            self._duckdb_facet_cache = (key, facet)
+        return dict(self._duckdb_facet_cache[1])
 
     def is_mariadb(self):
         """Return True if the server is MariaDB (cached)."""

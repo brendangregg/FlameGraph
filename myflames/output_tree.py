@@ -120,6 +120,8 @@ def render_tree(root, width=1200, title="MySQL Query Plan", unit_display="ms", a
     expand/collapse a subtree. Click anywhere else on a row to pin its
     details in the strip below. Ctrl+F to search.
     """
+    if isinstance(root, dict) and root.get("engine") == "duckdb" and title == "MySQL Query Plan":
+        title = "DuckDB Query Plan"
     rows_data = list(_flatten_with_depth(root))
     n_rows = len(rows_data)
     root_total = float(root.get("total_time") or 0.001)

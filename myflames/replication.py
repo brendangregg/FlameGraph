@@ -231,11 +231,15 @@ LOOP_HISTORY = 20
 
 #: Variables read with the standard preflight; a name one engine does not
 #: have simply does not appear in the answer.
-EXTRA_VARIABLES = ("enforce_gtid_consistency", "gtid_current_pos", "gtid_domain_id", "gtid_mode",
+EXTRA_VARIABLES = ("duckdb_dml_in_batch", "duckdb_mode", "duckdb_multi_trx_in_batch",
+                   "enforce_gtid_consistency", "gtid_current_pos", "gtid_domain_id", "gtid_mode",
                    "gtid_slave_pos", "gtid_strict_mode", "read_only", "replica_parallel_workers",
                    "replica_preserve_commit_order", "slave_parallel_threads", "slave_parallel_workers",
                    "slave_preserve_commit_order", "super_read_only", "sql_replica_skip_counter", "sql_slave_skip_counter",
                    "server_uuid", "server_id", "hostname", "port", "server_uid", "wsrep_node_name", "wsrep_on")
+
+_DUCKDB_ROW_IMAGE_MARKER = "DuckDB tables require binlog_row_image=FULL"
+_DUCKDB_NO_PK_MARKER = "This table type requires a primary key"
 
 _PS_HEARTBEAT_SQL = ("SELECT CHANNEL_NAME, HEARTBEAT_INTERVAL FROM "
                      "performance_schema.replication_connection_configuration")
@@ -882,6 +886,7 @@ def _read_status(conn, source_versions=False, profiles=(), open_profile=None, re
             "adjusted by the clock difference measured when the receiver connected. A clock change on "
             "either server after that skews it, and one long transaction shows as a jump, so it is never "
             "the only lag signal." % lag_name)
+    _append_duckdb_notes(report, server)
     if source_versions:
         attach_source_versions(reader, report, profiles, open_profile, obs_host, current_profile_id)
     _attach_tiers()
@@ -913,6 +918,101 @@ def _cluster_hint(reader):
     if (values.get("group_replication_group_name") or "").strip():
         return "group_replication"
     return None
+
+
+def _is_on(value):
+    return str(value or "").strip().upper() in ("ON", "1")
+
+
+def _duckdb_route(server):
+    """Return 'alisql', 'mariadb', or None from preflight variables only."""
+    if _is_on(server.var("duckdb_mode")):
+        return "alisql"
+    if server.engine == "mariadb" and "duckdb_dml_in_batch" in server.variables:
+        return "mariadb"
+    return None
+
+
+def _duckdb_row_image_sequence(table=None):
+    target = ("table %s" % table) if table else "the table named in the error"
+    # Lab (MariaDB 11.8.10, plugin 2.0.1): converting to InnoDB lets the stuck
+    # event apply. Events written before every writer used FULL can still omit
+    # columns (ha_duckdb.cc update_row rejects any after-image without every
+    # column), so the table goes back to DuckDB only after those are applied.
+    return (
+        "Set binlog_row_image=FULL on the source; it applies to new sessions, so reconnect the applications "
+        "that write this table, then note the source's current binary log position or GTID. To apply the "
+        "stuck transaction: stop replication, convert %s to InnoDB on this replica with binary logging off "
+        "for the session, and start replication. Events written before every writer used FULL can still "
+        "leave columns out, so let the replica apply past the position you noted before you stop "
+        "replication, convert the table back to DuckDB and start replication. Each conversion copies the "
+        "whole table." % target
+    )
+
+
+def _duckdb_row_image_note(table=None):
+    return (
+        "The source writes partial row images (binlog_row_image is not FULL), and DuckDB tables on this "
+        "replica need the full row for every UPDATE. " + _duckdb_row_image_sequence(table)
+    )
+
+
+def _duckdb_skip_row_image_note(table=None):
+    where = "the DuckDB table (%s)" % table if table else "the DuckDB table"
+    seq = _duckdb_row_image_sequence(table)
+    return "Skipping leaves that row out of date in %s: to apply it instead, %s%s" % (
+        where, seq[0].lower(), seq[1:]
+    )
+
+
+def _channel_sql_error_message(channel):
+    chosen = effective_error(channel)
+    if chosen and chosen.get("message"):
+        return chosen["message"]
+    return ((channel.get("sql") or {}).get("error") or {}).get("message") or ""
+
+
+def _append_duckdb_notes(report, server):
+    """Add DuckDB replica guidance notes from preflight variables and channel errors."""
+    route = _duckdb_route(server)
+    if route is None or not report["channels"]:
+        return
+    notes = report["notes"]
+    if route == "alisql" and _is_on(server.var("duckdb_multi_trx_in_batch")) \
+            and (report["settings"].get("parallel_workers") or 0) > 0:
+        notes.append(
+            "START REPLICA fails with error 7525 on this AliSQL DuckDB replica: batch replay of several "
+            "transactions (duckdb_multi_trx_in_batch) needs replica_parallel_workers=0. Stop replication, "
+            "then set one of them."
+        )
+    saw_row_image = False
+    saw_no_pk = False
+    for channel in report["channels"]:
+        msg = _channel_sql_error_message(channel)
+        if _DUCKDB_ROW_IMAGE_MARKER in msg:
+            saw_row_image = True
+            table = ((channel.get("failure") or {}).get("table")
+                     or ((channel.get("sql") or {}).get("error") or {}).get("table"))
+            note = _duckdb_row_image_note(table)
+            if note not in notes:
+                notes.append(note)
+        if route == "alisql" and _DUCKDB_NO_PK_MARKER in msg:
+            saw_no_pk = True
+    if saw_no_pk:
+        notes.append(
+            "A replicated table has no primary key and no NOT NULL unique key that AliSQL can use as one, and "
+            "DuckDB tables on this replica require one (duckdb_require_primary_key). Add a primary key on the "
+            "source."
+        )
+    if route == "alisql":
+        notes.append("AliSQL's DuckDB replica guide requires ROW binary logging and GTID on the source.")
+    elif route == "mariadb" and not saw_row_image:
+        notes.append(
+            "Replicated UPDATEs into DuckDB tables need the full row: use binlog_row_image=FULL on the source. "
+            "With MINIMAL or NOBLOB, the replica stops on any UPDATE whose row image leaves a column out "
+            "(MINIMAL logs only the columns the statement sets; NOBLOB leaves out unchanged BLOB and TEXT "
+            "columns)."
+        )
 
 
 def _engine_gtid(server):
@@ -2264,6 +2364,9 @@ def plan_skip(report, channel):
             plan["notes"].append("The status shows the coordinator's summary; the error above is worker %s's own, "
                                  "from performance_schema.replication_applier_status_by_worker."
                                  % plan["error"]["worker_id"])
+    failing_msg = (failed if failed is not None else error).get("message") or ""
+    if _DUCKDB_ROW_IMAGE_MARKER in failing_msg:
+        plan["notes"].append(_duckdb_skip_row_image_note(plan["skip"].get("table")))
     if tx_conflict:
         plan["available"] = False
         plan["message"] = tx_conflict

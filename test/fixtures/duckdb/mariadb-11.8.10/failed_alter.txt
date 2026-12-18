@@ -1,0 +1,15 @@
+--------------
+ALTER TABLE no_pk_events ENGINE=DuckDB
+--------------
+
+ERROR 1173 (42000) at line 3: This table type requires a primary key
+--------------
+ALTER TABLE gen_col ENGINE=DuckDB
+--------------
+
+ERROR 1910 (HY000) at line 5: DUCKDB storage engine does not support generated columns
+Table	Create Table
+no_pk_events	CREATE TABLE `no_pk_events` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci

@@ -73,14 +73,19 @@ export type PlanReportRequest = {
 
 export type Comparison = {
   analysis: {
-    before: { total_time_ms: number; timing_available?: boolean };
-    after: { total_time_ms: number; timing_available?: boolean };
+    before: { total_time_ms: number; timing_available?: boolean; timing_basis?: string };
+    after: { total_time_ms: number; timing_available?: boolean; timing_basis?: string };
     deltas: MatchDelta[];
     summary: {
+      timing_available?: boolean;
+      timing_comparable?: boolean;
       time_delta_ms: number;
       time_delta_pct: number | null;
       regressions: number;
       improvements: number;
+      unchanged?: number;
+      unmeasured?: number;
+      not_comparable?: number;
     };
   };
   html: string;
@@ -392,7 +397,26 @@ export type TeachHook = {
   match: { short_label?: string };
   note: string;
 };
+export type DuckdbCapture = { route: "mariadb-plugin" | "alisql"; tables: string[]; other_tables: string[] };
+/** Page-memory origin only. Never contains a saved password or grants. */
+export type CaptureOrigin = { key: string; schema: string };
+export type DuckdbProfileTarget = { connection: Connection; schema: string; query: string };
+export type DuckdbProfilePreparation = {
+  available: boolean;
+  reason: string | null;
+  route: "mariadb-plugin" | "alisql" | null;
+  statement: string | null;
+  tables: string[];
+};
+export function prepareDuckdbProfile(target: DuckdbProfileTarget, signal?: AbortSignal) {
+  return api<DuckdbProfilePreparation>("live/duckdb-profile/prepare", target, signal);
+}
+export function importDuckdbProfile(text: string) {
+  return api<{ plan: string }>("plan/duckdb-profile", { text });
+}
+
 export type Capture = {
+  duckdb?: DuckdbCapture;
   raw: string;
   query: string;
   mode: string;
@@ -837,8 +861,16 @@ export type MatchDelta = {
   after_label: string;
   short_label: string;
   classification: string;
+  measured?: boolean;
   matching: { method: string; confidence: string; status: string };
   self_time_ms: {
+    before_measured?: boolean;
+    after_measured?: boolean;
+    before: number | null;
+    after: number | null;
+    change_pct: number | null;
+  };
+  rows?: {
     before: number | null;
     after: number | null;
     change_pct: number | null;
@@ -1506,7 +1538,7 @@ export type HealthReport = {
   schema_version: "health-1.0";
   engine: string;
   /** mysql, percona or mariadb: Percona Server keeps engine "mysql" (MySQL rules apply). */
-  flavor?: "mysql" | "percona" | "mariadb" | "villagesql";
+  flavor?: "mysql" | "percona" | "mariadb" | "villagesql" | "alisql";
   /** The name to show: MySQL, Percona Server, Percona XtraDB Cluster or MariaDB. */
   server_product?: string; server_base?: string | null;
   server_version: string | null;
@@ -1580,7 +1612,7 @@ export type HealthDiagnostic = {
 type PerfBase = {
   engine: string;
   /** mysql, percona or mariadb: Percona Server keeps engine "mysql" (MySQL rules apply). */
-  flavor?: "mysql" | "percona" | "mariadb" | "villagesql";
+  flavor?: "mysql" | "percona" | "mariadb" | "villagesql" | "alisql";
   /** The name to show: MySQL, Percona Server, Percona XtraDB Cluster or MariaDB. */
   server_product?: string; server_base?: string | null;
   server_version: string | null;
@@ -1735,7 +1767,7 @@ export type FullScanTable = {
   mostly: boolean;
   why: string;
 };
-export type IndexInventoryRow = { action_blocked_reason?: string; schema: string; table: string; index: string; columns: string; unique: boolean; type: string; visible: boolean };
+export type IndexInventoryRow = { action_blocked_reason?: string; engine?: string; schema: string; table: string; index: string; columns: string; unique: boolean; type: string; visible: boolean };
 export type IndexesReport = PerfBase & {
   indexes?: IndexInventoryRow[];
   schema_version: "indexes-1.0";
@@ -1893,13 +1925,13 @@ export type ConfigParameter = {
   documentation?: { url: string; source: string } | null;
   checks: string[];
   /** "percona": a variable Percona Server adds (on Percona Server only); null otherwise. */
-  vendor?: "percona" | "villagesql" | null;
+  vendor?: "percona" | "villagesql" | "duckdb" | null;
 };
 export type ConfigParameters = {
   schema_version: "parameters-1.0";
   complete: boolean;
   /** mysql, percona or mariadb (which product's documentation describes the items); absent in older reports. */
-  flavor?: "mysql" | "percona" | "mariadb" | "villagesql";
+  flavor?: "mysql" | "percona" | "mariadb" | "villagesql" | "alisql";
   notes: string[];
   items: ConfigParameter[];
 };
@@ -2104,10 +2136,12 @@ export type MissingPrimaryKey = {
   /** userstat=ON: rows read and changed since it started (TABLE_STATISTICS); null when unknown (a partitioned table). */
   rows_read?: number | null;
   rows_changed?: number | null;
+  stats_reason?: string;
 };
 export type FreeSpaceRow = {
   schema: string;
   table: string;
+  engine?: string | null;
   rows: number | null;
   data_bytes: number | null;
   index_bytes: number | null;
@@ -2121,10 +2155,13 @@ export type FreeSpaceRow = {
   fix_sql?: string;
   online_sql?: string;
   caveat?: string;
+  stats_reason?: string;
 };
 export type TableInventoryRow = {
   schema: string; table: string; engine: string | null; rows: number | null;
   data_bytes: number | null; index_bytes: number | null; size_bytes: number | null; partitioned: boolean;
+  free_bytes?: number | null;
+  stats_reason?: string;
   /** userstat=ON (MariaDB, Percona Server): rows read and changed since it started; null when unknown (a partitioned table). */
   rows_read?: number | null; rows_changed?: number | null;
 };
@@ -2156,7 +2193,7 @@ export type TablesReport = PerfBase & {
   rules: Record<string, string>;
   why: { key: string; title: string; text: string }[];
   missing_primary_keys: MissingPrimaryKey[];
-  generated_primary_keys: { schema: string; table: string; engine: string | null; rows: number | null; size_bytes: number | null }[];
+  generated_primary_keys: { schema: string; table: string; engine: string | null; rows: number | null; size_bytes: number | null; stats_reason?: string }[];
   fragmentation: FreeSpaceRow[];
   shared_tablespaces: { name: string; type: string; free_bytes: number; tables: string[]; why: string }[];
   more: { tables?: number; missing_primary_keys: number; generated_primary_keys: number; fragmentation: number };
@@ -2204,7 +2241,7 @@ export type DdlProgress = {
 export type DdlProgressReport = DdlProgress & {
   schema_version: "ddl-progress-1.0";
   engine?: string | null;
-  flavor?: "mysql" | "percona" | "mariadb" | "villagesql" | null;
+  flavor?: "mysql" | "percona" | "mariadb" | "villagesql" | "alisql" | null;
   server_product?: string | null; server_base?: string | null;
   server_version?: string | null;
   taken_at?: string;
@@ -2510,7 +2547,7 @@ export type AnalysisReport = {
   myflames_version: string;
   engine: string;
   /** mysql, percona or mariadb: Percona Server keeps engine "mysql" (MySQL rules apply). */
-  flavor?: "mysql" | "percona" | "mariadb" | "villagesql";
+  flavor?: "mysql" | "percona" | "mariadb" | "villagesql" | "alisql";
   /** The name to show: MySQL, Percona Server, Percona XtraDB Cluster or MariaDB. */
   server_product?: string; server_base?: string | null;
   server_version: string | null;
@@ -2945,3 +2982,9 @@ export const traceSave = (recording_id: string, signal?: AbortSignal) =>
   api<{ recording_id: string; saved?: boolean }>("remote/trace/save", { recording_id }, signal);
 export const traceDelete = (recording_id: string, signal?: AbortSignal) =>
   api<{ recording_id: string; deleted?: boolean }>("remote/trace/delete", { recording_id }, signal);
+/** Whether a server runs DuckDB and through which route (connection/test `duckdb`; absent for other servers). */
+export type DuckDBFacet = {
+  route: "mariadb-plugin" | "alisql";
+  enabled: boolean | null;
+  duckdb_version: string | null;
+};

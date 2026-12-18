@@ -1,0 +1,4 @@
+ERROR 7501 (HY000) at line 2: [DuckDB] Parser Error: syntax error at or near "FORMAT"
+
+LINE 1: EXPLAIN FORMAT=JSON SELECT s.product, COUNT(*) AS n, SUM(e.value...
+                ^.

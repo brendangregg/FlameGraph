@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import { api, createPreview, safePreview, type Plan } from "./api";
 import { availableViews, mount, type ChartHandle } from "./charts";
+import { DuckdbPlanCaption } from "./DuckdbPlan";
 import type { MetricName } from "./charts/core/types";
 import { bindFrameAppearance, themeFrame } from "./charts/core/appearance";
 import { withFrameCopySanitizer } from "./clipboard";
@@ -51,12 +52,11 @@ export function isNativeView(plan: Plan | undefined, view: string) {
 }
 
 export function PlanChart(props: PlanChartProps) {
-  if (props.view === "stats") return <PlanStats {...props} />;
-  return isNativeView(props.plan, props.view) ? (
-    <NativeChart {...props} />
-  ) : (
-    <FrameChart {...props} />
-  );
+  return <>
+    {props.variant === "compare" && <DuckdbPlanCaption plan={props.plan} />}
+    {props.view === "stats" ? <PlanStats {...props} />
+      : isNativeView(props.plan, props.view) ? <NativeChart {...props} /> : <FrameChart {...props} />}
+  </>;
 }
 
 // Every chart keeps its linked operator metric list.

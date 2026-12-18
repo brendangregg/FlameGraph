@@ -1,0 +1,5 @@
+TABLE_NAME	ENGINE
+customers	DUCKDB
+events	DUCKDB
+orders	DUCKDB
+sales_fact	DUCKDB

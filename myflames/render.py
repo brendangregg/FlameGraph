@@ -49,6 +49,8 @@ def render_explain(
         width = 1200 if output_type in ("bargraph", "diagram", "workbench", "tree") else 1800
 
     root = parse_explain(json_text)
+    if root.get("engine") == "duckdb" and title == "MySQL Query Plan":
+        title = "DuckDB Query Plan"
     max_time = root["total_time"]
     use_microseconds = max_time > 0 and max_time < 1
     unit = "µs" if use_microseconds else "ms"
@@ -56,7 +58,8 @@ def render_explain(
     analysis = analyze_plan(root)
     try:
         raw_data = load_explain_json(json_text)
-        query_text = (raw_data.get("query") or "").strip()
+        raw_query = raw_data.get("query") if isinstance(raw_data, dict) else ""
+        query_text = raw_query.strip() if isinstance(raw_query, str) else ""
     except Exception:
         query_text = ""
     if query_text:

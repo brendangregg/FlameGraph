@@ -1,9 +1,9 @@
 // Saved connections (the API calls them profiles) and the active connection
 // that the Query editor and Server use. The UI says "connection"; requests
 // keep the `profiles/*` endpoints and `profile_id`.
-import { villageSQLLabel } from "./serverIdentity";
+import { namedProductLabel } from "./serverIdentity";
 import { lazy, Suspense, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, clientMissingCode, profileGroups, type Connection, type ConnectionType, type GroupSaveResult, type Profile, type SecretStore } from "./api";
+import { api, clientMissingCode, profileGroups, type Connection, type ConnectionType, type DuckDBFacet, type GroupSaveResult, type Profile, type SecretStore } from "./api";
 import type { ConnectionsHost, ListFilter } from "./ConnectionsHub";
 import type { ClusterSuggestion } from "./connectionsIdentity";
 import type { ConnRef } from "./connectionsModel";
@@ -67,6 +67,8 @@ type ConnectionTestResult = {
   flavor?: string;
   product?: string;
   server_base?: string | null;
+  /** Present for MariaDB and AliSQL: whether DuckDB runs on the server. */
+  duckdb?: DuckDBFacet;
   schemas?: string[];
   databases?: string[];
   databases_truncated?: boolean;
@@ -81,8 +83,12 @@ export function isSystemDatabase(name: string, flavor?: string) {
 }
 /** "8.4.11", "11.8.9-MariaDB-log" (they name themselves), "Percona Server 8.4.11-11". */
 function testedServer(r: ConnectionTestResult) {
-  return villageSQLLabel(r.version, r.server_base, r.product)
+  return namedProductLabel(r.version, r.server_base, r.product)
     || (r.flavor === "percona" && r.product ? `${r.product} ${r.version}` : r.version);
+}
+/** "DuckDB 2.0.1" (or "DuckDB") when the server runs DuckDB, else null. */
+function duckdbChipText(r: ConnectionTestResult) {
+  return r.duckdb?.enabled === true ? (r.duckdb.duckdb_version ? `DuckDB ${r.duckdb.duckdb_version}` : "DuckDB") : null;
 }
 /** "Connected · 8.4.11", with " · Through SSH host bastion" through SSH. */
 function testedText(r: ConnectionTestResult) {
@@ -408,7 +414,7 @@ export function recordConnectionUse(id: string) {
   if (id) lastUsed.set(id, new Date().toISOString());
 }
 
-type RowTest = { identity: string; seq: number } & ({ state: "testing" } | { state: "ok" | "failed"; text: string; /** The refusal code when the test was refused for a client problem ("client-missing" or "client-auth-plugin"). */ missing?: string });
+type RowTest = { identity: string; seq: number } & ({ state: "testing" } | { state: "ok" | "failed"; text: string; /** DuckDB chip text for a server that runs DuckDB. */ duckdb?: string; /** The refusal code when the test was refused for a client problem ("client-missing" or "client-auth-plugin"). */ missing?: string });
 
 /**
  * The Connections section of Home: saved connections as rows, and a form to
@@ -495,6 +501,8 @@ export function Connections({
   const schemaInputRef = useRef<HTMLInputElement>(null);
   const nameEditedRef = useRef(false);
   const [status, setStatus] = useState("");
+  // The DuckDB chip belongs to the status line it was tested with; any other status hides it.
+  const [statusChip, setStatusChip] = useState<{ status: string; text: string } | null>(null);
   const [error, setError] = useState("");
   /** The shown error was a refused read for a missing database client. */
   const [errorMissing, setErrorMissing] = useState("");
@@ -864,7 +872,10 @@ export function Connections({
       setTypingSchema(false);
       setShowSystemSchemas(!!draft.database && isSystemDatabase(draft.database, r.flavor));
       statusFromTest.current = true;
-      setStatus(readiness.status === "fulfilled" ? `Connected · ${readinessModule.readinessLine(readiness.value)}` : testedText(r));
+      const connected = readiness.status === "fulfilled" ? `Connected · ${readinessModule.readinessLine(readiness.value)}` : testedText(r);
+      setStatus(connected);
+      const chip = duckdbChipText(r);
+      setStatusChip(chip ? { status: connected, text: chip } : null);
       setReadinessNote(readiness.status === "fulfilled" ? readinessModule.readinessHint(readiness.value) : "Readiness could not be checked; try Check now.");
       if (tested.editing && !savedPassword && tested.password && canRemember)
         setOfferSave(true);
@@ -971,7 +982,7 @@ export function Connections({
       ]);
       if (test.status === "rejected") throw test.reason;
       const r = test.value;
-      put({ state: "ok", text: testedText(r), identity, seq });
+      put({ state: "ok", text: testedText(r), duckdb: duckdbChipText(r) || undefined, identity, seq });
     } catch (e) {
       put({ state: "failed", text: (e as Error).message, identity, seq, missing: clientMissingCode(e) || undefined });
     }
@@ -1314,13 +1325,13 @@ export function Connections({
           />
           {/* Always mounted: what Test, Save and Forget password did is announced. */}
           <div className="connections-live" role="status" aria-live="polite">
-            {status && <p className="notice connections-status"><bdi>{status}</bdi></p>}
+            {status && <p className="notice connections-status"><bdi>{status}</bdi>{statusChip && statusChip.status === status && <> <span className="ctile-chip" title="This server runs DuckDB">{statusChip.text}</span></>}</p>}
             {readinessNote && <p className="hint"><bdi>{readinessNote}</bdi></p>}
             {editingId && rowTests[editingId] && rowTests[editingId].identity === connectionKey(formConnection) && rowTests[editingId].state !== "failed" && (
               <p className="row-test">
                 {rowTests[editingId].state === "testing"
                   ? <><span className="spinner" aria-hidden="true" /> Testing the connection…</>
-                  : (rowTests[editingId] as { text: string }).text}
+                  : <>{(rowTests[editingId] as { text: string }).text}{(rowTests[editingId] as { duckdb?: string }).duckdb && <> <span className="ctile-chip" title="This server runs DuckDB">{(rowTests[editingId] as { duckdb?: string }).duckdb}</span></>}</>}
               </p>
             )}
           </div>

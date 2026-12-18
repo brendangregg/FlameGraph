@@ -120,7 +120,106 @@ def hide_literals(text, backslash_escapes=None, ansi_quotes=False):
     return _replace_spans(text, (span for mode in modes for span in _spans(text, mode, ansi_quotes)))
 
 
-def hide_prose_literals(text, ansi_quotes=False):
+_DUCKDB_DIGITS = r'[0-9](?:_?[0-9])*'
+_DUCKDB_NUMBER = re.compile(
+    r'0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|(?:' + _DUCKDB_DIGITS +
+    r'(?:\.(?:' + _DUCKDB_DIGITS + r')?)?|\.' + _DUCKDB_DIGITS +
+    r')(?:[eE][+-]?' + _DUCKDB_DIGITS + r')?')
+_DOLLAR_QUOTE = re.compile(r'\$(?:[^\W\d]\w*)?\$', re.UNICODE)
+
+
+def _duckdb_tokens(text, prose=False):
+    """DuckDB display tokens, shared by SQL and generated-prose redaction."""
+    i, size = 0, len(text)
+    while i < size:
+        start = i
+        if not prose and text.startswith('--', i):
+            end = text.find('\n', i)
+            i = size if end < 0 else end
+            yield 'comment', start, i
+            continue
+        if not prose and text.startswith('/*', i):
+            # DuckDB allows nested block comments. Hide an unfinished one
+            # through the end too, as with unfinished string literals.
+            depth, i = 1, i + 2
+            while i < size and depth:
+                if text.startswith('/*', i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith('*/', i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            yield 'comment', start, i
+            continue
+        dollar = _DOLLAR_QUOTE.match(text, i) if text[i] == '$' else None
+        if dollar:
+            end = text.find(dollar.group(), dollar.end())
+            i = size if end < 0 else end + len(dollar.group())
+            yield 'literal', start, i
+        elif prose and text[i] == "'" and i > 0 and text[i - 1].isalnum():
+            i += 1
+            yield 'symbol', start, i
+        elif text[i] in "'\"`":
+            i = _quoted_end(text, i, False)
+            yield 'literal' if text[start] == "'" else 'identifier', start, i
+        elif text[i] == '#' and i + 1 < size and text[i + 1].isdigit():
+            i += 2
+            while i < size and text[i].isdigit():
+                i += 1
+            yield 'identifier', start, i
+        elif text[i].isalpha() or text[i] in '_$':
+            word = _WORD.match(text, i)
+            end = word.end() if word else i + 1
+            prefix = text[start:end].lower()
+            # E'...', X'...', B'...', N'...' (either case, not preceded by a word char) are single literals.
+            if end < size and text[end] == "'" and prefix in ('e', 'x', 'b', 'n') and (
+                    start == 0 or not (text[start - 1].isalnum() or text[start - 1] in '_$')):
+                i = _quoted_end(text, end, prefix == 'e')
+                yield 'literal', start, i
+            else:
+                i = end
+                yield 'word', start, i
+        else:
+            number = _DUCKDB_NUMBER.match(text, i)
+            if number and (number.end() == size or
+                           not (text[number.end()].isalnum() or text[number.end()] in '_$')):
+                i = number.end()
+                yield 'number', start, i
+            elif text[i].isdigit():
+                # A token such as 123column is a name, not a numeric literal.
+                i = _WORD.match(text, i).end()
+                yield 'word', start, i
+            else:
+                comparison = _COMPARISON.match(text, i)
+                i = comparison.end() if comparison else i + 1
+                if not text[start].isspace():
+                    yield 'comparison' if comparison else 'symbol', start, i
+
+
+def hide_duckdb_literals(text):
+    """Hide DuckDB values/comments, preserving identifiers and #N references.
+
+    Dollar strings, E strings, doubled single quotes, underscore-separated
+    numbers, exponents and hex literals all use DuckDB's token boundaries.
+    This is a sharing aid, never an executable SQL rewrite.
+    """
+    if not isinstance(text, str):
+        raise TypeError('DuckDB expression must be a string.')
+    return _replace_spans(text, ((start, end) for kind, start, end in _duckdb_tokens(text)
+                                 if kind in ('literal', 'number', 'comment')))
+
+
+def hide_mixed_literals(text):
+    """Replace the union of MySQL/MariaDB and DuckDB literal/comment spans."""
+    if not isinstance(text, str):
+        raise TypeError('SQL text must be a string.')
+    spans = [span for mode in (True, False) for span in _spans(text, mode, False)]
+    spans.extend((start, end) for kind, start, end in _duckdb_tokens(text)
+                 if kind in ('literal', 'number', 'comment'))
+    return _replace_spans(text, spans)
+
+
+def hide_prose_literals(text, ansi_quotes=False, duckdb=False):
     """Hide quoted values and predicate operands, retaining prose measurements.
 
     This is a display lexer, not a SQL or natural-language parser. Parentheses
@@ -130,8 +229,9 @@ def hide_prose_literals(text, ansi_quotes=False):
     operand position alone cannot distinguish a string from an identifier.
     """
     spans = []
-    for mode in (True, False):
-        tokens = list(_tokens(text, mode, ansi_quotes, prose=True))
+    for mode in ((False,) if duckdb else (True, False)):
+        tokens = list(_duckdb_tokens(text, prose=True) if duckdb else
+                      _tokens(text, mode, ansi_quotes, prose=True))
         words = [text[start:end].upper() for _, start, end in tokens]
         size = len(tokens)
         # Difference markers keep nested conditions and long IN lists linear.
@@ -205,17 +305,69 @@ LITERAL_FIELDS = frozenset((
     'group_items', 'index_condition_bka', 'pseudo_bits_condition',
     'hash_condition', 'ranges', 'range', 'sort_key', 'sort_fields',
     'grouping_operation', 'expression', 'cache', 'query', 'query_text',
-    'query_sql', 'sql',
+    'query_sql', 'sql', 'query_name',
 ))
 
+_DUCKDB_METADATA_FIELDS = frozenset(('Estimated Cardinality', 'Table', 'Type', 'Join Type'))
+_MAX_PLAN_DEPTH = 80
+_PLAN_DEPTH_ERROR = 'This plan is too deeply nested (maximum 80 levels).'
+_MAX_ANALYSIS_DEPTH = 256
+_ANALYSIS_DEPTH_ERROR = 'This analysis is too deeply nested (maximum 256 levels).'
 
-def _hide_lookup_preview(value):
+
+def _depth_error_for(max_depth):
+    if max_depth == _MAX_PLAN_DEPTH:
+        return _PLAN_DEPTH_ERROR
+    if max_depth == _MAX_ANALYSIS_DEPTH:
+        return _ANALYSIS_DEPTH_ERROR
+    return 'This structure is too deeply nested (maximum %d levels).' % max_depth
+
+
+def validate_depth(value, max_depth=_MAX_PLAN_DEPTH, error_message=None):
+    """Reject structures deeper than the depth limit before traversing."""
+    message = error_message or _depth_error_for(max_depth)
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(message)
+        if isinstance(item, (dict, list)):
+            values = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in values)
+
+
+def _check_depth(value, depth, max_depth=_MAX_PLAN_DEPTH, error_message=None):
+    if depth is None:
+        validate_depth(value, max_depth=max_depth, error_message=error_message)
+        return 0
+    if depth > max_depth:
+        raise ValueError(error_message or _depth_error_for(max_depth))
+    return depth
+
+
+def _hide_duckdb_extra(value, *, _depth=None):
+    """Copy expression strings and raw numbers, including unknown keys and list elements."""
+    depth = _check_depth(value, _depth)
+    if isinstance(value, str):
+        return hide_duckdb_literals(value)
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        return '?'
+    if isinstance(value, list):
+        return [_hide_duckdb_extra(item, _depth=depth + 1) for item in value]
+    if isinstance(value, dict):
+        return {key: _hide_duckdb_extra(item, _depth=depth + 1) for key, item in value.items()}
+    return value
+
+
+def _hide_lookup_preview(value, *, _depth=None, max_depth=_MAX_PLAN_DEPTH):
     """Hide lookup values in generated prose without hiding its measurements.
 
     Shortened points must be hidden whole before a cut token can look like
     a SQL name. Complete KNN expressions use the SQL lexer, including function
     arguments that a prose lexer cannot distinguish from measurements.
     """
+    error_message = _depth_error_for(max_depth)
+    depth = _check_depth(value, _depth, max_depth, error_message)
     lookup = value.get('lookup_condition')
     if not isinstance(lookup, str):
         return value
@@ -229,28 +381,57 @@ def _hide_lookup_preview(value):
     else:
         return value
 
-    def hide_preview(item):
+    def hide_preview(item, item_depth):
+        if item_depth > max_depth:
+            raise ValueError(error_message)
         if isinstance(item, str):
             return item.replace(target, replacement)
-        if isinstance(item, list):
-            return [hide_preview(part) for part in item]
-        return item
+        if not isinstance(item, list):
+            return item
+        root_out = [None] * len(item)
+        stack = [(root_out, i, part, item_depth + 1)
+                 for i, part in reversed(list(enumerate(item)))]
+        while stack:
+            parent, idx, part, part_depth = stack.pop()
+            if part_depth > max_depth:
+                raise ValueError(error_message)
+            if isinstance(part, str):
+                parent[idx] = part.replace(target, replacement)
+            elif isinstance(part, list):
+                child = [None] * len(part)
+                parent[idx] = child
+                for j in range(len(part) - 1, -1, -1):
+                    stack.append((child, j, part[j], part_depth + 1))
+            else:
+                parent[idx] = part
+        return root_out
 
-    return {key: hide_preview(item) if key in _SHARE_SQL_FIELDS or key in _SHARE_PROSE_FIELDS else item
+    return {key: hide_preview(item, depth + 1)
+            if key in _SHARE_SQL_FIELDS or key in _SHARE_PROSE_FIELDS else item
             for key, item in value.items()}
 
 
-def hide_plan_literals(value, field=''):
+def hide_plan_literals(value, field='', engine=None, *, _depth=None):
     """Copy raw plan data, hiding only literal-bearing expression fields."""
+    depth = _check_depth(value, _depth)
+    if engine is None and not field:
+        from .plan_duckdb import is_duckdb_profile
+        if is_duckdb_profile(value):
+            engine = 'duckdb'
     if isinstance(value, dict):
-        value = _hide_lookup_preview(value)
-        return {key: hide_plan_literals(item, key) for key, item in value.items()}
+        if field == 'extra_info':
+            return {key: item if key in _DUCKDB_METADATA_FIELDS
+                    else _hide_duckdb_extra(item, _depth=depth + 1)
+                    for key, item in value.items()}
+        value = _hide_lookup_preview(value, _depth=depth)
+        return {key: hide_plan_literals(item, key, engine, _depth=depth + 1)
+                for key, item in value.items()}
     if isinstance(value, list):
-        return [hide_plan_literals(item, field) for item in value]
+        return [hide_plan_literals(item, field, engine, _depth=depth + 1) for item in value]
     if isinstance(value, str) and field in LITERAL_FIELDS:
-        return hide_literals(value)
+        return hide_duckdb_literals(value) if engine == 'duckdb' else hide_literals(value)
     if isinstance(value, str) and field == 'message':
-        return hide_prose_literals(value)
+        return hide_prose_literals(value, duckdb=engine == 'duckdb')
     return value
 
 # Sidecars also carry generated prose and collected DDL. Hide values in those
@@ -276,30 +457,52 @@ _SCHEMA_SQL_FIELDS = frozenset((
 ))
 
 
-def _hide_schema_literals(value, field='', ddl_values=False):
+def _hide_schema_literals(value, field='', ddl_values=False, *, _depth=None):
     """Copy collected DDL/expressions without scanning names or type text."""
-    if isinstance(value, dict):
-        result = {key: _hide_schema_literals(item, key)
-                  for key, item in value.items()}
-        # Functional index parts put SQL in a field otherwise used for names.
-        if value.get('expression') is True and isinstance(value.get('name'), str):
-            result['name'] = hide_literals(value['name'])
-        if isinstance(value.get('parts'), list) and isinstance(value.get('columns'), list):
-            result['columns'] = []
-            for i, name in enumerate(value['columns']):
-                part = value['parts'][i] if i < len(value['parts']) else None
-                if isinstance(name, str) and isinstance(part, dict) and part.get('expression') is True:
-                    name = hide_literals(name)
-                result['columns'].append(name)
-        return result
-    if isinstance(value, list):
-        return [_hide_schema_literals(item, field, ddl_values) for item in value]
-    # Unquoted structured DEFAULT strings are values, even without SQL quotes.
-    if field.lower() in ('default', 'column_default') and value is not None:
-        return '?'
-    if isinstance(value, str) and (ddl_values or field.lower() in _SCHEMA_SQL_FIELDS):
-        return hide_literals(value)
-    return value
+    base_depth = _check_depth(value, _depth, _MAX_ANALYSIS_DEPTH, _ANALYSIS_DEPTH_ERROR)
+    box = [None]
+    stack = [('visit', box, 0, value, field, ddl_values, base_depth)]
+    while stack:
+        task = stack.pop()
+        if task[0] == 'post':
+            _, orig, result = task
+            # Functional index parts put SQL in a field otherwise used for names.
+            if orig.get('expression') is True and isinstance(orig.get('name'), str):
+                result['name'] = hide_literals(orig['name'])
+            if isinstance(orig.get('parts'), list) and isinstance(orig.get('columns'), list):
+                cols = []
+                for i, name in enumerate(orig['columns']):
+                    part = orig['parts'][i] if i < len(orig['parts']) else None
+                    if isinstance(name, str) and isinstance(part, dict) and part.get('expression') is True:
+                        name = hide_literals(name)
+                    cols.append(name)
+                result['columns'] = cols
+            continue
+        _, parent, key, item, item_field, item_ddl, depth = task
+        if depth > _MAX_ANALYSIS_DEPTH:
+            raise ValueError(_ANALYSIS_DEPTH_ERROR)
+        if isinstance(item, dict):
+            result = {}
+            parent[key] = result
+            stack.append(('post', item, result))
+            items = list(item.items())
+            for k in item:
+                result[k] = None
+            for k, v in reversed(items):
+                stack.append(('visit', result, k, v, k, False, depth + 1))
+        elif isinstance(item, list):
+            result = [None] * len(item)
+            parent[key] = result
+            for idx in range(len(item) - 1, -1, -1):
+                stack.append(('visit', result, idx, item[idx], item_field, item_ddl, depth + 1))
+        elif item_field.lower() in ('default', 'column_default') and item is not None:
+            # Unquoted structured DEFAULT strings are values, even without SQL quotes.
+            parent[key] = '?'
+        elif isinstance(item, str) and (item_ddl or item_field.lower() in _SCHEMA_SQL_FIELDS):
+            parent[key] = hide_literals(item)
+        else:
+            parent[key] = item
+    return box[0]
 
 
 def plan_literal_labels(*roots):
@@ -319,31 +522,58 @@ def plan_literal_labels(*roots):
     return labels
 
 
-def hide_analysis_literals(value, labels=None, field=''):
+def hide_analysis_literals(value, labels=None, field='', engine=None, *, _depth=None):
     """Copy a sidecar, preserving collected evidence while hiding SQL values.
 
     ``labels`` comes from the canonical label builders, so formatted numeric
     identifiers do not accidentally become placeholders. Numeric measurements,
     version strings and identifier fields are retained.
     """
+    base_depth = _check_depth(value, _depth, _MAX_ANALYSIS_DEPTH, _ANALYSIS_DEPTH_ERROR)
     labels = labels or {}
-    if field == 'schema' and isinstance(value, dict):
-        # Legacy schema maps store DDL strings directly under each table key.
-        return {key: _hide_schema_literals(item, ddl_values=True)
-                for key, item in value.items()}
-    if isinstance(value, dict):
-        value = _hide_lookup_preview(value)
-        return {key: hide_analysis_literals(item, labels, key)
-                for key, item in value.items()}
-    if isinstance(value, list):
-        return [hide_analysis_literals(item, labels, field) for item in value]
-    if isinstance(value, str):
-        if field == 'note' and ('note', value) in labels:
-            return labels[('note', value)]
-        if field in _LABEL_FIELDS and value in labels:
-            return labels[value]
-        if field in _SHARE_SQL_FIELDS:
-            return hide_literals(value)
-        if field in _SHARE_PROSE_FIELDS:
-            return hide_prose_literals(value)
-    return value
+    box = [None]
+    stack = [(box, 0, value, field, engine, base_depth)]
+    while stack:
+        parent, key, item, item_field, item_engine, depth = stack.pop()
+        if depth > _MAX_ANALYSIS_DEPTH:
+            raise ValueError(_ANALYSIS_DEPTH_ERROR)
+        if item_engine is None and isinstance(item, dict):
+            source = item.get('source')
+            item_engine = source.get('engine') if isinstance(source, dict) else None
+        if item_field == 'schema' and isinstance(item, dict):
+            # Legacy schema maps store DDL strings directly under each table key.
+            parent[key] = {
+                k: _hide_schema_literals(v, ddl_values=True, _depth=depth + 1)
+                for k, v in item.items()
+            }
+            continue
+        if isinstance(item, dict):
+            item = _hide_lookup_preview(item, _depth=depth, max_depth=_MAX_ANALYSIS_DEPTH)
+            result = {}
+            parent[key] = result
+            items = list(item.items())
+            for k in item:
+                result[k] = None
+            for k, v in reversed(items):
+                stack.append((result, k, v, k, item_engine, depth + 1))
+            continue
+        if isinstance(item, list):
+            result = [None] * len(item)
+            parent[key] = result
+            for idx in range(len(item) - 1, -1, -1):
+                stack.append((result, idx, item[idx], item_field, item_engine, depth + 1))
+            continue
+        if isinstance(item, str):
+            if item_field == 'note' and ('note', item) in labels:
+                parent[key] = labels[('note', item)]
+            elif item_field in _LABEL_FIELDS and item in labels:
+                parent[key] = labels[item]
+            elif item_field in _SHARE_SQL_FIELDS:
+                parent[key] = hide_duckdb_literals(item) if item_engine == 'duckdb' else hide_literals(item)
+            elif item_field in _SHARE_PROSE_FIELDS:
+                parent[key] = hide_prose_literals(item, duckdb=item_engine == 'duckdb')
+            else:
+                parent[key] = item
+        else:
+            parent[key] = item
+    return box[0]

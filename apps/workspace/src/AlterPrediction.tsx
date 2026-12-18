@@ -1,3 +1,5 @@
+import type { DuckdbConversionEvidence } from "./DuckdbConversion";
+
 /** What myflames predicts the server does with the reviewed ALTER
  * (alter_algorithm.py): the algorithm, whether it rebuilds, whether writes
  * continue, and why for each clause. Advisory; never changes the statement. */
@@ -11,6 +13,7 @@ export type AlterPrediction = {
   reason: string;
   source?: string;
   notes?: string[];
+  duckdb?: DuckdbConversionEvidence;
   clauses: { text: string; algorithm: string | null; summary: string | null; outcome: string | null;
     reason: string; source: string }[];
 };
@@ -42,3 +45,4 @@ export function AlterPredictionWhy({ prediction }: {
     </div>
   </details>;
 }
+

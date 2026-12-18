@@ -40,7 +40,7 @@
       "required": ["type"],
       "properties": {
         "type":          { "type": "string", "enum": ["file", "live", "stdin"] },
-        "engine":        { "type": "string", "enum": ["mysql", "mariadb", "unknown"] },
+        "engine":        { "type": "string", "enum": ["mysql", "mariadb", "duckdb", "unknown"] },
         "engine_version":{ "type": "string" },
         "fixture_path":  { "type": "string" }
       }

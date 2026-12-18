@@ -1,0 +1,5 @@
+binlog_format	ROW
+binlog_row_image	MINIMAL
+duckdb_dml_in_batch	ON
+gtid_strict_mode	OFF
+slave_parallel_threads	0

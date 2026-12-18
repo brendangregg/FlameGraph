@@ -1,6 +1,13 @@
 {
   "version": 1,
   "entries": {
+    "duckdb-plan.mjs": {
+      "kind": "suite",
+      "script": null,
+      "timeout": 180,
+      "safety": "DuckDB preparation opens exact SQL without running it; every database and editor route is intercepted, and disabled reasons send no second prepare.",
+      "reason": "Focused PlanScreen and editor coverage: MariaDB metadata banner, prepare-only recovery for AliSQL, profile-cell import and DuckDB CPU/wall-time caption."
+    },
     "account-connection-races-unit.mjs": {
       "kind": "suite",
       "script": "test:account-connection-races",

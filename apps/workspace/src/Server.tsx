@@ -1,4 +1,4 @@
-import { villageSQLLabel } from "./serverIdentity";
+import { namedProductLabel } from "./serverIdentity";
 import type { SqlOpenOptions } from "./statementThread";
 // The Server, Workload and Tuning places: live views of the connection in use.
 // Server uses a grouped sub-navigation (Overview, Contention, Schema, Setup,
@@ -27,6 +27,7 @@ import type {
   AnalysisReport,
   AnalysisSource,
   Capture,
+  CaptureOrigin,
   ConfigReport,
   Connection,
   ConnectionPlan,
@@ -401,7 +402,7 @@ export function Server({
    * the connection in use is still *expect* (connectionKey). */
   onDigest: (row: TopStatement, rank: number, action: DigestAction, expect: string) => void;
   onShowPlan: (capture: Capture, name: string) => Promise<unknown>;
-  onAddPlan: (capture: Capture, name: string, cancelled?: () => boolean) => Promise<Plan | undefined>;
+  onAddPlan: (capture: Capture, name: string, cancelled?: () => boolean, origin?: CaptureOrigin) => Promise<Plan | undefined>;
   onOpenPlan: (id: string) => void;
   onBatchChange: (running: boolean) => void;
   /** Open a Learn lesson linked from Health. */
@@ -821,7 +822,7 @@ export function Server({
         const product = "server_product" in report && typeof report.server_product === "string" ? report.server_product
           : "product" in report && typeof report.product === "string" ? report.product : null;
         const base = 'server_base' in report && typeof report.server_base === "string" ? report.server_base : null;
-        engineVersion = villageSQLLabel(version, base, product)
+        engineVersion = namedProductLabel(version, base, product)
           || `${product || (engine === "mariadb" ? "MariaDB" : engine === "mysql" ? "MySQL" : "Server")} ${version}`;
         versionAt = seen.order;
       }

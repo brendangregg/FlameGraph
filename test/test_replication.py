@@ -22,7 +22,7 @@ import types
 import unittest
 from unittest import mock
 
-from _perf_replay import FakeFactory, FakeTime, ReplayConn, fixture as recorded_fixture
+from _perf_replay import FakeFactory, FakeTime, ReplayConn, expand_replication_variables_sql, fixture as recorded_fixture
 from _reviewed_replay import ReplayConn
 from myflames import dbops, replication as rp, ui
 from myflames.connector import ConnectorError
@@ -77,6 +77,7 @@ def fixture(view, name):
             call[0] = call[0].replace("'super_read_only'", "'sql_replica_skip_counter', 'sql_slave_skip_counter', 'super_read_only'")
             if call[1] is not None:
                 call[1] += 'sql_replica_skip_counter\t0\nsql_slave_skip_counter\t0\n'
+        call[0] = expand_replication_variables_sql(call[0])
         if call[0].startswith(rp.SKIP_TAG):
             calls.extend(block * (2 if '-loop-' in name else 1))
             calls.append(call)

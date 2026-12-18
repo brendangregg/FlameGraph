@@ -7,15 +7,15 @@ HTML — we don't want to couple HTML rendering to the JSON emission
 that want both call each function; CI systems that only want the JSON
 can import this module and skip the HTML.
 
-Schema ``compare-1.0`` (tracked separately from the main sidecar
-``1.3`` because a diff's shape is substantially different from a
+Schema ``compare-1.1`` (tracked separately from the main sidecar
+``1.4`` because a diff's shape is substantially different from a
 single-plan sidecar). The document references the shared ``node_id``
 primitive from Slice 2 so it cross-references plan_tree entries.
 
 ::
 
     {
-      "schema_version": "compare-1.0",
+      "schema_version": "compare-1.1",
       "$schema":        "https://myflames.dev/schemas/compare-v1.json",
       "generated_at":   "...Z",
       "myflames_version": "...",
@@ -49,12 +49,18 @@ used to establish operator identity. Before/after node IDs identify the original
 canonical nodes for synchronized chart selection.
 
 ``before/after.timing_available`` and ``summary.timing_available`` must be
-checked before consuming total timings. For backwards-compatible numeric types,
+checked before consuming total timings. Each side carries ``timing_basis``
+(``"cpu_summed_over_threads"`` for DuckDB, ``"wall"`` otherwise) only when
+``timing_available`` is ``True``; estimate-only sides omit ``timing_basis``.
+``summary.timing_comparable`` is ``False`` only when both sides have measured
+timings with different timing bases. For backwards-compatible numeric types,
 unavailable total_time_ms and time_delta_ms are zero placeholders; unavailable
-percentage changes are null. Delta ``measured`` requires both self times;
-``self_time_ms.before_measured/after_measured`` disambiguate each side. Missing
-self times and actual rows are null. ``classification="unmeasured"`` is excluded
-from timing verdict counts. True measured zero is never marked unavailable.
+percentage changes are null. Delta ``measured`` requires both self times on
+comparable timing bases; ``self_time_ms.before_measured/after_measured``
+disambiguate each side. Missing self times and actual rows are null.
+``classification="unmeasured"`` and ``classification="not_comparable"`` are
+excluded from timing verdict counts. True measured zero is never marked
+unavailable.
 
 External tools can gate CI on ``summary.regressions == 0`` or on any
 specific delta's ``change_pct`` without parsing prose.
@@ -66,7 +72,7 @@ from .parser import parse_explain, flatten_nodes
 from .plan_matching import match_plan_nodes, timing_available, self_time_available
 
 
-COMPARE_SCHEMA_VERSION = "compare-1.0"
+COMPARE_SCHEMA_VERSION = "compare-1.1"
 COMPARE_SCHEMA_URL = "https://myflames.dev/schemas/compare-v1.json"
 
 #: Relative change threshold (fraction) that flags a delta as a
@@ -104,7 +110,7 @@ def _classify_delta(change_pct):
 
 
 def build_compare_sidecar(json_before, json_after, hide_literals=False):
-    """Produce the ``compare-1.0`` sidecar dict.
+    """Produce the ``compare-1.1`` sidecar dict.
 
     Parameters
     ----------
@@ -122,10 +128,17 @@ def build_compare_sidecar(json_before, json_after, hide_literals=False):
     root_b = parse_explain(json_before)
     root_a = parse_explain(json_after)
 
+    duckdb_b = root_b.get("engine") == "duckdb"
+    duckdb_a = root_a.get("engine") == "duckdb"
     measured_b, measured_a = timing_available(root_b), timing_available(root_a)
+    measured_both = measured_b and measured_a
+    comparable = (not measured_both) or (duckdb_b == duckdb_a)
+    basis_b = ("cpu_summed_over_threads" if duckdb_b else "wall") if measured_b else None
+    basis_a = ("cpu_summed_over_threads" if duckdb_a else "wall") if measured_a else None
+
     total_b = float(root_b.get("total_time") or 0) if measured_b else 0
     total_a = float(root_a.get("total_time") or 0) if measured_a else 0
-    measured_total = measured_b and measured_a
+    measured_total = comparable and measured_b and measured_a
 
     matched = match_plan_nodes(flatten_nodes(root_b), flatten_nodes(root_a))
 
@@ -141,14 +154,16 @@ def build_compare_sidecar(json_before, json_after, hide_literals=False):
         self_a = float(na.get("self_time") or 0) if self_measured_a else None
         rows_b = ((nb or {}).get("details") or {}).get("actual_rows")
         rows_a = ((na or {}).get("details") or {}).get("actual_rows")
-        change_pct = _pct(self_b, self_a)
-        measured = self_measured_b and self_measured_a
+        change_pct = _pct(self_b, self_a) if comparable else None
+        measured = comparable and self_measured_b and self_measured_a
         if metadata["confidence"] == "uncertain":
             classification = "uncertain"
         elif nb is None or na is None:
             classification = "new_or_removed"
-        elif not measured:
+        elif not (self_measured_b and self_measured_a):
             classification = "unmeasured"
+        elif not comparable:
+            classification = "not_comparable"
         elif change_pct is None:
             # Percentage-of-zero is undefined, but measured zero is real data.
             classification = ("unchanged" if self_b == self_a else
@@ -184,35 +199,44 @@ def build_compare_sidecar(json_before, json_after, hide_literals=False):
             "classification": classification,
         })
 
+    before_side = {
+        "total_time_ms":   round(total_b, 3),
+        "timing_available": measured_b,
+        "operator_count":  len(list(flatten_nodes(root_b))),
+        "root_node_id":    root_b.get("node_id", ""),
+    }
+    if basis_b is not None:
+        before_side["timing_basis"] = basis_b
+    after_side = {
+        "total_time_ms":   round(total_a, 3),
+        "timing_available": measured_a,
+        "operator_count":  len(list(flatten_nodes(root_a))),
+        "root_node_id":    root_a.get("node_id", ""),
+    }
+    if basis_a is not None:
+        after_side["timing_basis"] = basis_a
+
     payload = {
         "$schema":         COMPARE_SCHEMA_URL,
         "schema_version":  COMPARE_SCHEMA_VERSION,
         "generated_at":    _utc_now_iso(),
         "myflames_version": __version__,
-        "before": {
-            "total_time_ms":   round(total_b, 3),
-            "timing_available": measured_b,
-            "operator_count":  len(list(flatten_nodes(root_b))),
-            "root_node_id":    root_b.get("node_id", ""),
-        },
-        "after": {
-            "total_time_ms":   round(total_a, 3),
-            "timing_available": measured_a,
-            "operator_count":  len(list(flatten_nodes(root_a))),
-            "root_node_id":    root_a.get("node_id", ""),
-        },
+        "before":          before_side,
+        "after":           after_side,
         "summary": {
-            "timing_available": measured_total,
-            "time_delta_ms":   round(total_a - total_b, 3) if measured_total else 0,
-            "time_delta_pct":  _pct(total_b, total_a) if measured_total else None,
-            "regressions":     regressions,
-            "improvements":    improvements,
-            "unchanged":       unchanged,
-            "unmeasured":      sum(item["classification"] == "unmeasured" for item in deltas),
-            "added":           sum(item["matching"]["status"] == "added" for item in matched),
-            "removed":         sum(item["matching"]["status"] == "removed" for item in matched),
-            "changed":         sum(item["matching"]["status"] == "changed" for item in matched),
-            "uncertain":       sum(item["matching"]["status"] == "uncertain" for item in matched),
+            "timing_available":  measured_total,
+            "timing_comparable": comparable,
+            "time_delta_ms":     round(total_a - total_b, 3) if measured_total else 0,
+            "time_delta_pct":    _pct(total_b, total_a) if measured_total else None,
+            "regressions":       regressions,
+            "improvements":      improvements,
+            "unchanged":         unchanged,
+            "unmeasured":        sum(item["classification"] == "unmeasured" for item in deltas),
+            "not_comparable":    sum(item["classification"] == "not_comparable" for item in deltas),
+            "added":             sum(item["matching"]["status"] == "added" for item in matched),
+            "removed":           sum(item["matching"]["status"] == "removed" for item in matched),
+            "changed":           sum(item["matching"]["status"] == "changed" for item in matched),
+            "uncertain":         sum(item["matching"]["status"] == "uncertain" for item in matched),
         },
         "deltas": deltas,
     }

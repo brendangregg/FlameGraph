@@ -63,6 +63,9 @@ FACT_NAMES = (
     "innodb_file_per_table",  # bool (MariaDB)
     "default_collations",  # {charset: collation}, information_schema.CHARACTER_SETS (MariaDB)
     "referenced_columns",  # [str], this table's columns other tables' foreign keys reference
+    "referenced_columns_case_uncertain",  # bool, MariaDB REF_NAME matched case variants without lower_case_table_names
+    "lower_case_table_names",  # int (0, 1, 2) on MariaDB when read
+    "duckdb_variables",  # {lowercase global variable name: value}, None when unread
 )
 
 
@@ -656,6 +659,7 @@ class _Column(object):
         self.nullable = True
         self.default = None  # None, "null", "literal", "now", "expr"
         self.default_toks = None
+        self.on_update = False
         self.auto_increment = False
         self.generated = None  # None, "VIRTUAL", "STORED"
         self.gen_toks = None
@@ -1033,6 +1037,7 @@ def _parse_column(p, name):
                 raise Unpredictable("Unusual ON UPDATE in column %s." % name)
             if p.is_op("("):
                 p.group()
+            col.on_update = True
         elif word == "AUTO_INCREMENT":
             col.auto_increment = True
         elif word == "UNIQUE":
@@ -1741,6 +1746,7 @@ def _apply(table, clauses, engine, defaults=None):
         elif kind in ("set_default", "drop_default"):
             col = _need_column(new, d["name"])
             col.default = d.get("default") if kind == "set_default" else None
+            col.default_toks = d.get("default_toks") if kind == "set_default" else None
         elif kind == "column_visibility":
             _need_column(new, d["name"]).invisible = d["invisible"]
             change.column_visibility = True
@@ -3533,6 +3539,334 @@ def _clause_entry(clause, outcome, reason_prefix=None):
     }
 
 
+def _duckdb_target(clauses):
+    engines = [c.data["table"].engine for c in clauses
+               if c.kind == "options" and c.data["table"].engine is not None]
+    return bool(engines) and _norm(engines[-1]) == "duckdb"
+
+
+def _duckdb_settings(engine, facts, needs, notes, result, check_defaults=True):
+    """Read facts before applying clauses, so all missing facts can be fetched
+    together, even when a charset clause needs default_collations first."""
+    maria = engine == "mariadb"
+    variables = facts.get("duckdb_variables")
+    if variables is None:
+        needs.append("duckdb_variables")
+        notes.append("DuckDB global variables were not read; engine availability is unknown.")
+    else:
+        # MariaDB ha_duckdb.cc:1650-1659,1697-1710 registers the plugin's
+        # variables. AliSQL sql/sys_vars_ext.cc:46-51 defines NONE/ON;
+        # mysql-test/suite/duckdb/r/duckdb_config.result:13-18 records refusal.
+        unavailable = (not any(n.startswith("duckdb_") for n in variables) if maria else
+                       str(variables.get("duckdb_mode", "")).upper() != "ON")
+        if unavailable:
+            result["blockers"].append({
+                "code": "unavailable",
+                "text": "The DuckDB plugin is not loaded (no duckdb_* global variables)." if maria else
+                        "This server has no DuckDB engine enabled (AliSQL needs duckdb_mode=ON).",
+                "source": "mariadb-server 11.4 storage/duckdb/ha_duckdb.cc:1650-1659,1697-1710" if maria else
+                          "AliSQL sql/sys_vars_ext.cc:46-51; "
+                          "AliSQL mysql-test/suite/duckdb/r/duckdb_config.result:13-18"})
+            return None, None
+    if not check_defaults:
+        return {}, set()
+    variables = variables or {}
+    # MariaDB ha_duckdb.cc:1566-1575; AliSQL sql/sys_vars_ext.cc:40-44,
+    # 228-234,349-360 document these defaults. Report every assumed value.
+    defaults = [("duckdb_require_primary_key", True), ("duckdb_use_double_for_decimal", True)]
+    if not maria:
+        defaults += [("duckdb_support_auto_increment", False),
+                     ("duckdb_convert_tables_with_generated_columns", True)]
+    assumed_names = {name for name, _ in defaults if variables.get(name) is None}
+    assumed = ["%s=%s" % (name, "ON" if value else "OFF") for name, value in defaults
+               if name in assumed_names]
+    if assumed:
+        notes.append("Assumes the DuckDB defaults: %s." % ", ".join(assumed))
+    values = {name: default if name in assumed_names else
+              str(variables[name]).upper() in ("ON", "1", "TRUE") for name, default in defaults}
+    return values, assumed_names
+
+
+def _duckdb_conversion(old_table, table, engine, settings, facts, result, notes, assumed=()):
+    """Advisory conversion constraints, separate from the COPY algorithm.
+
+    Source paths below are relative to the checked mariadb-duckdb-11.4 and
+    AliSQL (8.0.44-3) trees, or lab reproductions where no source line proves
+    the release behavior. No server writes or probes are needed here.
+    """
+    maria = engine == "mariadb"
+    root = "mariadb-server 11.4 " if maria else "AliSQL "
+    ddl = root + ("storage/duckdb/convertor/ddl_convertor.cc" if maria
+                  else "storage/duckdb/ddl_convertor.cc")
+    handler = root + "storage/duckdb/ha_duckdb.cc"
+    ali_table = "AliSQL sql/duckdb/duckdb_table.cc"
+    lab_source = "lab: MariaDB 11.8.10 plugin 2.0.1" if maria else "lab: AliSQL 8.0.44-3"
+
+    def add(kind, code, text, source):
+        result[kind].append({"code": code, "text": text, "source": source})
+
+    # MariaDB convertor/ddl_convertor.cc:748-752 requires an actual PK.
+    # AliSQL sql/duckdb/duckdb_table.cc:103-125,131-175 accepts a NOT NULL
+    # unique candidate, including prefix parts (unlike InnoDB clustering).
+    candidate = table.primary() is not None
+    if not maria:
+        candidate = candidate or any(
+            i.kind == "UNIQUE" and not i.functional and i.parts and
+            all(table.column(p[0]) is not None and not table.column(p[0]).nullable for p in i.parts)
+            for i in table.indexes)
+    if settings["duckdb_require_primary_key"] and not candidate:
+        if "duckdb_require_primary_key" in assumed:
+            notes.append(
+                "If duckdb_require_primary_key is ON (the default; this server's setting was not read), "
+                "DuckDB refuses this table: %s." %
+                ("it has no primary key" if maria else "it has no primary key or NOT NULL unique key")
+            )
+        else:
+            add("blockers", "primary_key",
+                "A PRIMARY KEY is required while duckdb_require_primary_key=ON." if maria else
+                "A PRIMARY KEY or NOT NULL unique candidate is required while duckdb_require_primary_key=ON.",
+                ddl + ":748-752" if maria else ali_table + ":103-175,545-548")
+
+    # MariaDB ha_duckdb.cc:232; AliSQL storage/duckdb/ha_duckdb.cc:270-271.
+    if table.temporary:
+        add("blockers", "temporary", "DuckDB does not support TEMPORARY tables.",
+            handler + (":232" if maria else ":270-271"))
+    # MariaDB ha_duckdb.cc:232 (lab, 11.8.10 plugin 2.0.1: ERROR 1572 "Engine
+    # cannot be used in partitioned tables"). AliSQL 8.0.44-3 converted a
+    # partitioned InnoDB table in the lab although sql/duckdb/duckdb_table.cc
+    # :513-517 has a precheck, so no AliSQL blocker is claimed.
+    if maria and table.partitioned:
+        add("blockers", "partitioned", "DuckDB does not support partitioned tables.", handler + ":232")
+    # AliSQL sql/duckdb/duckdb_table.cc:534-543.
+    if not maria and any(i.functional for i in table.indexes):
+        add("blockers", "functional_index", "DuckDB does not support functional indexes.",
+            ali_table + ":534-543")
+
+    allowed = {"utf8", "utf8mb3", "utf8mb4", "ascii"}
+    if not maria:
+        allowed.add("latin1")
+    for col in table.columns:
+        label = "Column `%s`" % col.name.replace("`", "``")
+        # MariaDB convertor/ddl_convertor.cc:505-517; AliSQL
+        # storage/duckdb/ddl_convertor.cc:197-207. Binary types have no charset.
+        if col.is_string() and col.charset != "binary" and col.charset not in allowed:
+            add("blockers", "charset", "%s uses unsupported character set %s; DuckDB accepts %s." %
+                (label, col.charset, ", ".join(sorted(allowed))),
+                ddl + (":505-517" if maria else ":197-207"))
+        # MariaDB ha_duckdb.h:92-99 and convertor/ddl_convertor.cc:520;
+        # AliSQL storage/duckdb/ddl_convertor.cc:209-214,228-235.
+        if col.generated:
+            gen_setting = "duckdb_convert_tables_with_generated_columns"
+            if maria:
+                add("blockers", "generated", "%s is generated; DuckDB does not support generated columns." %
+                    label, root + "storage/duckdb/ha_duckdb.h:92-99")
+            elif gen_setting in assumed:
+                notes.append(
+                    "If duckdb_convert_tables_with_generated_columns is OFF (this server's setting was not "
+                    "read), DuckDB refuses this table: %s is generated." % label
+                )
+            elif not settings[gen_setting]:
+                add("blockers", "generated", "%s is generated and duckdb_convert_tables_with_generated_columns=OFF." %
+                    label, ddl + ":209-214")
+            if not maria and settings[gen_setting] and col.generated == "STORED":
+                add("changes", "stored_generated", "%s is STORED; DuckDB computes it as a VIRTUAL generated "
+                    "column (SHOW CREATE TABLE still says STORED)." % label, ddl + ":228-235")
+        # MariaDB convertor/ddl_convertor.cc:499-503; AliSQL
+        # storage/duckdb/ddl_convertor.cc:191-195 (ERROR 7503) reject invisible columns.
+        if col.invisible:
+            add("blockers", "invisible",
+                ("%s is user-invisible; DuckDB does not support INVISIBLE columns." if maria else
+                 "%s is invisible; DuckDB does not support INVISIBLE columns.") % label,
+                ddl + (":499-503" if maria else ":191-195"))
+        # MariaDB convertor/ddl_convertor.cc:488-497 rejects AUTO_INCREMENT
+        # on ALTER. AliSQL sql/duckdb/duckdb_table.cc:63-72 strips it when OFF;
+        # wiki/duckdb/duckdb-en.md:74-87 explains it cannot be restored later.
+        if col.auto_increment:
+            if maria:
+                add("blockers", "auto_increment", "%s has AUTO_INCREMENT, which DuckDB rejects during ALTER." %
+                    label, ddl + ":488-497")
+            elif not settings["duckdb_support_auto_increment"]:
+                add("changes", "auto_increment", "%s loses AUTO_INCREMENT because duckdb_support_auto_increment "
+                    "is OFF; enabling it later does not restore the attribute on this table." % label,
+                    ali_table + ":63-72; AliSQL wiki/duckdb/duckdb-en.md:74-87")
+        # MariaDB mysql-test/duckdb/r/alter_duckdb_index.result:80-81;
+        # AliSQL sql/duckdb/duckdb_table.cc:560-563.
+        if col.type in _GEOMETRY:
+            add("blockers", "geometry", "%s has spatial type %s; DuckDB rejects GEOMETRY/spatial columns." %
+                (label, col.type), root + "storage/duckdb/mysql-test/duckdb/r/alter_duckdb_index.result:80-81"
+                if maria else ali_table + ":560-563")
+        # MariaDB convertor/ddl_convertor.cc:616-634;
+        # AliSQL storage/duckdb/ddl_convertor.cc:300-318.
+        if col.type == "DECIMAL" and (col.length or 10) > 38:
+            if settings["duckdb_use_double_for_decimal"]:
+                text = "%s changes from DECIMAL(%s,%s) to DOUBLE (duckdb_use_double_for_decimal=ON)." % \
+                       (label, col.length, col.decimals or 0)
+            else:
+                text = "%s is clamped from DECIMAL(%s,%s) to DECIMAL(38,%s) " \
+                       "(duckdb_use_double_for_decimal=OFF)." % \
+                       (label, col.length, col.decimals or 0, min(38, col.decimals or 0))
+            add("changes", "decimal", text, ddl + (":616-634" if maria else ":300-318"))
+        # MariaDB convertor/ddl_convertor.cc:637-640;
+        # AliSQL storage/duckdb/ddl_convertor.cc:317-318.
+        if col.type == "TIMESTAMP":
+            add("changes", "timestamp", "%s changes from TIMESTAMP to TIMESTAMPTZ." % label,
+                ddl + (":637-640" if maria else ":317-318"))
+        # MariaDB convertor/ddl_convertor.cc:173-217,559-560 omits these
+        # sequence calls in DuckDB's DDL; MariaDB still supplies their values.
+        toks = col.default_toks or []
+        if maria and col.default == "expr" and any(
+                t.kind in ("word", "ident") and t.value.upper() in ("NEXTVAL", "LASTVAL", "SETVAL") and
+                n + 1 < len(toks) and toks[n + 1].kind == "op" and toks[n + 1].value == "("
+                for n, t in enumerate(toks)):
+            add("changes", "sequence_default", "%s has a sequence default that is omitted from DuckDB DDL; "
+                "MariaDB supplies the value." % label, ddl + ":173-217,559-560")
+        # AliSQL sql/duckdb/duckdb_table.cc:74-80 clears ON_UPDATE_NOW; MariaDB
+        # 11.8.10 plugin 2.0.1 keeps ON UPDATE in SHOW CREATE TABLE without applying it.
+        if col.on_update:
+            col_name = "`%s`" % col.name.replace("`", "``")
+            if maria:
+                add("changes", "on_update",
+                    "%s keeps ON UPDATE CURRENT_TIMESTAMP in its definition, but DuckDB does not apply it: "
+                    "the column no longer changes on UPDATE." % col_name,
+                    lab_source)
+            else:
+                add("changes", "on_update",
+                    "%s loses ON UPDATE CURRENT_TIMESTAMP: AliSQL removes it, so the column no longer changes "
+                    "on UPDATE." % col_name,
+                    ali_table + ":74-80")
+
+    # MariaDB convertor/ddl_convertor.cc:757-819 emits columns only;
+    # ha_duckdb.h:101-104 exposes no index operations (lab, 11.8.10: the
+    # indexes stay in SHOW CREATE TABLE and information_schema.STATISTICS).
+    if maria and any(i.kind != "PRIMARY" for i in table.indexes):
+        add("changes", "indexes", "Secondary and UNIQUE indexes stay in the table definition but are not built "
+            "in DuckDB.", ddl + ":757-819")
+    # AliSQL sql/duckdb/duckdb_table.cc:280-300 removes every key except the
+    # chosen primary key, and all CHECK constraints, with one warning per key
+    # (lab, 8.0.44-3: KEY and UNIQUE KEY are gone from SHOW CREATE TABLE).
+    if not maria:
+        primary = table.primary()
+        removed = [i for i in table.indexes if i.kind != "PRIMARY"]
+        if primary is None and removed:
+            promoted = next((i for i in removed if i.kind == "UNIQUE" and not i.functional and i.parts and
+                             all(table.column(p[0]) is not None and not table.column(p[0]).nullable
+                                 for p in i.parts)), None)
+            if promoted is not None:
+                removed = [i for i in removed if i is not promoted]
+                add("changes", "primary_key_promoted", "Unique key `%s` becomes the PRIMARY KEY." %
+                    (promoted.name or "").replace("`", "``"), ali_table + ":191-218")
+        if removed and table.checks:
+            add("changes", "indexes", "Secondary and UNIQUE indexes and CHECK constraints are removed from the "
+                "table definition.", ali_table + ":280-300")
+        elif removed:
+            add("changes", "indexes", "Secondary and UNIQUE indexes are removed from the table definition.",
+                ali_table + ":280-300")
+        elif table.checks:
+            add("changes", "indexes", "CHECK constraints are removed from the table definition.",
+                ali_table + ":280-300")
+    # MariaDB mysql-test/duckdb/r/create_table_constraint.result:25-36;
+    # AliSQL wiki/duckdb/duckdb-en.md:87: PRIMARY/UNIQUE metadata is not enforcement.
+    if any(i.unique() for i in table.indexes):
+        add("changes", "uniqueness", "PRIMARY KEY and UNIQUE metadata does not enforce uniqueness in DuckDB.",
+            root + "storage/duckdb/mysql-test/duckdb/r/create_table_constraint.result:25-36" if maria else
+            "AliSQL wiki/duckdb/duckdb-en.md:87")
+    # Lab (MariaDB 11.8.10 plugin 2.0.1): refuses with ERROR 1217 when the table
+    # has pre-existing foreign keys (even with DROP FOREIGN KEY in the same
+    # statement or foreign_key_checks=0) or is referenced by another table's FK;
+    # ADD FOREIGN KEY on a table without FKs succeeds and creates no constraint.
+    # Lab (AliSQL 8.0.44-3): converts child and referenced parent tables without
+    # error and drops the child's foreign keys.
+    if maria:
+        if old_table.foreign_keys:
+            add("blockers", "foreign_keys",
+                "Drop its foreign keys in a separate ALTER TABLE ... DROP FOREIGN KEY first; MariaDB refuses the "
+                "conversion otherwise, even in the same statement or with foreign_key_checks=0 (ERROR 1217).",
+                lab_source)
+        elif table.foreign_keys:
+            add("changes", "foreign_keys",
+                "Foreign keys added in this ALTER are ignored; the foreign key is not created in DuckDB.",
+                lab_source)
+        refs = facts.get("referenced_columns")
+        if refs is None:
+            notes.append("Whether other tables' foreign keys reference this table was not checked; MariaDB refuses "
+                         "ENGINE=DuckDB on a referenced table.")
+        elif refs:
+            if facts.get("referenced_columns_case_uncertain"):
+                notes.append(
+                    "If this foreign key references this table's exact case or lower_case_table_names is 1 or 2 "
+                    "(lower_case_table_names was not read, so both spellings were matched), MariaDB refuses "
+                    "ENGINE=DuckDB while the table is referenced (ERROR 1217)."
+                )
+            else:
+                add("blockers", "referenced_by_foreign_key",
+                    "Another table has a foreign key referencing this table; MariaDB refuses ENGINE=DuckDB while it is "
+                    "referenced (ERROR 1217).",
+                    lab_source)
+    else:
+        if old_table.foreign_keys and table.foreign_keys:
+            add("changes", "foreign_keys", "Foreign keys of this table are dropped.", lab_source)
+        elif table.foreign_keys:
+            add("changes", "foreign_keys",
+                "Foreign keys are ignored; no foreign-key constraints are created in DuckDB.",
+                "AliSQL mysql-test/suite/duckdb/r/alter_duckdb_table.result:242-246")
+    # MariaDB common/duckdb_charset_collation.cc:27-67 maps utf8mb3, utf8mb4
+    # and ascii by sensitivity flags; other charsets are rejected above.
+    # AliSQL ddl_convertor.cc:361-367 appends COLLATE via sql/duckdb/duckdb_charset_collation.cc
+    # :39-107 (utf8mb3, utf8mb4, ascii and latin1; other charsets fall back to POSIX/binary with
+    # a warning; generated columns get no collation).
+    str_cols = [c for c in table.columns if c.is_string() and c.charset != "binary"]
+    if maria and str_cols:
+        add("changes", "collations",
+            "Collations for utf8mb3, utf8mb4 and ascii are remapped by sensitivity: _bin, _as_cs and _ai_cs to "
+            "POSIX; _ai_ci to NOCASE.NOACCENT; _as_ci and _tolower_ci to NOCASE. String comparison semantics can "
+            "change.",
+            root + "storage/duckdb/common/duckdb_charset_collation.cc:27-67")
+    elif not maria and str_cols:
+        if any(not c.generated for c in str_cols):
+            add("changes", "collations",
+                "String columns get DuckDB collations: _bin and _as_cs become POSIX (binary), _ai_ci becomes "
+                "NOCASE.NOACCENT and _as_ci becomes NOCASE; latin1 is stored as utf8mb4, so latin1_bin and "
+                "latin1_general_cs compare as binary and other latin1 collations ignore case. Generated string "
+                "columns get no collation. Comparisons and sorting can change.",
+                ddl + ":361-367; AliSQL sql/duckdb/duckdb_charset_collation.cc:39-107")
+        else:
+            add("changes", "collations",
+                "Generated string columns get no COLLATE clause in DuckDB (collations are not supported on "
+                "generated columns). String comparison semantics can change.",
+                ddl + ":361-367")
+    return result
+
+
+def _run_duckdb_checks(table, actions, engine, facts, needs, result):
+    unknown = [c for c in actions if c.kind == "unknown"]
+    result["duckdb"] = {"blockers": [], "changes": []}
+    duckdb_settings, assumed_settings = _duckdb_settings(
+        engine, facts, needs, result["notes"], result["duckdb"], check_defaults=not unknown)
+    if duckdb_settings is None:
+        return
+    if unknown:
+        reason = unknown[0].data["reason"].rstrip(".")
+        result["notes"].append("DuckDB conversion checks were not run: %s." % reason)
+        return
+    if engine == "mariadb" and facts.get("referenced_columns") is None:
+        needs.append("referenced_columns")
+    # Inspect the resulting definition, including columns/keys added or
+    # removed in this ALTER, rather than warning about obsolete metadata.
+    try:
+        converted, _ = _apply(table, actions, engine, facts.get("default_collations"))
+    except _Fact as exc:
+        outcome = _fact_outcome(exc)
+        needs.extend(outcome.needs)
+        detail = "; ".join(outcome.details) if outcome.details else str(exc)
+        result["notes"].append("DuckDB conversion checks need the resulting table definition: %s." %
+                               detail.rstrip("."))
+    except Unpredictable as exc:
+        result["notes"].append("DuckDB conversion checks could not read the resulting definition: %s" % exc)
+    else:
+        _duckdb_conversion(table, converted, engine, duckdb_settings, facts,
+                           result["duckdb"], result["notes"], assumed_settings)
+
+
 def predict(alter_sql, create_table_sql, engine, version, facts=None):
     """Predict the algorithm of one ALTER TABLE on the table *create_table_sql*
     (its SHOW CREATE TABLE) for *engine* ("mysql" or "mariadb"; Percona
@@ -3542,7 +3876,11 @@ def predict(alter_sql, create_table_sql, engine, version, facts=None):
     reason, clauses, notes, needs}``. ``algorithm`` is INSTANT, INPLACE, COPY
     or None; ``clauses`` has one entry per clause with its own outcome, reason
     and source; ``needs`` lists facts that would let an unpredicted clause be
-    predicted. Never raises for SQL input.
+    predicted. A conversion to DuckDB also returns ``duckdb`` with sourced
+    ``blockers`` and ``changes`` independently of the InnoDB version and
+    table gates; when the InnoDB algorithm is predicted it still describes
+    the COPY path, not a guarantee that the conversion succeeds. Never raises
+    for SQL input.
     """
     facts = dict(facts or {})
     engine = (engine or "").lower()
@@ -3552,24 +3890,43 @@ def predict(alter_sql, create_table_sql, engine, version, facts=None):
               "text": None, "reason": "", "source": "", "clauses": [], "notes": [], "needs": [], "engine": engine,
               "version": version}
     ver = _version(version)
+    try:
+        name, head, clauses = _parse_alter(alter_sql or "")
+        alter_problem = None
+    except Unpredictable as exc:
+        name, head, clauses = None, {}, []
+        alter_problem = str(exc)
+    duckdb_target = _duckdb_target(clauses)
     reason = _gate(engine, ver)
-    if reason:
-        result["reason"] = reason[0].upper() + reason[1:] + "."
-        return result
-    gate = _mysql_gate(ver) if engine == "mysql" else _mariadb_gate(ver)
+    gate_problem = reason[0].upper() + reason[1:] + "." if reason else None
     try:
         table = _parse_create(create_table_sql or "", engine)
     except Unpredictable as exc:
-        result["reason"] = "The table definition could not be read: %s" % exc
+        result["reason"] = gate_problem or "The table definition could not be read: %s" % exc
         return result
+    # Existing DuckDB tables remain outside prediction: conversion checks only
+    # inspect conversions from InnoDB.
+    if engine in ("mysql", "mariadb") and _norm(table.engine) == "duckdb":
+        result["reason"] = _table_problem(table, engine)
+        return result
+    needs = []
+    if (duckdb_target and engine in ("mysql", "mariadb") and _norm(table.engine or "innodb") == "innodb"
+            and alter_problem is None and not (engine == "mysql" and head.get("ignore"))
+            and _norm(name) == _norm(table.name)):
+        _run_duckdb_checks(table, [c for c in clauses if c.kind not in ("algorithm", "lock")],
+                           engine, facts, needs, result)
+    if gate_problem:
+        result["needs"] = sorted(set(needs))
+        result["reason"] = gate_problem
+        return result
+    gate = _mysql_gate(ver) if engine == "mysql" else _mariadb_gate(ver)
     problem = _table_problem(table, engine)
     if problem:
+        result["needs"] = sorted(set(needs))
         result["reason"] = problem
         return result
-    try:
-        name, head, clauses = _parse_alter(alter_sql or "")
-    except Unpredictable as exc:
-        result["reason"] = "The statement could not be read: %s" % exc
+    if alter_problem:
+        result["reason"] = "The statement could not be read: %s" % alter_problem
         return result
     if engine == "mysql" and head.get("ignore"):
         result["reason"] = "MySQL has no ALTER IGNORE TABLE; the server refuses this statement."
@@ -3580,6 +3937,7 @@ def predict(alter_sql, create_table_sql, engine, version, facts=None):
     try:
         requested = _requested(clauses, engine, head)
     except Unpredictable as exc:
+        result["needs"] = sorted(set(needs))
         result["reason"] = str(exc)
         return result
     actions = [c for c in clauses if c.kind not in ("algorithm", "lock")]
@@ -3587,7 +3945,6 @@ def predict(alter_sql, create_table_sql, engine, version, facts=None):
         result["reason"] = "The statement only sets ALGORITHM or LOCK; it is not predicted."
         return result
     unknown = [c for c in actions if c.kind == "unknown"]
-    needs = []
     entries = []
     no_request = {}
     # Each clause on its own (with the clauses that add what it names).

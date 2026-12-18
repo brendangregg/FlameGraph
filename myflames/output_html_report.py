@@ -1083,8 +1083,9 @@ def _render_token_savings(sidecar, raw_plan_text):
     try:
         from . import digest as dg
         digest = dg.build_digest(sidecar)
-        raw_prompt = dg.build_raw_prompt(raw_plan_text or "")
-        digest_prompt = dg.build_digest_prompt(digest)
+        engine = (sidecar.get("source") or {}).get("engine")
+        raw_prompt = dg.build_raw_prompt(raw_plan_text or "", engine=engine)
+        digest_prompt = dg.build_digest_prompt(digest, engine=engine)
         c = dg.compare(raw_prompt, digest_prompt)
     except Exception:
         return ""
@@ -1206,11 +1207,19 @@ def render_html_report(json_text, view_type="flamegraph", width=1200,
     hidden = kwargs.pop("hide_literals", False)
     if hidden:
         from .parser import hide_plan_json_literals
-        from .plan_privacy import hide_literals
+        from .plan_privacy import hide_literals, hide_duckdb_literals
         json_text = hide_plan_json_literals(json_text)
-        query_text = hide_literals(query_text)
-        title = hide_literals(title)
-    root = parse_explain(json_text)
+        root = parse_explain(json_text)
+        is_duckdb = root.get("engine") == "duckdb"
+        if is_duckdb and title == "MySQL Query Plan":
+            title = "DuckDB Query Plan"
+        else:
+            title = hide_duckdb_literals(title) if is_duckdb else hide_literals(title)
+        query_text = hide_duckdb_literals(query_text) if is_duckdb else hide_literals(query_text)
+    else:
+        root = parse_explain(json_text)
+        if root.get("engine") == "duckdb" and title == "MySQL Query Plan":
+            title = "DuckDB Query Plan"
     max_time = root["total_time"]
     use_microseconds = max_time > 0 and max_time < 1
     unit = "\u00b5s" if use_microseconds else "ms"
@@ -1271,9 +1280,9 @@ def render_html_report(json_text, view_type="flamegraph", width=1200,
 
     # Figure out engine metadata so the sidecar's source block is accurate.
     source_type = "live" if live_artifacts else "file"
-    engine = None
+    engine = "duckdb" if root.get("engine") == "duckdb" else None
     engine_version = None
-    if live_artifacts:
+    if live_artifacts and engine != "duckdb":
         version_str = (live_artifacts.get("variables") or {}).get("version") or ""
         if detect_flavor(version_str) == "mariadb":
             engine = "mariadb"
@@ -1365,15 +1374,23 @@ def render_html_report(json_text, view_type="flamegraph", width=1200,
     _src = sidecar.get("source") or {}
     _ps = sidecar.get("plan_summary") or {}
     meta_items = ["Literal values hidden"] if hidden else []
-    if _src.get("engine") and _src.get("engine_version"):
-        meta_items.append("{} {}".format(
-            _src["engine"].capitalize(), _src["engine_version"]))
-    elif _src.get("engine"):
-        meta_items.append(_src["engine"].capitalize())
+    if _src.get("engine"):
+        eng_label = "DuckDB" if _src["engine"] == "duckdb" else _src["engine"].capitalize()
+        if _src.get("engine_version"):
+            meta_items.append("{} {}".format(eng_label, _src["engine_version"]))
+        else:
+            meta_items.append(eng_label)
     if _ps.get("operator_count"):
         meta_items.append("{} operators".format(_ps["operator_count"]))
     if _ps.get("total_time_ms"):
-        meta_items.append("{:.2f} ms total".format(_ps["total_time_ms"]))
+        if _src.get("engine") == "duckdb":
+            wall = root.get("duckdb_wall_ms")
+            timing = "{:.2f} ms CPU time (summed over threads)".format(_ps["total_time_ms"])
+            if wall is not None:
+                timing += ", wall {:.2f} ms".format(wall)
+            meta_items.append(timing)
+        else:
+            meta_items.append("{:.2f} ms total".format(_ps["total_time_ms"]))
     if sidecar.get("generated_at"):
         meta_items.append("generated " + sidecar["generated_at"])
     if meta_items:

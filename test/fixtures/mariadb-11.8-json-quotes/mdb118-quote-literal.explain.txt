@@ -1,0 +1,19 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 0.837822,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "customers",
+          "access_type": "ALL",
+          "loops": 1,
+          "rows": 5000,
+          "cost": 0.837822,
+          "filtered": 100,
+          "attached_condition": "customers.`name` = 'a"b'"
+        }
+      }
+    ]
+  }
+}

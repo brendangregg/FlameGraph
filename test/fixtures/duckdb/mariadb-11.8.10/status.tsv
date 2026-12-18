@@ -1,0 +1,22 @@
+Variable_name	Value
+Duckdb_commit	19
+Duckdb_quack_running	OFF
+Duckdb_quack_endpoints	
+Duckdb_quack_ssl_fingerprint	
+Duckdb_quack_sessions	0
+Duckdb_quack_connections_refused	0
+Duckdb_quack_logins	0
+Duckdb_quack_logins_refused	0
+Duckdb_quack_statements	0
+Duckdb_quack_statements_refused	0
+Duckdb_quack_acl_timeouts	0
+Duckdb_quack_limit_refusals	0
+Duckdb_quack_sessions_evicted	0
+Duckdb_rollback	3
+Duckdb_rows_delete	0
+Duckdb_rows_delete_in_batch	0
+Duckdb_rows_insert	0
+Duckdb_rows_insert_in_batch	500000
+Duckdb_rows_update	0
+Duckdb_rows_update_in_batch	0
+Duckdb_version	v2.0.1

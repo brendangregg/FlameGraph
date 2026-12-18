@@ -180,8 +180,9 @@ const load = find(digest, n => ts.isCallExpression(n) && n.expression.getText() 
   n.arguments[0]?.getText() === 'pfsParams');
 const footer = find(digest, n => ts.isCallExpression(n) && n.expression.getText() === 'useWindowStatus');
 const current = find(digest, n => ts.isVariableDeclaration(n) && n.name.getText() === 'current');
-const villageSQLLabel = run(`(${named(source('../src/serverIdentity.ts'), 'villageSQLLabel')})`, {});
-const engineName = run(`(${named(source('../src/OpsShared.tsx'), 'engineName')})`, { villageSQLLabel });
+const identitySource = source('../src/serverIdentity.ts');
+const namedProductLabel = run(`${named(identitySource, 'villageSQLLabel')}\n${named(identitySource, 'aliSQLLabel')}\n(${named(identitySource, 'namedProductLabel')})`, {});
+const engineName = run(`(${named(source('../src/OpsShared.tsx'), 'engineName')})`, { namedProductLabel });
 for (const filter of ['time']) for (const [engine, server_version, server_product, label] of [
   ['mysql', '8.4.11-villagesql-0.0.8', 'VillageSQL', 'VillageSQL 0.0.8 (8.4.11)'],
   ['mysql', '8.4.11-11', 'Percona Server', 'Percona Server 8.4.11-11'],

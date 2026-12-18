@@ -1,4 +1,4 @@
-import { villageSQLLabel } from "./serverIdentity";
+import { namedProductLabel } from "./serverIdentity";
 import { setUiPreference, useUiPreferences } from "./uiPreferences";
 // Server > Health: two SHOW GLOBAL STATUS samples a few seconds apart
 // (health-1.0 from myflames/health.py). One summary line and the server facts,
@@ -352,7 +352,7 @@ function count(value: number) {
   });
 }
 
-function bytes(value: number) {
+function bytes(value: number): [string, string] {
   const units: [number, string][] = [
     [2 ** 40, "TiB"],
     [2 ** 30, "GiB"],
@@ -366,8 +366,11 @@ function bytes(value: number) {
 /** The tile's value and unit, kept apart so the unit can be styled. */
 export function healthValue(metric: HealthMetric): [string, string] {
   const { value, unit } = metric;
-  if (value === null || value === undefined) return ["—", ""];
+  if (value === null || value === undefined) {
+    return [metric.status !== "unknown" && metric.detail ? metric.detail : "—", ""];
+  }
   if (unit === "%") return [value.toFixed(1), "%"];
+  if (unit === "bytes" || unit === "B") return bytes(value);
   if (unit === "B/s") {
     const [n, u] = bytes(value);
     return [n, `${u}/s`];
@@ -1477,7 +1480,7 @@ export function HealthView({
             <FactStrip
               label="Server"
               facts={[
-                ["Server", villageSQLLabel(report.server_version, report.server_base, report.server_product) || `${engine} ${report.server_version || "?"}`],
+                ["Server", namedProductLabel(report.server_version, report.server_base, report.server_product) || `${engine} ${report.server_version || "?"}`],
                 ["Host", stale ? memory.label : `${connection.host}:${connection.port}`],
                 ["Uptime", uptime(report.uptime_s)],
                 ...(report.server.buffer_pool_bytes !== null

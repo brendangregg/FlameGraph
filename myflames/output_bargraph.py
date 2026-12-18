@@ -123,6 +123,8 @@ def render_bargraph(
     teach_index_by_folded=None,
 ):
     """Generate bar chart SVG from millisecond timings, converting for display."""
+    if isinstance(root, dict) and root.get("engine") == "duckdb" and title == "MySQL Query Performance":
+        title = "DuckDB Query Performance"
     # Keep the parsed tree in milliseconds for the analysis and other views.
     multiplier = 1000 if unit_display == "µs" else 1
     all_nodes = []

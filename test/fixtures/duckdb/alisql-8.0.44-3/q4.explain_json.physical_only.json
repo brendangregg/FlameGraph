@@ -1,0 +1,67 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "17604.31"
+    },
+    "grouping_operation": {
+      "using_temporary_table": true,
+      "using_filesort": false,
+      "nested_loop": [
+        {
+          "table": {
+            "table_name": "c",
+            "access_type": "ALL",
+            "possible_keys": [
+              "PRIMARY"
+            ],
+            "rows_examined_per_scan": 5000,
+            "rows_produced_per_join": 5000,
+            "filtered": "100.00",
+            "cost_info": {
+              "read_cost": "3.75",
+              "eval_cost": "500.00",
+              "prefix_cost": "503.75",
+              "data_read_per_join": "1M"
+            },
+            "used_columns": [
+              "id",
+              "country"
+            ]
+          }
+        },
+        {
+          "table": {
+            "table_name": "o",
+            "access_type": "ref",
+            "possible_keys": [
+              "customer_id"
+            ],
+            "key": "customer_id",
+            "used_key_parts": [
+              "customer_id"
+            ],
+            "key_length": "5",
+            "ref": [
+              "duck_lab.c.id"
+            ],
+            "rows_examined_per_scan": 9,
+            "rows_produced_per_join": 48858,
+            "filtered": "100.00",
+            "cost_info": {
+              "read_cost": "12214.69",
+              "eval_cost": "4885.87",
+              "prefix_cost": "17604.31",
+              "data_read_per_join": "1M"
+            },
+            "used_columns": [
+              "id",
+              "customer_id",
+              "amount"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

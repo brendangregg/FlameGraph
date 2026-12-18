@@ -1,0 +1,4 @@
+ERROR 7501 (HY000) at line 2: [DuckDB] Parser Error: syntax error at or near "FORMAT"
+
+LINE 1: EXPLAIN FORMAT=TREE SELECT kind, COUNT(*) AS n, AVG(value) AS avg_v...
+                ^.

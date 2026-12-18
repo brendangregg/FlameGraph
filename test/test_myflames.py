@@ -14,9 +14,11 @@ Run:
   python3 -m unittest discover -s test -p "test_myflames.py" -v
 """
 import glob
+import hashlib
 import json
 import os
 import sys
+import time
 import unittest
 
 # ---------------------------------------------------------------------------
@@ -55,6 +57,7 @@ ALL_FIXTURES = (
 sys.path.insert(0, REPO_DIR)
 
 from myflames.parser import (
+    load_explain_json,
     parse_explain,
     flatten_nodes,
     build_flame_entries,
@@ -2223,6 +2226,185 @@ class TestHypergraphOnVsOff(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # MySQL CLI output format tolerance tests
 # ---------------------------------------------------------------------------
+
+class TestMariaDBJSONQuotes(unittest.TestCase):
+    """Recorded MariaDB 11.8.10 raw values and fallback-only compatibility."""
+
+    FIXTURE_DIR = os.path.join(TEST_DIR, "fixtures", "mariadb-11.8-json-quotes")
+    VALUES = {
+        "mdb118-quote-literal.explain.txt": (
+            ("query_block", "nested_loop", 0, "table", "attached_condition"),
+            'customers.`name` = \'a"b\'',
+        ),
+        "mdb118-ansi-quotes.explain.txt": (
+            ("query_block", "filesort", "sort_key"), '"events".kind',
+        ),
+        "mdb118-ansi-analyze.json.txt": (
+            ("query_block", "nested_loop", 0, "table", "attached_condition"),
+            'customers."name" = \'x\\\\y\' or customers."name" like \'q"%\'',
+        ),
+    }
+
+    def test_recorded_values_and_trees(self):
+        for filename, (path, expected) in self.VALUES.items():
+            raw = _load(os.path.join(self.FIXTURE_DIR, filename))
+            # The capture is intentionally invalid JSON, preserved verbatim.
+            with self.subTest(fixture=filename):
+                with self.assertRaises(json.JSONDecodeError):
+                    json.loads(raw)
+                loaded = load_explain_json(raw)
+                value = loaded
+                for key in path:
+                    value = value[key]
+                self.assertEqual(value, expected)
+                tree = parse_explain(raw)
+                self.assertEqual(tree["engine"], "mariadb")
+                self.assertEqual(tree, parse_explain(json.dumps(loaded)))
+                if path[-1] == "attached_condition":
+                    self.assertIn(expected, [node["details"].get("condition")
+                                             for node in flatten_nodes(tree)])
+
+    def test_recorded_quotes_with_client_output_quirks(self):
+        for filename in self.VALUES:
+            raw = _load(os.path.join(self.FIXTURE_DIR, filename)).strip()
+            # Include actual indentation tabs to exercise the existing \t path.
+            escaped = raw.replace("  ", "\t").replace("\n", "\\n").replace("\t", "\\t")
+            variants = (
+                escaped, "ANALYZE\n" + escaped, "EXPLAIN\n" + raw,
+                "\ufeff" + raw, raw.replace("\n", "\r\n"),
+                "*************************** 1. row ***************************\nEXPLAIN: " + raw,
+                "Warning: password on command line\n" + raw,
+                "+----------+\n| EXPLAIN |\n+----------+\n| " + escaped + " |\n+----------+",
+            )
+            expected = parse_explain(raw)
+            expected_json = load_explain_json(raw)
+            for index, text in enumerate(variants):
+                with self.subTest(fixture=filename, variant=index):
+                    self.assertEqual(load_explain_json(text), expected_json)
+                    self.assertEqual(parse_explain(text), expected)
+
+    def test_all_backslashes_and_quotes_in_raw_members_are_literal(self):
+        # Even JSON-looking escape sequences are literal once repair is needed.
+        values = ('', 'plain', '"events".kind', r'\n\t\u0041\q',
+                  'trailing\\', 'quote\\"pair', '雪 "quoted"',
+                  '\", "fake_key": "value', '  padded "value"  ')
+        for value in values:
+            with self.subTest(value=value):
+                text = ('{\n  "query_block": {\n'
+                        '    "message": "' + value + '", \t\n'
+                        '    "sort_key": ""events".kind"\n  }\n}')
+                self.assertEqual(load_explain_json(text)["query_block"],
+                                 {"message": value, "sort_key": '"events".kind'})
+
+    def test_valid_escaped_values_keep_json_meaning(self):
+        for data in (
+            {"operation": "Filter", "condition": '"x" \\n \\t \n \t \\"', "inputs": []},
+            {"query_block": {"message": '"x" \\n \\t \n \t \\"'}},
+        ):
+            raw = json.dumps(data, indent=2)
+            for decorated in (raw, "EXPLAIN\n" + raw, "Warning\n" + raw):
+                with self.subTest(data=data, prefix=decorated[:10]):
+                    self.assertEqual(load_explain_json(decorated), data)
+
+    def test_repair_keeps_repeated_join_members(self):
+        raw = '''{
+          "query_block": {
+            "table": {
+              "table_name": "a",
+              "attached_condition": "a.s = '"x"'"
+            },
+            "table": {
+              "table_name": "b"
+            }
+          }
+        }'''
+        members = load_explain_json(raw)["query_block"]["nested_loop"]
+        self.assertEqual([member["table"]["table_name"] for member in members], ["a", "b"])
+        self.assertEqual(members[0]["table"]["attached_condition"], 'a.s = \'"x"\'')
+
+    def test_failed_repair_explains_mariadb_quotes(self):
+        raw = '{\n  "query_block": {\n    "sort_key": ""events".kind",\n  }\n}'
+        for text in (raw, raw.replace("\n", "\\n")):
+            with self.subTest(text=text), self.assertRaisesRegex(
+                    ValueError, "Cannot parse as JSON.*MariaDB did not escape"):
+                load_explain_json(text)
+        with self.assertRaises(ValueError) as caught:
+            load_explain_json("not JSON")
+        self.assertNotIn("MariaDB did not escape", str(caught.exception))
+
+    def test_only_complete_plain_identifier_members_are_repaired(self):
+        for line in ('"sort-key": ""events".kind"',
+                     '"sort_key": ""events".kind',
+                     '"sort_key": ""events".kind" trailing',
+                     '"sort_key": [""events".kind"]'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                load_explain_json('{\n' + line + '\n}')
+
+    @staticmethod
+    def _table_doc(*members):
+        lines = ['{', '  "query_block": {', '    "select_id": 1,', '    "table": {',
+                 '      "table_name": "t",', '      "access_type": "ALL",', '      "rows": 5000,']
+        lines.extend(members)
+        lines.extend(['    }', '  }', '}'])
+        return "\n".join(lines)
+
+    def test_repair_fails_closed_when_a_value_could_forge_members(self):
+        control = self._table_doc('      "attached_condition": "t.c = \'a"b\'"')
+        self.assertEqual(load_explain_json(control)["query_block"]["table"]["attached_condition"], "t.c = 'a\"b'")
+        cases = {
+            # An identifier holding a newline repeats a real member.
+            "duplicate member": self._table_doc('      "attached_condition": "t.c = \'a"b\' and t.`x",',
+                                                '      "rows": 1,',
+                                                '      "y": "z` = 1"'),
+        }
+        for label, raw in cases.items():
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(ValueError, "Cannot parse as JSON"):
+                    load_explain_json(raw)
+
+    def test_cleaned_client_output_is_tried_before_repair(self):
+        # A warning before one-line client output with escaped newlines; the
+        # value's valid JSON escapes keep their meaning.
+        raw = 'Warning: Using a password on the command line interface can be insecure. {\\n  "query_block": {\\n    "select_id": 1,\\n    "message": "say \\"hi\\""\\n  }\\n}'
+        self.assertEqual(load_explain_json(raw)["query_block"]["message"], 'say "hi"')
+
+    def test_five_mib_value_and_missing_delimiter_are_bounded(self):
+        value = ('"a\\b' * (5 * 1024 * 1024 // 4))
+        raw = '{\n  "query_block": {\n    "message": "' + value + '"\n  }\n}'
+        started = time.monotonic()
+        self.assertEqual(load_explain_json(raw)["query_block"]["message"], value)
+        # The failure case must also stay linear, without a delimiter search
+        # that repeatedly backtracks across a long value.
+        broken = '{\n  "message": "' + value + 'missing quote\n}'
+        with self.assertRaises(ValueError):
+            load_explain_json(broken)
+        self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_prechange_trees_and_existing_quirks_are_unchanged(self):
+        # Hashes captured from the unmodified parser, including every variant
+        # below, before adding the MariaDB string fallback.
+        baselines = {
+            "mysql-explain-hash-join.json": "fd9b0a72e3e95579e355f1bb369867ad5bf38c6588a2c50850d290ae3d0a29f3",
+            "mysql-explain-json-sample.json": "82beef1a0df51f533967b3a2d8769c119bacb46e1324ed1d7d9ba211b32df05e",
+            "mariadb-explain-join.json": "d6da390eb3e8a9913144e9ea3b2e4eae533a219c8fc62b19b6e591e0cb20d07e",
+        }
+        for filename, expected in baselines.items():
+            raw = _load(os.path.join(TEST_DIR, filename)).strip()
+            escaped = raw.replace("\n", "\\n").replace("\t", "\\t")
+            variants = (
+                raw, escaped, "EXPLAIN\n" + raw, "ANALYZE\n" + escaped,
+                "\ufeff" + raw, "\n\n   \n" + raw + "\n\n",
+                "*************************** 1. row ***************************\nEXPLAIN: " + raw,
+                "Warning: password on command line\n" + raw,
+                "+--------------------------------------------+\n| EXPLAIN |\n"
+                "+--------------------------------------------+\n| " + raw.replace("\n", " ")
+                + " |\n+--------------------------------------------+",
+            )
+            for index, text in enumerate(variants):
+                with self.subTest(fixture=filename, variant=index):
+                    tree = json.dumps(parse_explain(text), sort_keys=True)
+                    self.assertEqual(hashlib.sha256(tree.encode()).hexdigest(), expected)
+
 
 class TestMySQLOutputFormats(unittest.TestCase):
     """Parser must handle common MySQL CLI output quirks."""

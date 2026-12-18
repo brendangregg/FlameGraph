@@ -1,0 +1,39 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 0.034913575,
+    "filesort": {
+      "sort_key": "c.country",
+      "temporary_table": {
+        "nested_loop": [
+          {
+            "table": {
+              "table_name": "e",
+              "access_type": "ALL",
+              "loops": 1,
+              "rows": 10,
+              "cost": 0.011408792,
+              "filtered": 100,
+              "attached_condition": "e.customer_id is not null"
+            }
+          },
+          {
+            "table": {
+              "table_name": "c",
+              "access_type": "eq_ref",
+              "possible_keys": ["PRIMARY"],
+              "key": "PRIMARY",
+              "key_length": "4",
+              "used_key_parts": ["id"],
+              "ref": ["duck_lab.e.customer_id"],
+              "loops": 10,
+              "rows": 1,
+              "cost": 0.0171364,
+              "filtered": 100
+            }
+          }
+        ]
+      }
+    }
+  }
+}

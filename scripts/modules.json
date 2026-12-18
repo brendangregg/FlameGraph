@@ -75,6 +75,7 @@
       "workspace": [],
       "scripts": [],
       "tests": [
+        "test/test_alisql_identity.py",
         "test/test_decline_final_round.py",
         "test/test_folder_picker.py",
         "test/test_labels.py",
@@ -123,6 +124,7 @@
         "apps/workspace/src/PaginatedReportTable.tsx",
         "apps/workspace/src/PerfShared.tsx",
         "apps/workspace/src/ReviewedSqlAction.tsx",
+        "apps/workspace/src/DuckdbConversion.tsx",
         "apps/workspace/src/WhyDisabled.tsx",
         "apps/workspace/src/api.ts",
         "apps/workspace/src/assets.d.ts",
@@ -249,6 +251,7 @@
       "workspace": [],
       "scripts": [],
       "tests": [
+        "test/test_alisql_identity.py",
         "test/test_all_grant_coverage.py",
         "test/test_audit_final_round.py",
         "test/test_audit_json_cap.py",
@@ -278,6 +281,7 @@
         "test/test_decline_final_round.py",
         "test/test_digest_capture.py",
         "test/test_digest_tables.py",
+        "test/test_duckdb_capture.py",
         "test/test_editor_files.py",
         "test/test_editor_process.py",
         "test/test_file_picker.py",
@@ -564,6 +568,7 @@
         "schema"
       ],
       "python": [
+        "myflames/alisql_duckdb_sysvars.py",
         "myflames/config_review.py",
         "myflames/mysql_sysvar_help.py",
         "myflames/mysql_sysvars.py",
@@ -591,6 +596,7 @@
         "test/test_mysql57_views.py",
         "test/test_mysql_sysvars.py",
         "test/test_param_versions.py",
+        "test/test_duckdb_health_params.py",
         "test/test_parameters.py",
         "test/test_percona.py",
         "test/test_record_sysvar_catalog.py",
@@ -989,6 +995,7 @@
       "scripts": [],
       "tests": [
         "test/test_audit_secret_scrub.py",
+        "test/test_duckdb_health_params.py",
         "test/test_health.py",
         "test/test_memory.py",
         "test/test_mysql57_views.py",
@@ -1144,6 +1151,7 @@
       ],
       "scripts": [],
       "tests": [
+        "test/test_duckdb_views.py",
         "test/test_indexes.py",
         "test/test_mysql57_views.py",
         "test/test_percona.py",
@@ -1297,6 +1305,7 @@
       ],
       "scripts": [],
       "tests": [
+        "test/test_alisql_identity.py",
         "test/test_clusterset_final_regressions.py",
         "test/test_dump_options.py",
         "test/test_editor_process.py",
@@ -1382,6 +1391,7 @@
         "myflames/complexity.py",
         "myflames/complexity_animation.py",
         "myflames/digest.py",
+        "myflames/duckdb_profile.py",
         "myflames/exploration.py",
         "myflames/findings.py",
         "myflames/flamegraph.py",
@@ -1398,6 +1408,7 @@
         "myflames/output_tree.py",
         "myflames/output_workbench.py",
         "myflames/parser.py",
+        "myflames/plan_duckdb.py",
         "myflames/plan_input.py",
         "myflames/plan_matching.py",
         "myflames/plan_privacy.py",
@@ -1405,6 +1416,7 @@
         "myflames/workbench.js"
       ],
       "workspace": [
+        "apps/workspace/src/DuckdbPlan.tsx",
         "apps/workspace/src/ImportPlanDialog.tsx",
         "apps/workspace/src/Library.tsx",
         "apps/workspace/src/MeasureAgain.tsx",
@@ -1427,6 +1439,7 @@
         "test/test_complexity_animation.py",
         "test/test_core_review_regressions.py",
         "test/test_digest.py",
+        "test/test_duckdb_profile.py",
         "test/test_exploration.py",
         "test/test_findings.py",
         "test/test_fixture_drift.py",
@@ -1443,7 +1456,12 @@
         "test/test_mysql57.py",
         "test/test_mysql_live_corpus.py",
         "test/test_nonsargable.py",
+        "test/test_compare_sidecar_duckdb.py",
+        "test/test_output_compare_duckdb.py",
         "test/test_plan_analysis.py",
+        "test/test_plan_duckdb.py",
+        "test/test_duckdb_privacy.py",
+        "test/test_duckdb_outputs.py",
         "test/test_plan_matching.py",
         "test/test_primary_action.py",
         "test/test_query_block_plans.py",
@@ -1473,6 +1491,7 @@
         "digest-actions.mjs",
         "discover.mjs",
         "editor-explain-live.mjs",
+        "duckdb-plan.mjs",
         "exploration.mjs",
         "iframe-attributes-unit.mjs",
         "index-suggestion-click.mjs",
@@ -1643,6 +1662,7 @@
       "tests": [
         "test/test_audit_secret_scrub.py",
         "test/test_consent_canary.py",
+        "test/test_duckdb_replication.py",
         "test/test_live_expected.py",
         "test/test_mysql57_views.py",
         "test/test_regex_anchors.py",

@@ -1,0 +1,20 @@
+{
+  "container": "duck-ali-replica",
+  "files": {
+    "create_tables.sql": "SHOW CREATE TABLE for every duck_lab table (raw client output)",
+    "engines.tsv": "mysql --batch --raw: SHOW ENGINES;",
+    "identity.tsv": "mysql --batch --raw: SELECT @@version, @@version_comment, @@duckdb_mode;",
+    "plugins.tsv": "mysql --batch --raw: SELECT * FROM information_schema.PLUGINS WHERE PLUGIN_NAME LIKE '%duck%' ORDER BY PLUGIN_NAME;",
+    "replica_status.txt": "mysql --batch --raw: SHOW REPLICA STATUS\\G",
+    "replica_table_engines.tsv": "mysql --batch --raw: SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA='duck_lab' ORDER BY TABLE_NAME;",
+    "replica_variables_extra.tsv": "mysql --batch --raw: SHOW GLOBAL VARIABLES WHERE Variable_name IN ('replica_parallel_workers','gtid_mode','read_only','super_read_only','server_id');",
+    "status.tsv": "mysql --batch --raw: SHOW GLOBAL STATUS LIKE 'duckdb%';",
+    "tables.tsv": "mysql --batch --raw: SELECT TABLE_NAME, ENGINE, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA='duck_lab' ORDER BY TABLE_NAME;",
+    "variables.tsv": "mysql --batch --raw: SHOW GLOBAL VARIABLES LIKE 'duckdb%'; SHOW GLOBAL VARIABLES LIKE 'force_innodb_to_duckdb';",
+    "start_replica_parallel_error.txt": "START REPLICA with duckdb_multi_trx_in_batch=ON and replica_parallel_workers=4 on the AliSQL DuckDB replica (2026-12-18)"
+  },
+  "image": "myflames-duck-ali:8.0.44-3",
+  "recorded_by": "scripts/lab/duckdb/lab.sh record (record.py)",
+  "server": "alisql replica",
+  "version": "8.0.44-3-alisql-dev"
+}

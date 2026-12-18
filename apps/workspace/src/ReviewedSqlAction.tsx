@@ -2,6 +2,7 @@
 // buttons; the reviewed request, its session and Stop remain owned by the view.
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Connection, type EditorConfirmation, type EditorReply } from "./api";
+import { DuckdbConversion, type DuckdbConversionEvidence } from "./DuckdbConversion";
 import { connectionKey } from "./binding";
 import { ConnectionTypeBand } from "./Connections";
 import { ActionStatus, ConfirmSheet, Disclosure, writeFailure, type ActionPhase } from "./kit";
@@ -12,7 +13,7 @@ type Review = EditorConfirmation & {
   typed_target?: string | null;
   /** An ALTER's review: the predicted algorithm (alter_algorithm.py). */
   alter_preflight?: { prediction?: { predicted: boolean; summary: string | null; text: string | null;
-    reason: string } | null } | null;
+    reason: string; duckdb?: DuckdbConversionEvidence } | null } | null;
 };
 type Action = {
   request: Request; key: string; label: string; warning: string; phase: "review" | "confirm" | "running" | "unknown" | "done";
@@ -233,10 +234,10 @@ export function ReviewedSqlProvider({ connection, disabled, onComplete, children
       {active.warning && <p className="hint">{active.warning}</p>}
       {active.confirmation.alter_preflight?.prediction && (() => {
         const prediction = active.confirmation.alter_preflight!.prediction!;
-        return <p className="hint" data-alter-prediction="">
+        return <section aria-label="ALTER TABLE preflight"><p className="hint" data-alter-prediction="">
           Predicted: {prediction.predicted ? `${prediction.summary}. ${prediction.text}`
             : `not predicted. ${prediction.reason.replace(/^Not predicted:?\s*/, "")}`}
-        </p>;
+        </p><DuckdbConversion prediction={prediction} /></section>;
       })()}
       {active.confirmation.warnings.map((warning, index) => <p className="hint" key={index}>{warning}</p>)}
       <pre className="sql-preview" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{active.confirmation.statements.join("\n\n")}</pre>

@@ -15,6 +15,7 @@ import {
   type EditorRun,
   type EditorStatement,
 } from "./api";
+import { ALISQL_DUCKDB_PLAN_ERROR, duckdbProfileCell, OpenDuckdbPlan } from "./DuckdbPlan";
 import { Icon } from "./components";
 import { insertDefaults } from "./sqlSelection";
 import { prettyJson, totals, totalsText } from "./resultTotals";
@@ -888,9 +889,10 @@ function StatementMessage({
   results,
   base,
   stale,
-  onJump,
+  onJump, duckdbPlan,
 }: {
   statement: EditorStatement;
+  duckdbPlan?: (statement: EditorStatement) => ReactNode;
   results: EditorResult[];
   base: number;
   stale: boolean;
@@ -928,9 +930,11 @@ function StatementMessage({
       {errors.map((e, k) => (
         <div className="message-error" key={k} role={k === 0 ? "note" : undefined}>
           <span>
-            {e.interrupted ? "Stopped: " : `ERROR ${e.code ?? ""}${e.sqlstate ? ` (${e.sqlstate})` : ""}: `}
+            {e.interrupted ? "Stopped: " : e.message === ALISQL_DUCKDB_PLAN_ERROR ? "" : `ERROR ${e.code ?? ""}${e.sqlstate ? ` (${e.sqlstate})` : ""}: `}
             {e.message}
           </span>
+          {e.message === ALISQL_DUCKDB_PLAN_ERROR && duckdbPlan?.(statement)}
+          {e.message === ALISQL_DUCKDB_PLAN_ERROR && (e as EditorError & { detail?: string }).detail && <details><summary>Server details</summary><pre>{(e as EditorError & { detail?: string }).detail}</pre></details>}
           {e.position && (
             <button
               type="button"
@@ -963,9 +967,11 @@ export type ResultsPaneProps = {
   onSelect: (key: string) => void;
   engine: string | null;
   plan: ReactNode | null;
+  duckdbPlan?: (statement: EditorStatement) => ReactNode;
   explain?: boolean;
   explaining?: boolean;
   onExplore?: (result: EditorRows) => void;
+  onImportPlan?: (raw: string) => Promise<unknown>;
   exploreBusy?: boolean;
   exploreDisabled?: boolean;
   onJump: (offset: number) => void;
@@ -1236,6 +1242,7 @@ function ResultView({
   result,
   n,
   onLoadMore,
+  onImportPlan,
   canLoadMore,
   reloaded,
   onNote,
@@ -1278,7 +1285,8 @@ function ResultView({
   keyCol: number;
   onKeyColChange: (col: number) => void;
 }) {
-  const statement = run?.statements[result.statement];
+  const statement = run?.statements.find(item => item.index === result.statement);
+  const duckdbCell = duckdbProfileCell(result, statement);
   const index = rowResults(run).indexOf(result);
   const cut = result.stopped !== null || result.truncated;
   const more = cut && canLoadMore(result) && result.limit < 100_000;
@@ -1421,6 +1429,8 @@ function ResultView({
         )}
         {reloaded[index] && <span className="result-note">{reloaded[index]}</span>}
         <span className="result-actions">
+          {duckdbCell !== null && onImportPlan && <OpenDuckdbPlan key={`${run?.id}:${result.statement}:${n}`}
+            text={duckdbCell} onImport={onImportPlan} />}
           {comparing && canCompareWithPinned && (
             <label className="toolbar-field result-compare-key">
               <span>Key column</span>
@@ -1610,7 +1620,7 @@ function ResultCompareView({
   );
 }
 
-function Messages({ run, base, stale, onJump, running, fromConnection }: ResultsPaneProps & { run: EditorRun }) {
+function Messages({ run, base, stale, onJump, running, fromConnection, duckdbPlan }: ResultsPaneProps & { run: EditorRun }) {
   const c = run.counts;
   // Count statement outcomes, never infer successes from planned statements.
   // Stop and a lost connection can leave part of a Continue script unexecuted.
@@ -1663,6 +1673,7 @@ function Messages({ run, base, stale, onJump, running, fromConnection }: Results
             base={base}
             stale={stale}
             onJump={onJump}
+            duckdbPlan={duckdbPlan}
           />
         ))}
       </ol>

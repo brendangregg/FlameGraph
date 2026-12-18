@@ -2202,6 +2202,226 @@ class TestSelectFunctionSafety(unittest.TestCase):
                 self.assertEqual(dbops.classify(sql)['kind'], 'risky')
 
 
+class TestWriteFunctionSafety(unittest.TestCase):
+    """Expression effects must survive a SET or DML statement's own verdict."""
+
+    EXPRESSIONS = (
+        'SET @a = %s',
+        'SET SESSION sql_mode = %s',
+        'SET @@session.sql_select_limit = %s',
+        'SET GLOBAL max_connections = %s',
+        'SET PERSIST max_connections = %s',
+        'SET PERSIST_ONLY max_connections = %s',
+        'SET STATEMENT max_statement_time = %s FOR SELECT 1',
+        'INSERT INTO t (a) VALUES (%s)',
+        'REPLACE INTO t (a) VALUES (%s)',
+        'INSERT INTO t (a) SELECT %s',
+        'REPLACE INTO t (a) SELECT %s',
+        'INSERT INTO t SET a = %s',
+        'INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = %s',
+        'UPDATE t SET a = %s WHERE id = 1',
+        'UPDATE t SET a = 1 WHERE id = 1 AND %s',
+        'DELETE FROM t WHERE id = 1 AND %s',
+        'WITH c(a) AS (SELECT %s) INSERT INTO t SELECT * FROM c',
+        'WITH c(a) AS (SELECT %s) REPLACE INTO t SELECT * FROM c',
+        'WITH c(a) AS (SELECT %s) UPDATE t SET a = 1 WHERE id = 1',
+        'WITH c(a) AS (SELECT %s) DELETE FROM t WHERE id = 1',
+        'WITH c(a) AS (SELECT 1) INSERT INTO t (a) VALUES (%s)',
+        'WITH c(a) AS (SELECT 1) UPDATE t SET a = %s WHERE id = 1',
+        'WITH c(a) AS (SELECT 1) DELETE FROM t WHERE id = 1 AND %s',
+        'INSERT INTO t (a) WITH c AS (SELECT %s) SELECT * FROM c',
+        'SET STATEMENT max_statement_time = 1 FOR INSERT INTO t (a) SELECT %s',
+        'EXPLAIN ANALYZE INSERT INTO t (a) SELECT %s',
+        'ANALYZE FORMAT=JSON UPDATE t SET a = %s WHERE id = 1',
+    )
+
+    def assert_risky_policy(self, sql, category, reasons):
+        verdict = dbops.classify(sql, engine='mariadb', key_columns=['id'])
+        self.assertEqual((verdict['kind'], verdict['category']), ('risky', category))
+        self.assertTrue(set(reasons).issubset(verdict['reasons']), verdict['reasons'])
+        self.assertEqual((verdict['statements'][0]['kind'], verdict['statements'][0]['category']),
+                         ('risky', category))
+        for connection_type in ('production', 'development'):
+            decision = dbops.decide(verdict, connection_type)
+            self.assertEqual((decision['action'], decision['tone']), ('confirm', 'danger'))
+            self.assertTrue(set(reasons).issubset(decision['reasons']))
+            self.assertEqual(dbops.decide(verdict, connection_type, True)['action'], 'refuse')
+
+    def test_reported_duckdb_expressions_keep_warning_and_confirmation(self):
+        for sql in (
+                "SET @a = run_in_duckdb('COPY t TO ''/tmp/x''')",
+                "SET STATEMENT max_statement_time = run_in_duckdb('SELECT 1') FOR SELECT 1",
+                "WITH c AS (SELECT run_in_duckdb('SELECT 1')) INSERT INTO t SELECT * FROM c",
+                "INSERT INTO t VALUES (run_in_duckdb('SELECT 1'))",
+                "UPDATE t SET a = duckdb_export_x('x') WHERE id = 1",
+                "DELETE FROM t WHERE run_in_duckdb('SELECT 1')"):
+            with self.subTest(sql=sql):
+                self.assert_risky_policy(sql, 'server', ['DUCKDB_EXPORT_X reads or writes server files or changes DuckDB state.']
+                                         if 'duckdb_export_x' in sql else dbops.classify(
+                                             "SELECT run_in_duckdb('SELECT 1')", engine='mariadb')['reasons'])
+
+    def test_duckdb_function_families_in_every_write_expression(self):
+        calls = ("run_in_duckdb('SELECT 1')", "duckdb_load_parquet('x')", "duckdb_load_new_format('x')",
+                 "duckdb_export_csv('x')", "duckdb_export_new_format('x')", 'duckdb_checkpoint()',
+                 'duckdb_analyze()', "app.run_in_duckdb('SELECT 1')", "`run_in_duckdb`('SELECT 1')")
+        for call in calls:
+            reasons = dbops.classify('SELECT ' + call, engine='mariadb')['reasons']
+            for template in self.EXPRESSIONS:
+                sql = template % call
+                with self.subTest(sql=sql):
+                    self.assert_risky_policy(sql, 'server', reasons)
+
+    def test_other_risky_select_functions_in_every_write_expression(self):
+        # Administrative functions have a server effect: risky in any write.
+        for call in ('group_replication_switch_to_multi_primary_mode()',
+                     'asynchronous_connection_failover_reset()', "keyring_key_generate('k', 'AES', 32)",
+                     'version_tokens_delete(\'k\')', "service_get_write_locks('n', 0, 'l')",
+                     "service_release_locks('n')"):
+            select = dbops.classify('SELECT ' + call, engine='mariadb')
+            self.assertEqual((select['kind'], select['category']), ('risky', 'server'))
+            for template in self.EXPRESSIONS:
+                sql = template % call
+                with self.subTest(sql=sql):
+                    self.assert_risky_policy(sql, 'server', select['reasons'])
+
+    def test_quoted_admin_functions_and_other_writes_keep_server_effects(self):
+        # Re-review abuse cases: a backquoted administrative function is
+        # still the loadable function, and writes outside the SET/DML verbs
+        # (CREATE TEMPORARY TABLE ... SELECT, EXPLAIN ... INTO) execute or
+        # carry the same calls.
+        copy_call = "run_in_duckdb('COPY t TO ''/tmp/x''')"
+        for sql in ("SET @a = `group_replication_switch_to_multi_primary_mode`()",
+                    "INSERT INTO t VALUES (`keyring_key_generate`('k', 'AES', 32))",
+                    "UPDATE t SET a = `version_tokens_delete`('k') WHERE id = 1",
+                    "CREATE TEMPORARY TABLE tmp AS SELECT " + copy_call,
+                    "CREATE TEMPORARY TABLE tmp SELECT duckdb_export_parquet('x')",
+                    "CREATE TEMPORARY TABLE tmp AS SELECT `keyring_key_generate`('k', 'AES', 32)",
+                    "EXPLAIN FORMAT=JSON INTO @a SELECT * FROM (SELECT run_in_duckdb('SELECT 1')) t"):
+            for engine, version in (("mysql", "8.4.6"), ("mariadb", "11.8.10")):
+                with self.subTest(sql=sql, engine=engine):
+                    verdict = dbops.classify(sql, engine=engine, server_version=version, key_columns=['id'])
+                    self.assertEqual((verdict['kind'], verdict['category']), ('risky', 'server'), verdict['reasons'])
+                    self.assertEqual(dbops.decide(verdict, 'development')['action'], 'confirm')
+        # A schema-qualified name is a stored function, not the loadable one.
+        verdict = dbops.classify("SET @a = app.keyring_key_generate('k')", engine='mysql', server_version='8.4.6')
+        self.assertNotEqual(verdict['category'], 'server')
+        # Ordinary temporary tables and EXPLAIN INTO keep their verdicts.
+        for sql in ("CREATE TEMPORARY TABLE tmp AS SELECT id FROM t", "EXPLAIN FORMAT=JSON INTO @a SELECT * FROM t"):
+            with self.subTest(sql=sql):
+                self.assertEqual(dbops.classify(sql, engine='mysql', server_version='8.4.6')['kind'], 'write')
+
+    def test_temporary_table_names_are_not_calls(self):
+        # A temporary table named like a server function declares a table;
+        # its column list is not an argument list.
+        for version, engine in (("8.4.6", "mysql"), ("11.8.10", "mariadb")):
+            for sql in ("CREATE TEMPORARY TABLE keyring_key_generate (id INT)",
+                        "CREATE TEMPORARY TABLE `run_in_duckdb` (id INT)",
+                        "CREATE TEMPORARY TABLE IF NOT EXISTS `group_replication_set_as_primary` (id INT)",
+                        "CREATE TEMPORARY TABLE app.run_in_duckdb (id INT) SELECT 1 AS id"):
+                with self.subTest(engine=engine, sql=sql):
+                    verdict = dbops.classify(sql, engine=engine, server_version=version)
+                    self.assertEqual((verdict["kind"], verdict["category"]), ("write", "ddl_temporary"))
+            for sql in ("CREATE TEMPORARY TABLE keyring_key_generate (id INT) SELECT run_in_duckdb('SELECT 1') AS id",
+                        "CREATE TEMPORARY TABLE t (id INT) AS SELECT `keyring_key_generate`('k', 'AES', 32) AS id"):
+                with self.subTest(engine=engine, sql=sql):
+                    verdict = dbops.classify(sql, engine=engine, server_version=version)
+                    self.assertEqual((verdict["kind"], verdict["category"]), ("risky", "server"))
+
+    def test_unknown_functions_keep_the_enclosing_write_verdict(self):
+        # A stored or unverified function inside a reviewed write keeps the
+        # verdict the same write has with a plain value (risky only in SELECT,
+        # which otherwise runs freely).
+        for call in ('mutate_rows()', 'app.COUNT(1)', '`ABS`(1)', 'BENCHMARK(100, ABS(1))', 's.NEXTVAL'):
+            self.assertEqual(dbops.classify('SELECT ' + call, engine='mariadb')['kind'], 'risky')
+            for template in self.EXPRESSIONS:
+                sql = template % call
+                with self.subTest(sql=sql):
+                    verdict = dbops.classify(sql, engine='mariadb', key_columns=['id'])
+                    baseline = dbops.classify(template % '1', engine='mariadb', key_columns=['id'])
+                    # A call makes a read-only SET a write (test_15b); it never adds risk.
+                    expected = 'risky' if baseline['kind'] == 'risky' else 'write'
+                    self.assertEqual(verdict['kind'], expected, verdict['reasons'])
+                    self.assertNotIn('This function is not a verified native reader; it may run a stored routine '
+                                     'or a user-defined function with side effects.', verdict['reasons'])
+
+    def test_risky_functions_preserve_existing_write_reasons(self):
+        for template, ordinary, reason in (
+                ('SET @a = %s', '1', 'Assigns a user variable in this session.'),
+                ('INSERT INTO t VALUES (%s)', '1', 'INSERT adds rows.'),
+                ('REPLACE INTO t VALUES (%s)', '1', 'REPLACE deletes a row with the same key, then inserts.'),
+                ('UPDATE t SET a = %s WHERE id = 1', '1', 'UPDATE changes the rows WHERE selects by key column id.'),
+                ('DELETE FROM t WHERE id = 1 AND a = %s', '1', 'DELETE deletes the rows WHERE selects by key column id.')):
+            with self.subTest(template=template):
+                baseline = dbops.classify(template % ordinary, engine='mariadb', key_columns=['id'])
+                self.assertEqual(baseline['kind'], 'write')
+                self.assertEqual(baseline['reasons'], [reason])
+                self.assert_risky_policy(template % "run_in_duckdb('SELECT 1')", 'server', [reason])
+
+    def test_duckdb_server_reason_survives_other_risky_effects(self):
+        for sql in (
+                "SET GLOBAL max_connections = run_in_duckdb('SELECT 1')",
+                "SET sql_log_bin = 0, @a = run_in_duckdb('SELECT 1')",
+                "SET @a = mutate_rows(), @b = run_in_duckdb('SELECT 1')",
+                "UPDATE t SET a = mutate_rows(), b = duckdb_checkpoint()",
+                "SET STATEMENT max_statement_time = 1 FOR CALL dbms_duckdb.query('SELECT 1')"):
+            with self.subTest(sql=sql):
+                self.assert_risky_policy(sql, 'server', [])
+                self.assertIn('DuckDB', ' '.join(dbops.classify(sql, engine='mariadb')['reasons']))
+
+    def test_ordinary_writes_and_function_named_targets_keep_exact_verdicts(self):
+        for sql, category, reasons in (
+                ('SET @a = 1', 'session', ['Assigns a user variable in this session.']),
+                ("SET @a = 'run_in_duckdb(1)' /* duckdb_checkpoint() */", 'session',
+                 ['Assigns a user variable in this session.']),
+                ('SET @a = LAST_INSERT_ID(42)', 'session', ['Assigns a user variable in this session.']),
+                ("SET SESSION sql_mode = ''", 'session', ['Changes sql_mode for this session only.']),
+                ('SET SESSION group_concat_max_len = ABS(1)', 'session',
+                 ['The value calls a function, assigns a variable or runs a subquery, which can change data.']),
+                ('INSERT INTO t (a) VALUES (ABS(1))', 'dml', ['INSERT adds rows.']),
+                ('INSERT INTO run_in_duckdb (a) VALUES (1)', 'dml', ['INSERT adds rows.']),
+                ('INSERT IGNORE INTO db.`run_in_duckdb` PARTITION (p0) (`duckdb_checkpoint`) VALUES (1)',
+                 'dml', ['INSERT adds rows.']),
+                ('REPLACE INTO `db`.`duckdb_checkpoint` (`a`, b) VALUES (1, 2)', 'dml',
+                 ['REPLACE deletes a row with the same key, then inserts.']),
+                ('WITH c(a) AS (SELECT ABS(1)) INSERT INTO t (a) SELECT * FROM c', 'dml', ['INSERT adds rows.']),
+                ('UPDATE t SET a = ABS(1) WHERE id = 1', 'dml',
+                 ['UPDATE changes the rows WHERE selects by key column id.']),
+                ('DELETE FROM t WHERE id = 1 AND a = ABS(1)', 'dml',
+                 ['DELETE deletes the rows WHERE selects by key column id.']),
+                ('SET STATEMENT max_statement_time = 1 FOR INSERT INTO t (a) VALUES (1)', 'dml',
+                 ['INSERT adds rows.', 'SET STATEMENT changes variables for this one statement.']),
+                ("SET STATEMENT max_statement_time = 1 FOR INSERT INTO t (a) SELECT MD5('x')", 'dml',
+                 ['INSERT adds rows.', 'SET STATEMENT changes variables for this one statement.'])):
+            with self.subTest(sql=sql):
+                verdict = dbops.classify(sql, engine='mariadb', key_columns=['id'])
+                self.assertEqual((verdict['kind'], verdict['category'], verdict['reasons']), ('write', category, reasons))
+                self.assertEqual(dbops.decide(verdict, 'development')['action'], 'allow')
+        for sql, reasons in (
+                ('SET SESSION sql_select_limit = 10', ['Changes sql_select_limit for this session only.']),
+                ('SET STATEMENT max_statement_time = 1 FOR SELECT 1',
+                 ['SET STATEMENT changes variables for this one statement.'])):
+            with self.subTest(sql=sql):
+                verdict = dbops.classify(sql, engine='mariadb')
+                self.assertEqual((verdict['kind'], verdict['reasons']), ('read', reasons))
+
+    def test_write_function_checks_do_not_depend_on_version_facts(self):
+        # MD5 is a reader on MariaDB and MySQL before 9.6 and unknown on 9.6+;
+        # either way an ordinary write keeps its write verdict.
+        for engine, version in (('mariadb', '11.8.10'), ('mysql', '8.4.6'), ('mysql', '9.7.2'), (None, None)):
+            for sql in ("SET @a = MD5('x')", "INSERT INTO t (a) VALUES (MD5('x'))",
+                        "UPDATE t SET a = MD5('x') WHERE id = 1", "DELETE FROM t WHERE id = 1 AND a = MD5('x')"):
+                with self.subTest(engine=engine, version=version, sql=sql):
+                    self.assertEqual(dbops.classify(sql, engine=engine, server_version=version,
+                                                    key_columns=['id'])['kind'], 'write')
+
+    def test_unresolved_target_column_lists_keep_nested_calls_visible(self):
+        # Invalid column declarations must not hide expressions from review.
+        for sql in ("INSERT INTO t (run_in_duckdb('SELECT 1')) VALUES (1)",
+                    "REPLACE INTO t (duckdb_checkpoint()) SELECT 1"):
+            with self.subTest(sql=sql):
+                self.assert_risky_policy(sql, 'server', [])
+
+
 class TestClassify(unittest.TestCase):
     maxDiff = None
 

@@ -5,7 +5,7 @@ import { copyNote, unsafeNamesReason } from "./sqlPasteSafety";
 // click over the chosen databases (all user databases by default). Rebuild
 // suggestions are copied or opened in the Query editor, never run here. One sortable list at a
 // time; the why, the checks and the fix statements are in the inspector.
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useOpenRead, useViewOnScreen } from "./viewOnScreen";
 import { api, type Connection, type FreeSpaceRow, type MissingPrimaryKey, type TablesReport, type TableInventoryRow, type TableStatement } from "./api";
 import { CompactNumber, CopySql, RowActionMenu, SchemaPicker, bytes, count, engineLabel, useSchemaCatalog, type RowMenuItem } from "./PerfShared";
@@ -86,6 +86,33 @@ function scopeLabel(schemas: string[] | null) {
   return schemas.length <= 3 ? schemas.join(", ") : `${schemas.length} databases`;
 }
 
+const DUCKDB_NOT_REPORTED_REASON = "Not reported by DuckDB: information_schema.TABLES reports placeholder values instead of row counts or byte sizes for DuckDB tables.";
+
+function isDuckdbEngine(engine: string | null | undefined): boolean {
+  return (engine || "").trim().toUpperCase() === "DUCKDB";
+}
+
+function rowIsDuckdb(row: { schema: string; table: string; engine?: string | null }, report: TablesReport | null): boolean {
+  const engine = row.engine ?? report?.tables?.find(t => t.schema === row.schema && t.table === row.table)?.engine;
+  return isDuckdbEngine(engine);
+}
+
+function duckdbStatCell(
+  row: { schema: string; table: string; engine?: string | null; stats_reason?: string },
+  report: TablesReport | null,
+  value: number | null | undefined,
+  renderNormal: () => ReactNode,
+) {
+  if (value === null && rowIsDuckdb(row, report)) {
+    return (
+      <span className="cell-muted" title={row.stats_reason || DUCKDB_NOT_REPORTED_REASON}>
+        Not reported by DuckDB
+      </span>
+    );
+  }
+  return renderNormal();
+}
+
 // DATA_FREE belongs to the whole space for shared tables and cannot be
 // attributed to an individual table when ownership is unknown.
 function reclaimable(row: FreeSpaceRow): number | null {
@@ -98,6 +125,8 @@ function Rebuild({ row, report, onOpenSql, disabled }: {
   onOpenSql?: (sql: string) => void;
   disabled: boolean;
 }) {
+  const rowEngine = row.engine ?? report.tables?.find(t => t.schema === row.schema && t.table === row.table)?.engine;
+  if ((rowEngine || "").trim().toUpperCase() === "DUCKDB") return null;
   const target = qualifiedTable(row.schema, row.table);
   const statements = [
     { label: "OPTIMIZE TABLE", sql: `${tableMaintenanceSql("OPTIMIZE", row.schema, row.table)};` },
@@ -136,6 +165,7 @@ type List = "all" | "missing" | "free";
 function TableRowActions({
   schema,
   table,
+  duckdb,
   onStructure,
   onAddColumn,
   onRemoveColumn,
@@ -144,6 +174,7 @@ function TableRowActions({
 }: {
   schema: string;
   table: string;
+  duckdb?: boolean;
   onStructure: () => void;
   onAddColumn: () => void;
   onRemoveColumn: () => void;
@@ -158,10 +189,12 @@ function TableRowActions({
     { label: "Add column…", icon: "plus", disabled: blocked, onSelect: onAddColumn },
     { label: "Remove column…", icon: "minus", disabled: blocked, onSelect: onRemoveColumn },
     "divider",
-    { label: "Optimize table…", icon: "optimize", disabled: blocked,
-      onSelect: () => reviewedSql?.start(tableMaintenanceSql("OPTIMIZE", schema, table), `Optimize ${table}`) },
-    { label: "Analyze table…", icon: "statements", disabled: blocked,
-      onSelect: () => reviewedSql?.start(tableMaintenanceSql("ANALYZE", schema, table), `Analyze ${table}`) },
+    ...(!duckdb ? [
+      { label: "Optimize table…", icon: "optimize" as const, disabled: blocked,
+        onSelect: () => reviewedSql?.start(tableMaintenanceSql("OPTIMIZE", schema, table), `Optimize ${table}`) },
+      { label: "Analyze table…", icon: "statements" as const, disabled: blocked,
+        onSelect: () => reviewedSql?.start(tableMaintenanceSql("ANALYZE", schema, table), `Analyze ${table}`) },
+    ] : []),
     { label: "Check table…", icon: "shield", disabled: blocked,
       onSelect: () => reviewedSql?.start(tableMaintenanceSql("CHECK", schema, table), `Check ${table}`) },
     "divider",
@@ -269,7 +302,7 @@ export function TablesView({
   const importGate = useImportCsvGate("existing");
   const otherList = "This list is from another connection. Refresh to use the connection in use.";
 
-  const getTableRowContextMenu = (schema: string, table: string, copy: (text: string, msg?: string) => Promise<void>) => {
+  const getTableRowContextMenu = (schema: string, table: string, duckdb: boolean, copy: (text: string, msg?: string) => Promise<void>) => {
     const runner = reviewedSqlRef.current;
     const qTable = qualifiedTable(schema, table);
     // Copies built from server names are refused (reason on click) when a
@@ -303,22 +336,26 @@ export function TablesView({
             { divider: true as const },
           ]
         : []),
-      {
-        label: "Optimize table…",
-        icon: "optimize",
-        disabled: runner?.blocked,
-        onClick: () => {
-          runner?.start(tableMaintenanceSql("OPTIMIZE", schema, table), `Optimize ${table}`);
-        },
-      },
-      {
-        label: "Analyze table…",
-        icon: "statements",
-        disabled: runner?.blocked,
-        onClick: () => {
-          runner?.start(tableMaintenanceSql("ANALYZE", schema, table), `Analyze ${table}`);
-        },
-      },
+      ...(!duckdb
+        ? [
+            {
+              label: "Optimize table…",
+              icon: "optimize",
+              disabled: runner?.blocked,
+              onClick: () => {
+                runner?.start(tableMaintenanceSql("OPTIMIZE", schema, table), `Optimize ${table}`);
+              },
+            },
+            {
+              label: "Analyze table…",
+              icon: "statements",
+              disabled: runner?.blocked,
+              onClick: () => {
+                runner?.start(tableMaintenanceSql("ANALYZE", schema, table), `Analyze ${table}`);
+              },
+            },
+          ]
+        : []),
       {
         label: "Check table…",
         icon: "shield",
@@ -528,10 +565,11 @@ export function TablesView({
     </span>
   );
   // Each row's ⋯ menu in the table's trailing column (rowAction), as in Processlist.
-  const tableRowAction = (r: { schema: string; table: string }) => (
+  const tableRowAction = (r: { schema: string; table: string; engine?: string | null }) => (
     <TableRowActions
       schema={r.schema}
       table={r.table}
+      duckdb={rowIsDuckdb(r, report)}
       disabled={!!other}
       onStructure={() => openStructure(r.schema, r.table)}
       onAddColumn={() => setTableAlter({ mode: "add", schema: r.schema, table: r.table })}
@@ -542,9 +580,9 @@ export function TablesView({
   const inventoryColumns: Column<TableInventoryRow>[] = [
     { key: "table", label: "Table", primary: true, flex: true, minWidth: 220, sort: r => `${r.schema}.${r.table}`, render: tableCell },
     { key: "engine", label: "Engine", sort: r => r.engine, render: r => r.engine || "Unknown" },
-    { key: "rows", label: "Rows (est.)", num: true, sort: r => r.rows, render: r => <CompactNumber value={r.rows} /> },
-    { key: "data", label: "Data", num: true, sort: r => r.data_bytes, render: r => bytes(r.data_bytes) },
-    { key: "indexes", label: "Indexes", num: true, sort: r => r.index_bytes, render: r => bytes(r.index_bytes) },
+    { key: "rows", label: "Rows (est.)", num: true, sort: r => r.rows, render: r => duckdbStatCell(r, report, r.rows, () => <CompactNumber value={r.rows} />) },
+    { key: "data", label: "Data", num: true, sort: r => r.data_bytes, render: r => duckdbStatCell(r, report, r.data_bytes, () => bytes(r.data_bytes)) },
+    { key: "indexes", label: "Indexes", num: true, sort: r => r.index_bytes, render: r => duckdbStatCell(r, report, r.index_bytes, () => bytes(r.index_bytes)) },
     ...(report?.userstat?.read ? [{ key: "changed", label: "Rows changed", num: true, sort: (r: TableInventoryRow) => r.rows_changed ?? null,
       render: (r: TableInventoryRow) => <CompactNumber value={r.rows_changed ?? null} /> }] : []),
   ];
@@ -567,8 +605,8 @@ export function TablesView({
         </span>
       ),
     },
-    { key: "rows", label: "Rows (est.)", num: true, width: 112, sort: (m) => m.rows, render: (m) => <CompactNumber value={m.rows} /> },
-    { key: "size", label: "Size", num: true, width: 112, sort: (m) => m.size_bytes, render: (m) => bytes(m.size_bytes) },
+    { key: "rows", label: "Rows (est.)", num: true, width: 112, sort: (m) => m.rows, render: (m) => duckdbStatCell(m, report, m.rows, () => <CompactNumber value={m.rows} />) },
+    { key: "size", label: "Size", num: true, width: 112, sort: (m) => m.size_bytes, render: (m) => duckdbStatCell(m, report, m.size_bytes, () => bytes(m.size_bytes)) },
     // userstat=ON: rows inserted, updated or deleted (unknown for partitioned tables).
     ...(report?.userstat?.read ? [{ key: "changed", label: "Rows changed", num: true, width: 120,
       sort: (m: MissingPrimaryKey) => m.rows_changed ?? null, render: (m: MissingPrimaryKey) => <CompactNumber value={m.rows_changed ?? null} /> }] : []),
@@ -594,17 +632,19 @@ export function TablesView({
       render: (f) => <Status status={f.status} />,
     },
     { key: "table", label: "Table", primary: true, flex: true, minWidth: 220, sort: (f) => `${f.schema}.${f.table}`.toLowerCase(), render: tableCell },
-    { key: "rows", label: "Rows (est.)", num: true, width: 112, sort: (f) => f.rows, render: (f) => <CompactNumber value={f.rows} /> },
+    { key: "rows", label: "Rows (est.)", num: true, width: 112, sort: (f) => f.rows, render: (f) => duckdbStatCell(f, report, f.rows, () => <CompactNumber value={f.rows} />) },
     {
       key: "used",
       label: "Data + index",
       num: true,
       width: 128,
-      sort: (f) => (f.data_bytes || 0) + (f.index_bytes || 0),
-      render: (f) => bytes((f.data_bytes || 0) + (f.index_bytes || 0)),
+      sort: (f) => (f.data_bytes === null && f.index_bytes === null ? null : (f.data_bytes || 0) + (f.index_bytes || 0)),
+      render: (f) => (f.data_bytes === null && f.index_bytes === null && rowIsDuckdb(f, report))
+        ? <span className="cell-muted" title={f.stats_reason || DUCKDB_NOT_REPORTED_REASON}>Not reported by DuckDB</span>
+        : bytes((f.data_bytes || 0) + (f.index_bytes || 0)),
     },
     { key: "free", label: "Reclaimable", title: "Estimated bytes a rebuild could reclaim for file-per-table tables (DATA_FREE); shared or unknown tablespaces cannot be attributed per table.", num: true, width: 128,
-      sort: reclaimable, render: (f) => reclaimable(f) === null ? "Unknown" : bytes(reclaimable(f)) },
+      sort: reclaimable, render: (f) => reclaimable(f) === null ? (rowIsDuckdb(f, report) ? <span className="cell-muted" title={f.stats_reason || DUCKDB_NOT_REPORTED_REASON}>Not reported by DuckDB</span> : "Unknown") : bytes(reclaimable(f)) },
     {
       key: "pct",
       label: "Fragmentation %",
@@ -618,63 +658,70 @@ export function TablesView({
 
   let inspector: InspectorContent | null = null;
   const [type, name] = selection.key.split(/:(.*)/s);
-  const tableInspectorActions = (r: { schema: string; table: string }) => (
-    <div className="table-inspector-actions" style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", alignItems: "center" }}>
-      <button
-        type="button"
-        className="button small"
-        data-action="table-structure"
-        disabled={!!other}
-        title={other ? otherList : "Columns, indexes, foreign keys and the CREATE TABLE of this table"}
-        onClick={() => openStructure(r.schema, r.table)}
-      >
-        Table structure
-      </button>
-      <ReviewedSqlAction
-        action="optimize_table"
-        sql={tableMaintenanceSql("OPTIMIZE", r.schema, r.table)}
-        label={`Optimize ${r.table}`}
-      />
-      <ReviewedSqlAction
-        action="analyze_table"
-        sql={tableMaintenanceSql("ANALYZE", r.schema, r.table)}
-        label={`Analyze ${r.table}`}
-      />
-      <ReviewedSqlAction
-        action="check_table"
-        sql={tableMaintenanceSql("CHECK", r.schema, r.table)}
-        label={`Check ${r.table}`}
-      />
-      <button
-        type="button"
-        className="button small"
-        disabled={!!other}
-        onClick={() => bound && onOpenIndexes(r.schema, r.table, bound.key)}
-      >
-        Indexes
-      </button>
-      <button
-        type="button"
-        className="button small"
-        disabled={!!other}
-        onClick={() => setTableAlter({ mode: "add", schema: r.schema, table: r.table })}
-      >
-        Add column
-      </button>
-      <button
-        type="button"
-        className="button small"
-        disabled={!!other}
-        onClick={() => setTableAlter({ mode: "remove", schema: r.schema, table: r.table })}
-      >
-        Remove column
-      </button>
-      <PrivilegeGate action="insert" className="small" data-action="import-csv" blocked={other ? otherList : ""}
-        onClick={() => importCsv.start({ mode: "existing", schema: r.schema, table: r.table })}>
-        Import CSV…
-      </PrivilegeGate>
-    </div>
-  );
+  const tableInspectorActions = (r: { schema: string; table: string; engine?: string | null }) => {
+    const duckdb = rowIsDuckdb(r, report);
+    return (
+      <div className="table-inspector-actions" style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", alignItems: "center" }}>
+        <button
+          type="button"
+          className="button small"
+          data-action="table-structure"
+          disabled={!!other}
+          title={other ? otherList : "Columns, indexes, foreign keys and the CREATE TABLE of this table"}
+          onClick={() => openStructure(r.schema, r.table)}
+        >
+          Table structure
+        </button>
+        {!duckdb && (
+          <>
+            <ReviewedSqlAction
+              action="optimize_table"
+              sql={tableMaintenanceSql("OPTIMIZE", r.schema, r.table)}
+              label={`Optimize ${r.table}`}
+            />
+            <ReviewedSqlAction
+              action="analyze_table"
+              sql={tableMaintenanceSql("ANALYZE", r.schema, r.table)}
+              label={`Analyze ${r.table}`}
+            />
+          </>
+        )}
+        <ReviewedSqlAction
+          action="check_table"
+          sql={tableMaintenanceSql("CHECK", r.schema, r.table)}
+          label={`Check ${r.table}`}
+        />
+        <button
+          type="button"
+          className="button small"
+          disabled={!!other}
+          onClick={() => bound && onOpenIndexes(r.schema, r.table, bound.key)}
+        >
+          Indexes
+        </button>
+        <button
+          type="button"
+          className="button small"
+          disabled={!!other}
+          onClick={() => setTableAlter({ mode: "add", schema: r.schema, table: r.table })}
+        >
+          Add column
+        </button>
+        <button
+          type="button"
+          className="button small"
+          disabled={!!other}
+          onClick={() => setTableAlter({ mode: "remove", schema: r.schema, table: r.table })}
+        >
+          Remove column
+        </button>
+        <PrivilegeGate action="insert" className="small" data-action="import-csv" blocked={other ? otherList : ""}
+          onClick={() => importCsv.start({ mode: "existing", schema: r.schema, table: r.table })}>
+          Import CSV…
+        </PrivilegeGate>
+      </div>
+    );
+  };
   if (report && selection.key === "topic:why-pk") {
     inspector = {
       key: selection.key,
@@ -693,7 +740,13 @@ export function TablesView({
   } else if (report && type === "table") {
     const t = report.tables?.find(x => `${x.schema}.${x.table}` === name);
     if (t) inspector = { key: selection.key, title: `${t.schema}.${t.table}`, actions: tableInspectorActions(t), body:
-      <InspectorSection title="Table"><Fields rows={[["Engine", t.engine || "Unknown"], ["Rows (estimated)", count(t.rows)], ["Data", bytes(t.data_bytes)], ["Indexes", bytes(t.index_bytes)]]} /></InspectorSection> };
+      <InspectorSection title="Table"><Fields rows={[
+        ["Engine", t.engine || "Unknown"],
+        ["Rows (estimated)", duckdbStatCell(t, report, t.rows, () => count(t.rows))],
+        ["Data", duckdbStatCell(t, report, t.data_bytes, () => bytes(t.data_bytes))],
+        ["Indexes", duckdbStatCell(t, report, t.index_bytes, () => bytes(t.index_bytes))],
+        ...(t.stats_reason ? [["Statistics note", t.stats_reason] as [string, string]] : []),
+      ]} /></InspectorSection> };
   } else if (report && type === "missing") {
     const m = report.missing_primary_keys.find((x) => `${x.schema}.${x.table}` === name);
     if (m)
@@ -711,6 +764,7 @@ export function TablesView({
           <>
             <InspectorSection title="Why">
               <p>{m.why}</p>
+              {m.stats_reason && <p className="hint" title={m.stats_reason}>{m.stats_reason}</p>}
             </InspectorSection>
             {m.unique_keys.length > 0 && (
               <InspectorSection title="Unique keys">
@@ -747,16 +801,16 @@ export function TablesView({
             <InspectorSection title="Space">
               <Fields
                 rows={[
-                  ["Data", bytes(f.data_bytes)],
-                  ["Indexes", bytes(f.index_bytes)],
-                  ["Reclaimable", reclaimable(f) === null ? "Unknown" : bytes(reclaimable(f))],
+                  ["Data", duckdbStatCell(f, report, f.data_bytes, () => bytes(f.data_bytes))],
+                  ["Indexes", duckdbStatCell(f, report, f.index_bytes, () => bytes(f.index_bytes))],
+                  ["Reclaimable", reclaimable(f) === null ? (rowIsDuckdb(f, report) ? <span className="cell-muted" title={f.stats_reason || DUCKDB_NOT_REPORTED_REASON}>Not reported by DuckDB</span> : "Unknown") : bytes(reclaimable(f))],
                   ["Fragmentation %", f.status === "shared" || f.status === "unknown" || f.free_pct === null ? "Unknown" : `${Math.round(f.free_pct)}%`],
-                  ["DATA_FREE", bytes(f.free_bytes)],
+                  ["DATA_FREE", duckdbStatCell(f, report, f.free_bytes, () => bytes(f.free_bytes))],
                   ["Tablespace", f.tablespace_name || f.tablespace || "—"],
                 ]}
               />
             </InspectorSection>
-            <Rebuild row={f} report={report} onOpenSql={onOpenSql} disabled={disabled || !!other} />
+            {!rowIsDuckdb(f, report) && <Rebuild row={f} report={report} onOpenSql={onOpenSql} disabled={disabled || !!other} />}
           </>
         ),
       };
@@ -898,6 +952,9 @@ export function TablesView({
             <h3 id="tables-list-h" className="visually-hidden">
               Table lists
             </h3>
+            {report.notes.filter(n => /DuckDB/i.test(n)).map((note, i) => (
+              <p key={i} className="hint" role="note">{note}</p>
+            ))}
             {(() => {
               const listFilters = (
                 <>
@@ -961,17 +1018,24 @@ export function TablesView({
                   filters={listFilters}
                   rowAction={tableRowAction} rowKey={r => `table:${r.schema}.${r.table}`} selection={selection} defaultSort={{key:"table",dir:"asc"}}
                   rowAttrs={r => ({"data-table": `${r.schema}.${r.table}`})} empty="No tables match these filters."
-                  rowContextMenu={(r, { copy }) => getTableRowContextMenu(r.schema, r.table, copy)}
+                  rowContextMenu={(r, { copy }) => getTableRowContextMenu(r.schema, r.table, rowIsDuckdb(r, report), copy)}
                   exportContext={exportContext} resetKey={resetKey} exportColumns={[
                     {label:"Database",value:r=>r.schema},{label:"Table",value:r=>r.table},{label:"Engine",value:r=>r.engine},
-                    {label:"Rows (estimated)",value:r=>r.rows},{label:"Data bytes",value:r=>r.data_bytes},{label:"Index bytes",value:r=>r.index_bytes},
+                    {label:"Rows (estimated)",value:r=>r.rows === null && rowIsDuckdb(r, report) ? "Not reported by DuckDB" : r.rows},
+                    {label:"Data bytes",value:r=>r.data_bytes === null && rowIsDuckdb(r, report) ? "Not reported by DuckDB" : r.data_bytes},
+                    {label:"Index bytes",value:r=>r.index_bytes === null && rowIsDuckdb(r, report) ? "Not reported by DuckDB" : r.index_bytes},
                   ]} />
               ) : currentList === "missing" ? (
                 <>
                   <PaginatedReportTable
                     filters={listFilters}
                     exportContext={exportContext} resetKey={resetKey}
-                    exportColumns={[{label:"Database",value:m=>m.schema},{label:"Table",value:m=>m.table},{label:"Status",value:m=>STATUS_LABEL[m.status] || m.status},{label:"Engine",value:m=>m.engine},{label:"Rows (estimated)",value:m=>m.rows},{label:"Size bytes",value:m=>m.size_bytes},{label:"Clustered on",value:m=>m.clustered_on}]}
+                    exportColumns={[
+                      {label:"Database",value:m=>m.schema},{label:"Table",value:m=>m.table},{label:"Status",value:m=>STATUS_LABEL[m.status] || m.status},{label:"Engine",value:m=>m.engine},
+                      {label:"Rows (estimated)",value:m=>m.rows === null && rowIsDuckdb(m, report) ? "Not reported by DuckDB" : m.rows},
+                      {label:"Size bytes",value:m=>m.size_bytes === null && rowIsDuckdb(m, report) ? "Not reported by DuckDB" : m.size_bytes},
+                      {label:"Clustered on",value:m=>m.clustered_on},
+                    ]}
                     id="tables.missing"
                     label="Tables without a primary key"
                     columns={missingColumns}
@@ -981,7 +1045,7 @@ export function TablesView({
                     selection={selection}
                     defaultSort={{ key: "status", dir: "asc" }}
                     rowAttrs={(m) => ({ "data-table": `${m.schema}.${m.table}` })}
-                    rowContextMenu={(m, { copy }) => getTableRowContextMenu(m.schema, m.table, copy)}
+                    rowContextMenu={(m, { copy }) => getTableRowContextMenu(m.schema, m.table, rowIsDuckdb(m, report), copy)}
                     empty={
                       report.missing_primary_keys.length
                         ? "No table matches these filters."
@@ -1019,7 +1083,7 @@ export function TablesView({
                     selection={selection}
                     defaultSort={{ key: "free", dir: "desc" }}
                     rowAttrs={(f) => ({ "data-table": `${f.schema}.${f.table}` })}
-                    rowContextMenu={(f, { copy }) => getTableRowContextMenu(f.schema, f.table, copy)}
+                    rowContextMenu={(f, { copy }) => getTableRowContextMenu(f.schema, f.table, rowIsDuckdb(f, report), copy)}
                     empty={freeStatus === "info" ? "No fragmented tables reported from DATA_FREE." : "No table matches these filters."}
                   />
                 {report.more.fragmentation > 0 && <p className="hint table-more">{report.more.fragmentation} more not shown.</p>}

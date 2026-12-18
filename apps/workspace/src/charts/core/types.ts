@@ -123,6 +123,8 @@ export interface ChartData {
   engine: string;
   display_unit: string;
   timing_available: boolean;
+  timing_basis?: "cpu_summed_over_threads";
+  wall_ms?: number;
   root_id: string;
   nodes: ChartNode[];
   projection: ChartProjection;
