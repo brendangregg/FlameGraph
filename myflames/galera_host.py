@@ -33,10 +33,75 @@ TRACE_OUTPUT_CAP = 8 << 20
 TRACE_STDIN_CAP = 64 << 10
 _BPFTRACE = re.compile(r'(?:bpftrace|/usr/(?:local/)?s?bin/bpftrace)\Z')
 
+# Fixed /usr/bin/env prefix for older bpftrace releases (before config blocks
+# in 0.20, CHANGELOG #2815, and before the user symbol cache fix in 0.19,
+# CHANGELOG "Improve user symbol resolution", #2386).
+#
+# - BPFTRACE_MAP_KEYS_MAX (default 4096, v0.17.0 man_adoc_bpftrace.adoc:196-202)
+#   also sizes BPF_MAP_TYPE_STACK_TRACE maps before 0.20; off_cpu on 0.17 (and
+#   0.14) fails with "failed to look up stack id -17" (-EEXIST stack map
+#   collisions) at 4096. 16384 (4x default, power of 2 matching stackmap bucket
+#   sizing) sizes ustack(64) at 8 MiB (16384 * 512 B) and kstack(32) at 4 MiB
+#   (16384 * 256 B) for ~12 MiB of stack maps, plus ~6 MiB for off_cpu's four
+#   per-TID hash maps and ~3-11 MiB (8-64 CPUs) per per-CPU aggregation map
+#   (~21-28 MiB total for off_cpu; ~9-31 MiB for syscalls' three per-CPU maps),
+#   giving headroom for mysqld thread/socket maps without excess locked memory.
+# - BPFTRACE_CACHE_USER_SYMBOLS defaults to 0 when ASLR is on before 0.19
+#   (v0.17.0 man_adoc_bpftrace.adoc:211-218), resolving every user stack again
+#   at exit (lab: off_cpu on Debian 12 / 0.17 killed at 170 s; 0.14 needs
+#   +103 s). Every catalog recording filters to one mysqld PID, so caching
+#   (value 1) is correct here.
+TRACE_ENV_BIN = '/usr/bin/env'
+TRACE_MAP_KEYS_MAX = 16384
+TRACE_CACHE_USER_SYMBOLS = 1
+_TRACE_ENV_MAP_KEYS = 'BPFTRACE_MAP_KEYS_MAX=%d' % TRACE_MAP_KEYS_MAX
+_TRACE_ENV_CACHE_SYMBOLS = 'BPFTRACE_CACHE_USER_SYMBOLS=%d' % TRACE_CACHE_USER_SYMBOLS
+_TRACE_ENV_PREFIXES = (
+    (),
+    (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS),
+    (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS, _TRACE_ENV_CACHE_SYMBOLS),
+)
+_TRACE_VERSION_RE = re.compile(r'^v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?')
+
+
+def _trace_version_tuple(version):
+    if version is None:
+        return None
+    if not isinstance(version, str):
+        raise ValueError('Invalid bpftrace version.')
+    match = _TRACE_VERSION_RE.match(version.strip())
+    if not match:
+        raise ValueError('Invalid bpftrace version.')
+    return (int(match.group(1)), int(match.group(2)))
+
+
+def trace_tail(path, version=None):
+    """Return the exact post-sudo trace argv tuple for ``path`` and ``version``."""
+    if not isinstance(path, str) or _BPFTRACE.fullmatch(path) is None:
+        raise ValueError('An allowlisted bpftrace path is required.')
+    ver = _trace_version_tuple(version)
+    prefix = ()
+    if ver is not None and ver < (0, 20):
+        if ver < (0, 19):
+            prefix = (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS, _TRACE_ENV_CACHE_SYMBOLS)
+        else:
+            prefix = (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS)
+    return prefix + (path, '-f', 'json', '-')
+
+
+def trace_argv(path, version=None, sudo=False):
+    """Return the exact trace argv list, with optional ``sudo -n --``."""
+    tail = trace_tail(path, version=version)
+    return list(_SUDO + tail if sudo else tail)
+
 
 def _trace_tail(args):
-    return (len(args) == 4 and _BPFTRACE.fullmatch(args[0]) is not None
-            and args[1:] == ('-f', 'json', '-'))
+    if len(args) < 4:
+        return False
+    prefix, tail = args[:-4], args[-4:]
+    return (prefix in _TRACE_ENV_PREFIXES
+            and _BPFTRACE.fullmatch(tail[0]) is not None
+            and tail[1:] == ('-f', 'json', '-'))
 
 
 # These properties are also the complete read protocol. No caller can add a
@@ -92,7 +157,7 @@ def _command(argv, read_only=False, remote_action=False, trace=False):
     if trace:
         tail = args[3:] if args[:3] == _SUDO else args
         if not _trace_tail(tail):
-            raise ValueError('Only bpftrace -f json - with optional sudo -n -- is allowed.')
+            raise ValueError('Only bpftrace -f json - with optional sudo -n -- and the fixed /usr/bin/env prefix is allowed.')
         return ' '.join(args)
     if read_only:
         from .workspace_store import remote_unit

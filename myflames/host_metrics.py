@@ -1493,7 +1493,11 @@ def readiness(remote, run, clock=time.time, user=None):
     sudo = {'status': 'unknown', 'detail': 'bpftrace is not installed, so sudo was not checked.',
             'sudoers_line': None}
     if path is not None:
-        code, output = _run_text(run, ('sudo', '-n', '-l', '-l', '--', path, '-f', 'json', '-'))
+        from . import galera_host
+        # Check and display the exact command the run will use for the detected
+        # bpftrace version (including the fixed /usr/bin/env prefix below 0.20).
+        trace_tail = galera_host.trace_tail(path, version=version)
+        code, output = _run_text(run, ('sudo', '-n', '-l', '-l', '--') + trace_tail)
         if code == 0:
             sudo = {'status': 'allowed', 'detail': 'sudo -n allows bpftrace for this user.', 'sudoers_line': None}
         elif code is None:
@@ -1505,7 +1509,7 @@ def readiness(remote, run, clock=time.time, user=None):
             sudo = {'status': status,
                     'detail': ('sudo -n needs a password for bpftrace.' if status == 'password_required'
                                else 'sudo -n does not allow bpftrace for this user.'),
-                    'sudoers_line': '%s ALL=(root) NOPASSWD: %s -f json -' % (subject, path)}
+                    'sudoers_line': '%s ALL=(root) NOPASSWD: %s' % (subject, ' '.join(trace_tail))}
     return {'bpftrace': {'path': path, 'version': version}, 'arch': arch, 'btf': btf, 'lockdown': mode,
             'unprivileged_bpf_disabled': sysctls['unprivileged_bpf_disabled'],
             'perf_event_paranoid': sysctls['perf_event_paranoid'], 'kptr_restrict': sysctls['kptr_restrict'],

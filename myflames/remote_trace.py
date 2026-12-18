@@ -554,9 +554,15 @@ def plan(payload, workspace):
         program = ebpf_catalog.program(entry['id'], options, version, ready['proof']['pid'])
         if not isinstance(program, str) or len(program.encode('utf-8')) > galera_host.TRACE_STDIN_CAP:
             _refuse('The catalog program exceeds the stdin limit.', 'invalid_program')
-        argv = [ready['ebpf']['bpftrace']['path'], '-f', 'json', '-']
-        if not ready['ssh']['root']:
-            argv = ['sudo', '-n', '--'] + argv
+        # Before 0.20 there is no config block (BPFTRACE_MAP_KEYS_MAX sizes maps
+        # and stack maps, v0.17.0 man_adoc_bpftrace.adoc:196-202) and before
+        # 0.19 BPFTRACE_CACHE_USER_SYMBOLS defaults to 0 under ASLR (CHANGELOG
+        # "Improve user symbol resolution", #2386; v0.17.0 man:211-218).
+        argv = galera_host.trace_argv(
+            ready['ebpf']['bpftrace']['path'],
+            version=version,
+            sudo=not ready['ssh']['root'],
+        )
         command = galera_host._command(argv, trace=True)
         duration = options['seconds']
         budget = ebpf_catalog.kill_budget(entry['id'], options, version)
