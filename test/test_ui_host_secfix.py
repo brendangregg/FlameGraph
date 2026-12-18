@@ -91,8 +91,15 @@ class UiHostSecfixTests(TraceHarness):
         self.assertEqual(status, 400, refused)
         self.assertEqual(refused.get('code'), 'needs_check')
 
+    def _establish_session_proof(self):
+        ready = remote_trace.readiness({'connection': self._conn_dict()}, self.workspace)
+        self.assertEqual(ready['state'], 'ready')
+        self.ro_cmds.clear()
+        self.session_opener.reset_mock()
+
     def test_s3_health_host_response_redacts_both_secrets_in_family_and_errors(self):
         self._record_proof()
+        self._establish_session_proof()
         conn = self._report_conn()
         tainted_family = {
             'family': 'host',
@@ -141,6 +148,7 @@ class UiHostSecfixTests(TraceHarness):
 
     def test_s3_report_host_redacts_both_secrets_in_family_and_errors(self):
         self._record_proof()
+        self._establish_session_proof()
         conn = self._report_conn()
         tainted_family = {
             'family': 'host',

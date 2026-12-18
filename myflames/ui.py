@@ -3599,11 +3599,13 @@ def _host_secrets(conn, connection, target, workspace):
 def _host_attach(conn, connection, workspace):
     """The proved target of an already open SSH session, for automatic reads.
 
-    Returns ``(target, pid, paths, start_time)``, or None when no session is
-    open. A cache lookup only (never a sign-in). Raises ValueError (or
-    ConnectorError) when the link, the proof or the process does not hold.
+    Returns ``(target, pid, paths, start_time)``, or None when no session or
+    in-session proof exists. A cache lookup only (never a sign-in). Raises
+    ValueError (or ConnectorError) when the link, the proof or the process
+    does not hold.
     """
-    from . import host_metrics, remote_service, remote_trace
+    import copy
+    from . import host_metrics, remote_actions, remote_trace
     profile_id = connection.get('profile_id')
     if workspace is None or not profile_id:
         return None
@@ -3611,24 +3613,29 @@ def _host_attach(conn, connection, workspace):
         if remote is None:
             return None
         target = remote_trace._target(workspace, connection)
-        link = target['link']
-        valid, reason = remote_service.validate_last_proved(
-            link.get('last_proved'), link['bound']['endpoint_fingerprint'], link['ssh_connection_id'],
-            unit=link.get('unit'), host_key_fingerprint=target['trust']['fingerprint'], require_host_key=True)
         with remote_trace._LOCK:
-            cached = remote_trace._registry(workspace)['proofs'].get(profile_id)
-        if cached and (cached['link_core'] != target['link_core'] or cached['trust'] != target['trust']
-                       or cached['identity'] != target['identity']):
-            cached = None
-        if not valid and cached is None:
-            raise ValueError(reason)
-        pid, _source = remote_trace._pid(conn, remote)
-        if pid is None:
-            raise ValueError('The database process ID could not be read.')
-        paths = remote_trace._paths(conn)
-        start_time = remote_trace._start_time(remote, pid)
-        if cached and (cached['proof']['pid'] != pid or cached['proof']['start_time'] != start_time):
+            cached = copy.deepcopy(remote_trace._registry(workspace)['proofs'].get(profile_id))
+        if (not isinstance(cached, dict)
+                or cached.get('link_core') != target['link_core']
+                or cached.get('trust') != target['trust']
+                or cached.get('identity') != target['identity']
+                or not isinstance(cached.get('proof'), dict)
+                or cached['proof'].get('status') != 'proved'
+                or cached['proof'].get('pid') is None
+                or cached['proof'].get('start_time') is None):
+            return None
+        pid = remote_trace._sql_pid(conn)
+        if pid is None or pid != cached['proof']['pid']:
             raise ValueError('The proved process changed. Read host again.')
+        try:
+            start_time = remote_trace._start_time(remote, pid)
+        except remote_actions.RemoteActionRefusal as exc:
+            if exc.code == 'pid_unreadable':
+                raise ValueError('The proved process changed. Read host again.') from None
+            raise
+        if start_time != cached['proof']['start_time']:
+            raise ValueError('The proved process changed. Read host again.')
+        paths = remote_trace._paths(conn)
         return target, pid, paths, start_time
 
 
@@ -3642,7 +3649,7 @@ def _host_second_sample(conn, workspace, attached, profile_id):
             raise ValueError('The SSH session closed. Read host to open it again.')
         sample = host_metrics.take_sample(remote, pid, paths=paths)
         remote_trace._current(workspace, target)
-        current_pid, _source = remote_trace._pid(conn, remote)
+        current_pid = remote_trace._sql_pid(conn)
         if current_pid != pid or remote_trace._start_time(remote, pid) != start_time:
             raise ValueError('The database process changed between host samples.')
         return sample
@@ -3705,8 +3712,8 @@ def _report_host(conn, connection, workspace):
 def _health_host_response(conn, payload, workspace):
     """Share Health's sample window with an already open, proved SSH host.
 
-    This path never calls a session opener or galera_host.run. A saved or
-    session proof and current endpoint/key/link are required, even for Files sessions.
+    This path never calls a session opener or galera_host.run. An in-session
+    proof and current endpoint/key/link are required, even for Files sessions.
     """
     from . import health, host_metrics, host_rules, remote_trace
     interval = health._check_interval(payload.get('interval', health.DEFAULT_INTERVAL))

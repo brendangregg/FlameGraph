@@ -86,8 +86,15 @@ class HostApiTests(TraceHarness):
         self.assertFalse(self.trace_commands)
         report.assert_called_once()
 
+    def _establish_session_proof(self):
+        ready = remote_trace.readiness({'connection': self._conn_dict()}, self.workspace)
+        self.assertEqual(ready['state'], 'ready')
+        self.ro_cmds.clear()
+        self.session_opener.reset_mock()
+
     def test_health_with_session_samples_own_window_and_passes_sql_rates(self):
         self._record_proof()
+        self._establish_session_proof()
         conn = mock.Mock()
         def rows(sql):
             if 'THREAD_OS_ID' in sql:
@@ -141,6 +148,7 @@ class HostApiTests(TraceHarness):
 
     def test_report_host_spans_the_report_and_passes_sql_rates(self):
         self._record_proof()
+        self._establish_session_proof()
         conn = self._report_conn()
         samples = [{'t': 100.0, 'status': {'Questions': '10'}}, {'t': 110.0, 'status': {'Questions': '60'}}]
         with mock.patch.object(health, 'read_variables', return_value={'max_connections': '100'}), \
@@ -160,6 +168,7 @@ class HostApiTests(TraceHarness):
 
     def test_report_host_session_closing_mid_report_is_unknown_not_an_error(self):
         self._record_proof()
+        self._establish_session_proof()
         conn = self._report_conn()
         samples = [{'t': 100.0, 'status': {}}, {'t': 110.0, 'status': {}}]
         with mock.patch.object(health, 'read_variables', return_value={}), \
@@ -176,7 +185,7 @@ class HostApiTests(TraceHarness):
         with mock.patch.object(health, 'health_report', return_value={'schema_version': 'health-1.0'}):
             result = ui._health_host_response(mock.Mock(), {'connection': self._conn_dict(), 'interval': 5}, self.workspace)
         self.assertEqual(result['host']['state'], 'no_session')
-        self.assertIn('no saved same-machine proof', result['host']['reason'])
+        self.assertIn('Read host', result['host']['reason'])
         self.session_opener.assert_not_called()
         self.assertFalse(self.ro_cmds)
 

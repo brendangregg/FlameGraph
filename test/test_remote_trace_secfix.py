@@ -96,18 +96,18 @@ class RemoteTraceSecfixTests(TraceHarness):
 
     def test_s4_open_false_rechecks_pid_file_fallback_over_sftp(self):
         self.default_sql['main_pid'] = ConnectorError('performance_schema unavailable')
-        self._host_read(open_session=True)
+        explicit = self._host_read(open_session=True)
+        self.assertEqual(explicit['readiness']['proof']['pid'], 104)
         self.session_opener.reset_mock()
+        self.sftp_reads.clear()
 
-        with mock.patch.object(galera_host, 'run', side_effect=AssertionError('SSH sign-in forbidden')):
-            ok = self._host_read(open_session=False)
-        self.assertEqual(ok['readiness']['proof']['pid'], 104)
-
-        self.sftp_files['/run/mysqld/mysqld.pid'] = b'205\n'
+        # G5: automatic Refresh all (open=False) never reads @@pid_file over SFTP;
+        # without SQL THREAD_OS_ID it refuses needs_check instead of reading SFTP files.
         with mock.patch.object(galera_host, 'run', side_effect=AssertionError('SSH sign-in forbidden')):
             with self.assertRaises(remote_actions.RemoteActionRefusal) as caught:
                 self._host_read(open_session=False)
         self.assertEqual(caught.exception.code, 'needs_check')
+        self.assertNotIn('/run/mysqld/mysqld.pid', [path for path, _ in self.sftp_reads])
         self.session_opener.assert_not_called()
 
     # --- S1: post-spawn busy claim uses kill_budget_s unless bpftrace exit was seen ---

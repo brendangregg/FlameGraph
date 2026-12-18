@@ -45,7 +45,9 @@ PLAN_SCHEMA = 'remote-action-plan-1.0'
 RESULT_SCHEMA = 'remote-action-result-1.0'
 OPERATION = 'remote_service_action'
 CLUSTER_OPERATION = 'remote_cluster_action'
-HOST_CLAIM_OPERATIONS = (OPERATION, CLUSTER_OPERATION, cluster_recovery.OPERATION)
+TRACE_OPERATION = 'remote_trace'
+HOST_CLAIM_OPERATIONS = (OPERATION, CLUSTER_OPERATION, cluster_recovery.OPERATION, TRACE_OPERATION)
+_MAX_TRACE_KILL_BUDGET_S = 600
 
 ACTIONS = {
     'service_restart': {'verb': 'restart', 'label': 'Restart service', 'stopped': False},
@@ -493,6 +495,34 @@ def _policy_decision(ctx):
     return decision, typed_guard
 
 
+def _trace_claim_wait(row):
+    """Expiry window for a pending remote_trace claim: kill_budget_s + PENDING_MARGIN."""
+    target = row.get('target') if isinstance(row.get('target'), dict) else {}
+    budget = target.get('kill_budget_s')
+    if (type(budget) not in (int, float) or isinstance(budget, bool)
+            or not math.isfinite(budget) or not 0 < budget <= _MAX_TRACE_KILL_BUDGET_S):
+        budget = _MAX_TRACE_KILL_BUDGET_S
+    return budget + cluster_recovery.PENDING_MARGIN
+
+
+def _trace_claim_expired(row, now=None):
+    """True once a pending remote_trace claim passes attempted_at + kill_budget_s + PENDING_MARGIN."""
+    if row.get('operation') != TRACE_OPERATION or row.get('status', 'pending') != 'pending':
+        return False
+    attempted_at = row.get('attempted_at')
+    if not isinstance(attempted_at, str) or not attempted_at:
+        return False
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        created = datetime.datetime.fromisoformat(attempted_at.replace('Z', '+00:00'))
+        if created.utcoffset() is None:
+            return False
+        return (now - created).total_seconds() > _trace_claim_wait(row)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return False
+
+
 def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
                   galera_cluster_uuid=None, gr_group_name=None):
     """Yield pending host-command audits matching this profile, SSH/unit pair, claim, gcomm UUID, cluster scope or topology members."""
@@ -530,7 +560,10 @@ def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uu
     cluster_claim = _cluster_claim_id(
         workspace, galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
     )
+    now = datetime.datetime.now(datetime.timezone.utc)
     for row in rows:
+        if row.get('operation') == TRACE_OPERATION and _trace_claim_expired(row, now=now):
+            continue
         target = row.get('target') or {}
         if not isinstance(target, dict):
             continue
@@ -3503,20 +3536,24 @@ def acknowledge(payload, workspace):
             for row in rows:
                 row_target = row.get('target') or {}
                 spawned_at = row_target.get('spawned_at') if isinstance(row_target, dict) else None
-                wait = cluster_recovery.RUN_TIMEOUT + cluster_recovery.PENDING_MARGIN
-                if row.get('operation') in (OPERATION, CLUSTER_OPERATION):
-                    action_name = row_target.get('action') if isinstance(row_target, dict) else None
-                    ckind = row_target.get('cluster_kind') if isinstance(row_target, dict) else None
-                    is_galera = (ckind == 'galera'
-                                 or (isinstance(action_name, str) and action_name.startswith('galera_')))
-                    verify_wait = VERIFY_GALERA_TIMEOUT_S if is_galera else VERIFY_TIMEOUT_S
-                    # The last poll can start just before the verification deadline and
-                    # then make every bounded call of a poll (SEC N6).
-                    verify_poll_grace = _verify_poll_bound_s()
-                    after_report_wait = SQL_TIMEOUT + 11 * remote_service.TIMEOUT
-                    wait += verify_wait + verify_poll_grace + after_report_wait
-                if spawned_at is None:
-                    wait += cluster_recovery.PRE_SPAWN_TIMEOUT
+                if row.get('operation') == TRACE_OPERATION:
+                    wait = _trace_claim_wait(row)
+                    spawned_at = None
+                else:
+                    wait = cluster_recovery.RUN_TIMEOUT + cluster_recovery.PENDING_MARGIN
+                    if row.get('operation') in (OPERATION, CLUSTER_OPERATION):
+                        action_name = row_target.get('action') if isinstance(row_target, dict) else None
+                        ckind = row_target.get('cluster_kind') if isinstance(row_target, dict) else None
+                        is_galera = (ckind == 'galera'
+                                     or (isinstance(action_name, str) and action_name.startswith('galera_')))
+                        verify_wait = VERIFY_GALERA_TIMEOUT_S if is_galera else VERIFY_TIMEOUT_S
+                        # The last poll can start just before the verification deadline and
+                        # then make every bounded call of a poll (SEC N6).
+                        verify_poll_grace = _verify_poll_bound_s()
+                        after_report_wait = SQL_TIMEOUT + 11 * remote_service.TIMEOUT
+                        wait += verify_wait + verify_poll_grace + after_report_wait
+                    if spawned_at is None:
+                        wait += cluster_recovery.PRE_SPAWN_TIMEOUT
                 try:
                     created = datetime.datetime.fromisoformat(row['attempted_at'].replace('Z', '+00:00'))
                     started = (created if spawned_at is None

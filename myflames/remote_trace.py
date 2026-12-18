@@ -120,26 +120,47 @@ def _secrets_tuple(values):
     return tuple(seen)
 
 
-def _redact_text(text, secrets=()):
+_PARSER_TRUNCATED_CAPS = {
+    'error': 400,
+    'notes': 400,
+    'frames': 256,
+    'file': 256,
+    'label': 128,
+    'peer': 128,
+    'comm': 64,
+    'reason': 64,
+    'syscall': 64,
+    'direction': 32,
+    'op': 16,
+    'port': 16,
+}
+
+
+def _redact_text(text, secrets=(), truncated=False):
     if not isinstance(text, str):
         return text
-    items = _secrets_tuple(secrets)
-    return remote_service._safe(text, *(items or (None,)))
+    return remote_actions._redact_text(text, *_secrets_tuple(secrets), truncated=truncated)
 
 
-def _redact_value(value, secrets=(), depth=0, strict=False):
+def _redact_value(value, secrets=(), depth=0, strict=False, truncated_caps=None, parent_key=None):
     """Keep typed facts intact while redacting every free-text field."""
     if depth > 64:
         raise ValueError('Recording nesting exceeds the result limit.')
     if isinstance(value, str):
-        return _redact_text(value, secrets)
+        cap = truncated_caps.get(parent_key) if truncated_caps and parent_key else None
+        return _redact_text(value, secrets, truncated=(cap is not None and len(value) >= cap))
     if isinstance(value, dict):
-        return {key: _redact_value(item, secrets, depth + 1, strict=strict)
+        return {key: _redact_value(item, secrets, depth + 1, strict=strict,
+                                   truncated_caps=truncated_caps, parent_key=key)
                 for key, item in value.items()}
     if isinstance(value, list):
-        return [_redact_value(item, secrets, depth + 1, strict=strict) for item in value]
+        return [_redact_value(item, secrets, depth + 1, strict=strict,
+                              truncated_caps=truncated_caps, parent_key=parent_key)
+                for item in value]
     if isinstance(value, tuple):
-        return tuple(_redact_value(item, secrets, depth + 1, strict=strict) for item in value)
+        return tuple(_redact_value(item, secrets, depth + 1, strict=strict,
+                                   truncated_caps=truncated_caps, parent_key=parent_key)
+                     for item in value)
     if value is None or type(value) in (int, bool) or (type(value) is float and math.isfinite(value)):
         return value
     if strict:
@@ -180,14 +201,21 @@ def _sql(workspace, target, secrets_out=None, extra_secrets=()):
         _reraise_redacted(exc, all_secrets)
 
 
-def _pid(conn, remote, sql=None):
+def _sql_pid(conn):
+    """Read the server's main OS thread ID from SQL only (no SFTP @@pid_file read)."""
     try:
         rows = conn.query_rows(remote_service.SQL_MAIN_PID)
-        pid = remote_service._positive_pid(rows[0][0]) if len(rows) == 1 and len(rows[0]) == 1 else None
-        if pid:
-            return pid, 'performance_schema'
+        if len(rows) == 1 and len(rows[0]) == 1:
+            return remote_service._positive_pid(rows[0][0])
     except ConnectorError:
         pass
+    return None
+
+
+def _pid(conn, remote, sql=None):
+    pid = _sql_pid(conn)
+    if pid:
+        return pid, 'performance_schema'
     if sql is None:
         rows = conn.query_rows(remote_service.SQL_IDENTITY)
         sql = {'pid_file': rows[0][0]} if rows and len(rows[0]) == 4 else {}
@@ -214,7 +242,7 @@ def _start_time(remote, pid):
         _refuse('The process start time could not be read. Nothing was run.', 'pid_unreadable')
 
 
-def _prove(workspace, target, remote, conn, run_read):
+def _prove(workspace, target, remote, conn, run_read, hide=()):
     rows = conn.query_rows(remote_service.SQL_IDENTITY)
     if not rows or len(rows[0]) != 4:
         _refuse('SQL server identity is unavailable.', 'unproved')
@@ -229,12 +257,13 @@ def _prove(workspace, target, remote, conn, run_read):
     if result.get('outcome') != 'ok' or result.get('truncated'):
         _refuse('The service identity could not be read.', 'unproved')
     service = remote_service.choose_unit(target['link'].get('unit'),
-                                         remote_service.parse_show(galera_host.parse_text(result), units), pid)
+                                         remote_service.parse_show(galera_host.parse_text(result), units, hide=hide), pid)
     hostname = remote.read_small('/etc/hostname', limit=4096).decode('utf-8', 'replace').strip()
     proof = remote_service.prove(sql, service, pid, hostname, pid_source=source,
                                  ssh_user=target['ssh'].get('user'))
     if proof['status'] != 'proved':
-        _refuse('Remote management must prove this SQL server runs on this host. ' + proof['detail'], 'unproved')
+        _refuse('Remote management must prove this SQL server runs on this host. ' + _redact_text(proof['detail'], hide),
+                'unproved')
     return {'status': 'proved', 'pid': pid, 'unit': service['unit'],
             'start_time': _start_time(remote, pid)}
 
@@ -253,13 +282,22 @@ def _paths(conn):
     return result
 
 
-def _busy_until(host):
+def _busy_until(host, fingerprint=None):
     with _LOCK:
+        now = time.monotonic()
+        for key in list(_BUSY):
+            entry = _BUSY[key]
+            if not entry['active'] and now >= entry['until']:
+                del _BUSY[key]
+        matches = []
         entry = _BUSY.get(host)
-        if entry and not entry['active'] and time.monotonic() >= entry['until']:
-            del _BUSY[host]
-            entry = None
-        return entry['wall_until'] if entry else None
+        if entry is not None:
+            matches.append(entry['wall_until'])
+        if fingerprint:
+            for entry in _BUSY.values():
+                if entry.get('fingerprint') == fingerprint:
+                    matches.append(entry['wall_until'])
+        return max(matches) if matches else None
 
 
 def _readiness_dict(target, proof, ebpf, checked_at):
@@ -270,7 +308,7 @@ def _readiness_dict(target, proof, ebpf, checked_at):
     version = (ebpf.get('bpftrace') or {}).get('version')
     path = (ebpf.get('bpftrace') or {}).get('path')
     ready = bool(path and version and (root or (ebpf.get('sudo') or {}).get('status') == 'allowed'))
-    busy = _busy_until(target['host_key'])
+    busy = _busy_until(target['host_key'], target['trust']['fingerprint'])
     return {'state': 'busy' if busy else 'ready' if ready else 'unavailable',
             'reason': 'A recording is still active on this SSH host.' if busy else None if ready else
                       'bpftrace and passwordless sudo must be ready before recording.',
@@ -285,7 +323,8 @@ def _readiness_dict(target, proof, ebpf, checked_at):
 def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
     from . import host_metrics
     all_secrets = _secrets_tuple(extra_secrets) + _secrets_tuple(secret)
-    proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret)), all_secrets)
+    proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret), hide=all_secrets),
+                          all_secrets)
     _current(workspace, target)
     ebpf = _redact_value(host_metrics.readiness(remote, _runner(workspace, target, secret)), all_secrets)
     root = target['ssh'].get('user') == 'root'
@@ -301,7 +340,7 @@ def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
 
 def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
     """Reuse the proof and eBPF readiness from the last explicit check without
-    calling galera_host.run. Rechecks PID and start time over SQL and SFTP."""
+    calling galera_host.run. Rechecks PID from SQL and start time over SFTP."""
     with _LOCK:
         cached = copy.deepcopy(_registry(workspace)['proofs'].get(target['profile_id']))
     if (not isinstance(cached, dict)
@@ -316,7 +355,7 @@ def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
             or not isinstance(cached.get('checked_at'), str)
             or not cached['checked_at']):
         _refuse('Read host to check this host again.', 'needs_check')
-    pid, _source = _pid(conn, remote)
+    pid = _sql_pid(conn)
     if pid is None or pid != cached['proof']['pid']:
         _refuse('Read host to check this host again.', 'needs_check')
     try:
@@ -336,11 +375,12 @@ def readiness(payload, workspace):
     from . import host_metrics
     _check(payload, 'readiness')
     known = []
-    try:
-        target = _target(workspace, payload['connection'])
-        session_pw = target['connection'].get('password')
+    if isinstance(payload.get('connection'), dict):
+        session_pw = payload['connection'].get('password')
         if isinstance(session_pw, str) and session_pw:
             known.append(session_pw)
+    try:
+        target = _target(workspace, payload['connection'])
         # Readiness is read on view open and refresh: never a sign-in.
         with host_metrics.session_for(workspace.store, target['profile_id']) as remote:
             if remote is None:
@@ -371,18 +411,19 @@ def host(payload, workspace):
         _refuse('open must be true or false.', 'invalid_request')
     interval = _check_interval(payload['interval'])
     known = []
-    target = _target(workspace, payload['connection'])
-    session_pw = target['connection'].get('password')
-    if isinstance(session_pw, str) and session_pw:
-        known.append(session_pw)
-    secret = remote_service._secret(target['ssh'])
-    if secret:
-        known.append(secret)
-    _current(workspace, target)
+    if isinstance(payload.get('connection'), dict):
+        session_pw = payload['connection'].get('password')
+        if isinstance(session_pw, str) and session_pw:
+            known.append(session_pw)
     # Each host sample takes its own SSH lease and the wait holds none, so
     # File transfer on the same SSH connection is never blocked for the
     # window. The SQL context spans the window, as Health's does.
     try:
+        target = _target(workspace, payload['connection'])
+        secret = remote_service._secret(target['ssh'])
+        if secret:
+            known.append(secret)
+        _current(workspace, target)
         with _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
             with host_metrics.session_for(workspace.store, target['profile_id'], open_new=payload['open']) as remote:
                 if remote is None:
@@ -489,14 +530,15 @@ def plan(payload, workspace):
         _refuse('Unknown recording catalog id.', 'invalid_catalog')
     registry = _registry(workspace)
     known = []
-    target = _target(workspace, payload['connection'])
-    session_pw = target['connection'].get('password')
-    if isinstance(session_pw, str) and session_pw:
-        known.append(session_pw)
-    secret = remote_service._secret(target['ssh'])
-    if secret:
-        known.append(secret)
+    if isinstance(payload.get('connection'), dict):
+        session_pw = payload['connection'].get('password')
+        if isinstance(session_pw, str) and session_pw:
+            known.append(session_pw)
     try:
+        target = _target(workspace, payload['connection'])
+        secret = remote_service._secret(target['ssh'])
+        if secret:
+            known.append(secret)
         with _plan_session(workspace, target) as remote, \
                 _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
             ready = _readiness(workspace, target, remote, conn, secret, known)
@@ -578,9 +620,7 @@ def run(payload, workspace):
             audit.connection = {k: v for k, v in target['ctx']['route'].items() if k != 'password'}
             audit.safety = target['ctx']['safety']
             registry['tokens'].check(token, OPERATION, target['identity'], pre['details'])
-            for key in tuple(_BUSY):
-                _busy_until(key)
-            if target['host_key'] in _BUSY or len(_BUSY) >= 2:
+            if _busy_until(target['host_key'], target['trust']['fingerprint']) is not None or len(_BUSY) >= 2:
                 _refuse('A recording is already active on this host, or two recordings are active.', 'busy')
             if len(registry['jobs']) >= MAX_RESULTS:
                 _refuse('Delete an old recording before starting another.', 'capacity')
@@ -594,8 +634,20 @@ def run(payload, workspace):
                               'options': pre['details']['options'], 'created_at': _iso(), 'started_at': None,
                               'finished_at': None, 'result': None, 'context': None, 'message': None,
                               'saved': False, 'audit_id': None}}
-            _BUSY[target['host_key']] = {'active': True, 'until': 0, 'wall_until': time.time()}
+            _BUSY[target['host_key']] = {
+                'active': True, 'until': 0, 'wall_until': time.time(),
+                'fingerprint': target['trust']['fingerprint'],
+            }
             registry['jobs'][key] = job
+        # Reject another process's non-expired recording on the same host-key
+        # fingerprint even under a distinct saved SSH connection name.
+        fingerprint = target['trust']['fingerprint']
+        for row in workspace.store.audit_records(status='pending'):
+            if (row.get('operation') == OPERATION
+                    and not remote_actions._trace_claim_expired(row)
+                    and isinstance(row.get('target'), dict)
+                    and row['target'].get('host_key_fingerprint') == fingerprint):
+                _refuse('A recording is already active on this host.', 'busy')
         # Use the existing remote-action audit claim, including pending-command
         # exclusion. An audit failure refuses before launching the worker.
         audit.password = remote_service._secret(target['ssh'])
@@ -663,7 +715,7 @@ def _context_compare(first, second, duration):
 
 def _safe_result(value, secret, depth=0):
     """Keep typed facts intact while redacting every free-text parser field."""
-    return _redact_value(value, secret, depth=depth, strict=True)
+    return _redact_value(value, secret, depth=depth, strict=True, truncated_caps=_PARSER_TRUNCATED_CAPS)
 
 
 def _execute(workspace, job, audit):
@@ -695,7 +747,8 @@ def _execute(workspace, job, audit):
                 if event.is_set():
                     _refuse('Cancelled before SSH started; nothing was run.', 'cancelled')
                 _current(workspace, target)
-                proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret, event)),
+                proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret, event),
+                                             hide=known),
                                       known)
                 if proof != details['proof']:
                     _refuse('The PID or its start time changed. Review again; nothing was run.', 'pid_changed')
@@ -755,14 +808,19 @@ def _execute(workspace, job, audit):
                 if result.get('outcome') == 'error' and result.get('output'):
                     # bpftrace exited non-zero: its own compile or attach
                     # error (stderr, merged by the transport) says why.
-                    # Parsed like any result, so it is redacted the same way.
+                    # Redact before parsing so secrets straddling parser caps
+                    # or containing terminal escapes are gone first.
                     confirmed_exit = True
-                    detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], galera_host.parse_text(result),
+                    safe_output = _redact_text(result.get('output') or '', known,
+                                               truncated=bool(result.get('truncated')))
+                    detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
                                                              details['version']), known)
                     if isinstance(detail, dict) and isinstance(detail.get('error'), str) and detail['error']:
                         message = detail['error']
             else:
-                parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], galera_host.parse_text(result),
+                safe_output = _redact_text(result.get('output') or '', known,
+                                           truncated=bool(result.get('truncated')))
+                parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
                                                         details['version']), known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
@@ -795,6 +853,12 @@ def _execute(workspace, job, audit):
                 known.append(saved_pw)
         except Exception:
             pass
+        try:
+            ssh_secret = remote_service._secret(target['ssh'])
+            if isinstance(ssh_secret, str) and ssh_secret and ssh_secret not in known:
+                known.append(ssh_secret)
+        except Exception:
+            pass
         state = 'cancelled' if event.is_set() else 'failed'
         message = (CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.') \
             if event.is_set() else _redact_text(str(exc), known)
@@ -820,9 +884,11 @@ def _execute(workspace, job, audit):
 def cancel(payload, workspace):
     job = _job(payload, workspace, 'cancel')
     with _LOCK:
+        target = job['pre']['target']
+        fp = (target.get('trust') or {}).get('fingerprint')
         if job['public']['state'] not in ('planned', 'running', 'resolving'):
             result = _view(job)
-            busy = _busy_until(job['pre']['target']['host_key']) if job.get('spawned') else None
+            busy = _busy_until(target['host_key'], fp) if job.get('spawned') else None
             result['busy_until'] = _iso(busy) if busy is not None else None
             return result
         job['event'].set()
@@ -830,8 +896,10 @@ def cancel(payload, workspace):
     if worker is not None:
         worker.join(3)
     with _LOCK:
+        target = job['pre']['target']
+        fp = (target.get('trust') or {}).get('fingerprint')
         result = _view(job)
-        busy = _busy_until(job['pre']['target']['host_key']) if job['spawned'] else None
+        busy = _busy_until(target['host_key'], fp) if job['spawned'] else None
         result['busy_until'] = _iso(busy) if busy is not None else None
         if worker is None or worker.is_alive():
             result['message'] = 'Stop requested; waiting for the local SSH process to end.'
