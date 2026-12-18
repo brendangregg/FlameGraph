@@ -78,6 +78,8 @@ BASE_HOST_JSON = """
   "threads_truncated": false,
   "rss_anon_bytes": 4294967296,
   "rss_file_bytes": 52428800,
+  "rss_shmem_bytes": 0,
+  "vm_rss_bytes": 4347396096,
   "swap_bytes": 0,
   "oom_score_adj": 0,
   "cgroup": "/system.slice/mysql.service",
@@ -134,6 +136,8 @@ BASE_HOST_JSON = """
   "available_bytes": 2147483648,
   "swap_total_bytes": 2147479552,
   "swap_free_bytes": 2147479552,
+  "swap_in_pages": 0,
+  "swap_out_pages": 0,
   "swap_in_per_s": 0.0,
   "swap_out_per_s": 0.0,
   "major_faults_per_s": 0.2,
@@ -177,14 +181,26 @@ BASE_HOST_JSON = """
   "version": 2,
   "cpu": {
    "periods_per_s": 10.0,
+   "throttled_periods": 0,
+   "throttled_usec": 0,
    "throttled_periods_per_s": 0.0,
    "throttled_ms_per_s": 0.0,
-   "max": null
+   "max": null,
+   "max_state": "unlimited",
+   "max_source": null,
+   "unknown_levels": [],
+   "ancestors": []
   },
   "memory": {
    "current_bytes": 4400000000,
    "max_bytes": null,
+   "max_state": "unlimited",
+   "max_source": null,
+   "max_unknown_levels": [],
    "high_bytes": null,
+   "high_state": "unlimited",
+   "high_source": null,
+   "high_unknown_levels": [],
    "events": {
     "oom": 0,
     "oom_kill": 0,
@@ -268,10 +284,6 @@ BASE_HOST_JSON = """
   {
    "path": "/proc/1234/io",
    "reason": "permission"
-  },
-  {
-   "path": "/sys/fs/cgroup/system.slice/mysql.service/cpu.max",
-   "reason": "missing"
   }
  ],
  "notes": []
@@ -552,17 +564,21 @@ class HostRulesContractTests(unittest.TestCase):
         self.assertEqual(d_ok["status"], "ok")
 
         h_watch = make_host()
+        h_watch["memory"]["swap_out_pages"] = 45
         h_watch["memory"]["swap_out_per_s"] = 4.5
         d_watch = by_key(host_rules.host_family(h_watch)["diagnostics"])["swap_activity"]
         self.assertEqual(d_watch["status"], "watch")
 
         h_bidi = make_host()
+        h_bidi["memory"]["swap_in_pages"] = 120
+        h_bidi["memory"]["swap_out_pages"] = 80
         h_bidi["memory"]["swap_in_per_s"] = 12.0
         h_bidi["memory"]["swap_out_per_s"] = 8.0
         d_bidi = by_key(host_rules.host_family(h_bidi)["diagnostics"])["swap_activity"]
         self.assertEqual(d_bidi["status"], "watch")
 
         h_unk = make_host()
+        h_unk["memory"]["swap_in_pages"] = None
         h_unk["memory"]["swap_in_per_s"] = None
         h_unk["unreadable"].append({"path": "/proc/vmstat", "reason": "missing"})
         d_unk = by_key(host_rules.host_family(h_unk)["diagnostics"])["swap_activity"]
@@ -579,8 +595,10 @@ class HostRulesContractTests(unittest.TestCase):
         self.assertEqual(d_watch["status"], "watch")
 
         h_unk = make_host()
+        h_unk["mysqld"]["vm_rss_bytes"] = None
         h_unk["mysqld"]["rss_anon_bytes"] = None
         h_unk["mysqld"]["rss_file_bytes"] = None
+        h_unk["mysqld"]["rss_shmem_bytes"] = None
         h_unk["unreadable"].append({"path": "/proc/1234/status", "reason": "permission"})
         d_unk = by_key(host_rules.host_family(h_unk)["diagnostics"])["mysqld_rss"]
         self.assertEqual(d_unk["status"], "unknown")
@@ -592,6 +610,8 @@ class HostRulesContractTests(unittest.TestCase):
         self.assertEqual(d_ok["status"], "ok")
 
         h_watch = make_host()
+        h_watch["cgroup"]["cpu"]["throttled_periods"] = 30
+        h_watch["cgroup"]["cpu"]["throttled_usec"] = 1200000
         h_watch["cgroup"]["cpu"]["throttled_periods_per_s"] = 3.0
         h_watch["cgroup"]["cpu"]["throttled_ms_per_s"] = 120.0
         d_watch = by_key(host_rules.host_family(h_watch)["diagnostics"])["cgroup_cpu_throttling"]
@@ -601,6 +621,8 @@ class HostRulesContractTests(unittest.TestCase):
         # host_metrics' cpu.max shape is stated as CPUs, never as a raw dict.
         h_quota = make_host()
         h_quota["cgroup"]["cpu"]["max"] = {"quota_us": 150000, "period_us": 100000, "cpus": 1.5}
+        h_quota["cgroup"]["cpu"]["max_state"] = "limit"
+        h_quota["cgroup"]["cpu"]["max_source"] = "/system.slice/mysql.service"
         d_quota = by_key(host_rules.host_family(h_quota)["diagnostics"])["cgroup_cpu_throttling"]
         quota = [n for n in d_quota["numbers"] if n["key"] == "cpu_max"][0]
         self.assertEqual((quota["value"], quota["unit"]), (1.5, "CPUs"))
@@ -608,6 +630,8 @@ class HostRulesContractTests(unittest.TestCase):
         self.assertNotIn("{", json.dumps(d_quota["verdict"]))
 
         h_unk = make_host()
+        h_unk["cgroup"]["cpu"]["throttled_periods"] = None
+        h_unk["cgroup"]["cpu"]["throttled_usec"] = None
         h_unk["cgroup"]["cpu"]["throttled_periods_per_s"] = None
         h_unk["unreadable"].append({"path": "/sys/fs/cgroup/system.slice/mysql.service/cpu.stat", "reason": "missing"})
         d_unk = by_key(host_rules.host_family(h_unk)["diagnostics"])["cgroup_cpu_throttling"]
@@ -620,12 +644,16 @@ class HostRulesContractTests(unittest.TestCase):
 
         h_watch = make_host()
         h_watch["cgroup"]["memory"]["high_bytes"] = 4 * (1 << 30)
+        h_watch["cgroup"]["memory"]["high_state"] = "limit"
+        h_watch["cgroup"]["memory"]["high_source"] = "/system.slice/mysql.service"
         h_watch["cgroup"]["memory"]["events"]["high"] = 5
         d_watch = by_key(host_rules.host_family(h_watch)["diagnostics"])["cgroup_memory_limit"]
         self.assertEqual(d_watch["status"], "watch")
 
         h_prob = make_host()
         h_prob["cgroup"]["memory"]["max_bytes"] = 4 * (1 << 30)
+        h_prob["cgroup"]["memory"]["max_state"] = "limit"
+        h_prob["cgroup"]["memory"]["max_source"] = "/system.slice/mysql.service"
         h_prob["cgroup"]["memory"]["events"]["max"] = 2
         d_prob = by_key(host_rules.host_family(h_prob)["diagnostics"])["cgroup_memory_limit"]
         self.assertEqual(d_prob["status"], "problem")
@@ -757,6 +785,8 @@ class HostRulesContractTests(unittest.TestCase):
         # Global buffers alone exceed cgroup memory.max -> watch, not an OOM prediction.
         h_cg = make_host()
         h_cg["cgroup"]["memory"]["max_bytes"] = 3 * (1 << 30)
+        h_cg["cgroup"]["memory"]["max_state"] = "limit"
+        h_cg["cgroup"]["memory"]["max_source"] = "/system.slice/mysql.service"
         d_prob = by_key(host_rules.cross_checks(h_cg, sql))["memory_budget_vs_host"]
         self.assertEqual(d_prob["status"], "watch")
         self.assertIn("cgroup memory.max", d_prob["verdict"])
@@ -773,6 +803,8 @@ class HostRulesContractTests(unittest.TestCase):
 
         # Unknown when memory.max is unreadable.
         h_unk = make_host()
+        h_unk["cgroup"]["memory"]["max_state"] = "unknown"
+        h_unk["cgroup"]["memory"]["max_unknown_levels"] = ["/system.slice/mysql.service"]
         h_unk["unreadable"].append({"path": "/sys/fs/cgroup/system.slice/mysql.service/memory.max", "reason": "permission"})
         d_unk = by_key(host_rules.cross_checks(h_unk, sql))["memory_budget_vs_host"]
         self.assertEqual(d_unk["status"], "unknown")

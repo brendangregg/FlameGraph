@@ -203,17 +203,19 @@ RULES = {
     "swap_activity": {
         "title": "Swap in and out rates",
         "rule": (
-            "ok at 0 pages/s; info (context) when swap_in_per_s > 0 alone; "
-            "watch when swap_out_per_s > 0 or when both swap_in_per_s > 0 and swap_out_per_s > 0"
+            "ok when swap_in_pages == 0 and swap_out_pages == 0; info (context) when swap_in_pages > 0 alone; "
+            "watch when swap_out_pages > 0 or when both swap_in_pages > 0 and swap_out_pages > 0"
         ),
         "why": (
             "Paging anonymous database memory to swap (pswpout) and faulting it back in from disk (pswpin) adds disk "
             "latency to memory accesses and can stall InnoDB threads."
         ),
         "caveat": (
-            "Cold anonymous pages can be paged out under vm.swappiness > 0, and short bursts of swapping in and out "
-            "during a window can be harmless; swap-in alone provides context on previously swapped pages returning to "
-            "RAM. If swap is disabled (swap_total_bytes = 0), rates are 0/s but the host has no swap buffer before OOM."
+            "Activity is decided on raw window page deltas (pswpin and pswpout) so single-page events are not hidden "
+            "when per-second rates round to 0.0/s. Cold anonymous pages can be paged out under vm.swappiness > 0, and "
+            "short bursts of swapping in and out during a window can be harmless; swap-in alone provides context on "
+            "previously swapped pages returning to RAM. If swap is disabled (swap_total_bytes = 0), deltas are 0 but "
+            "the host has no swap buffer before OOM."
         ),
         "source": (
             "Linux kernel Documentation/filesystems/proc.rst (/proc/vmstat pswpin/pswpout, /proc/meminfo SwapTotal), "
@@ -225,46 +227,68 @@ RULES = {
         "title": "mysqld resident memory and swap",
         "rule": "watch when mysqld VmSwap > 0; no threshold on RSS itself",
         "why": (
-            "RssAnon tracks anonymous heap and buffer allocations resident in RAM, RssFile tracks file-backed pages, "
-            "and VmSwap shows anonymous mysqld pages currently paged out to swap."
+            "VmRSS is the total resident memory (RssAnon + RssFile + RssShmem): RssAnon tracks resident anonymous "
+            "memory, RssFile tracks file-backed pages, RssShmem tracks resident shared memory (SysV shared memory, "
+            "tmpfs mappings, and shared anonymous mappings), and VmSwap tracks anonymous private pages paged out to "
+            "swap (excluding shmem swap)."
         ),
         "caveat": (
             "RSS accounting in /proc/<pid>/status is updated asynchronously for scalability (proc.rst), and "
-            "VmSwap may be omitted if swap is disabled in the kernel. Compare RSS against RAM or cgroup limits in "
-            "the memory budget cross-check."
+            "VmSwap may be omitted if swap is disabled in the kernel. When VmRSS is null, total RSS is summed only "
+            "when RssAnon, RssFile, and RssShmem are all known; a missing component is never treated as zero. Compare "
+            "RSS against RAM or cgroup limits in the memory budget cross-check."
         ),
-        "source": "Linux kernel Documentation/filesystems/proc.rst and proc_pid_status(5) (RssAnon, RssFile, VmSwap, oom_score_adj).",
+        "source": (
+            "Linux kernel refs/linux/Documentation_filesystems_proc.rst:257-270 and "
+            "proc_pid_status(5):199-235,260-264 (VmRSS, RssAnon, RssFile, RssShmem, VmSwap, oom_score_adj)."
+        ),
         "settings": ["vm.swappiness"],
     },
     "cgroup_cpu_throttling": {
         "title": "cgroup CPU throttling",
-        "rule": "ok when throttled periods/s == 0; watch when throttled_periods_per_s > 0 or throttled_ms_per_s > 0",
+        "rule": (
+            "ok when leaf and ancestor throttled_periods == 0 and throttled_usec == 0; "
+            "watch when raw leaf or ancestor throttled_periods > 0 or throttled_usec > 0"
+        ),
         "why": (
-            "When mysqld runs inside a cgroup with a CPU bandwidth quota (cpu.max), exhausting the quota pauses all "
-            "threads in the cgroup until the next period."
+            "When mysqld runs inside a cgroup with a CPU bandwidth quota (cpu.max) on its cgroup or any ancestor "
+            "closer to the root, exhausting the quota pauses all threads in that subtree until the next period. "
+            "cpu.stat nr_throttled and throttled_usec are non-hierarchical and exclude throttling inherited from "
+            "ancestor cgroups."
         ),
         "caveat": (
-            "cpu.max is often absent or set to 'max' when no CPU quota is enforced; cpu.stat still records zero "
-            "throttling. Kernel cgroup v2 documentation defines no separate problem cutoff above zero throttling."
+            "Any throttling is decided on raw deltas (throttled_periods, throttled_usec), never rounded rates. "
+            "cpu.max may be absent when the CPU controller is not enabled in the parent's cgroup.subtree_control, or "
+            "set to 'max' (unlimited), which differs from an unreadable cpu.max (unknown). Kernel cgroup v2 "
+            "documentation defines no separate problem cutoff above zero throttling."
         ),
-        "source": "Linux kernel Documentation/admin-guide/cgroup-v2.rst (cpu.stat nr_throttled, throttled_usec, cpu.max).",
+        "source": (
+            "Linux kernel refs/linux/Documentation_admin-guide_cgroup-v2.rst:134-141,455-490,1154-1165,1214-1224 "
+            "(hierarchical restrictions, subtree_control, non-hierarchical cpu.stat, cpu.max)."
+        ),
         "settings": [],
     },
     "cgroup_memory_limit": {
         "title": "cgroup memory limit",
         "rule": (
-            "ok when below limits (or no cgroup limit set); watch when memory.events high > 0 or usage >= memory.high; "
-            "problem when memory.events max > 0 or usage >= memory.max"
+            "ok when below effective limits and memory.events max/high == 0 (or states unlimited with zero events); "
+            "watch when memory.events high > 0 or usage >= effective memory.high; "
+            "problem when memory.events max > 0 or usage >= effective memory.max"
         ),
         "why": (
-            "cgroup v2 memory.high throttles processes with direct memory reclaim; reaching memory.max stops "
-            "allocations and triggers the cgroup OOM killer."
+            "cgroup v2 limits are hierarchical and restrictions set by ancestor cgroups cannot be overridden: the "
+            "effective memory.high and memory.max are the tightest finite values across the leaf and its ancestors. "
+            "memory.high throttles processes with direct reclaim; memory.max invokes the cgroup OOM killer."
         ),
         "caveat": (
-            "memory.events counters ('high' and 'max') are cumulative since the cgroup was created, not per window. "
-            "When memory.max and memory.high are 'max' (null), host RAM is the only limit."
+            "memory.events counters ('high' and 'max') are cumulative since cgroup creation and hierarchical over "
+            "descendants. Unreadable limit files or null memory.events keys are reported as unknown rather than "
+            "unlimited or zero."
         ),
-        "source": "Linux kernel Documentation/admin-guide/cgroup-v2.rst (memory.current, memory.high, memory.max, memory.events).",
+        "source": (
+            "Linux kernel refs/linux/Documentation_admin-guide_cgroup-v2.rst:134-141,455-490,1328-1333,1381-1390,"
+            "1407-1415,1499-1527 (hierarchical limits, subtree_control, memory.current, memory.high, memory.max, memory.events)."
+        ),
         "settings": [],
     },
     "oom_kills": {
@@ -275,10 +299,14 @@ RULES = {
             "processes in the cgroup terminated by any OOM killer."
         ),
         "caveat": (
-            "memory.events counts are cumulative for the cgroup lifetime, not only the sample window, and exclude "
-            "system-wide OOM kills outside mysqld's cgroup (recorded in the kernel log)."
+            "memory.events counts are cumulative for the cgroup lifetime and hierarchical over descendants, not only "
+            "the sample window, and exclude system-wide OOM kills outside mysqld's cgroup (recorded in the kernel "
+            "log). Null event keys are unknown, never zero."
         ),
-        "source": "Linux kernel Documentation/admin-guide/cgroup-v2.rst (memory.events oom and oom_kill); proc(5) (oom_score_adj).",
+        "source": (
+            "Linux kernel refs/linux/Documentation_admin-guide_cgroup-v2.rst:1499-1508,1529-1539 "
+            "(memory.events oom and oom_kill); proc(5) (oom_score_adj)."
+        ),
         "settings": [],
     },
     "disk_free_space": {
@@ -363,24 +391,27 @@ RULES = {
     "memory_budget_vs_host": {
         "title": "Memory sizing estimate vs host limit",
         "rule": (
-            "ok when the sizing estimate is <= host limit, with the stated omissions; watch when it exceeds the limit"
+            "ok when the sizing estimate is <= effective memory limit (host RAM or tighter cgroup memory.max / "
+            "memory.high), with the stated omissions; watch when it exceeds the limit"
         ),
         "why": (
             "Sums configured global buffers (InnoDB buffer pool, redo log buffer, key buffer, plus MariaDB Aria/query "
             "cache or MySQL TempTable RAM cap) plus one instance of each per-session buffer times max_connections. "
-            "This sizing estimate is not an upper bound and does not prove headroom; it is compared with host RAM or "
-            "cgroup memory.max."
+            "This sizing estimate is not an upper bound and does not prove headroom; it is compared with the tightest "
+            "known limit among host RAM, effective cgroup memory.max, and effective cgroup memory.high."
         ),
         "caveat": (
             "It leaves out several join or sort buffers per query, TempTable mmap, and other server memory. "
-            "It is not measured usage or proof of headroom."
+            "It is not measured usage or proof of headroom. When cgroup memory limits cannot be read (unknown), "
+            "host RAM is shown for comparison without returning ok."
         ),
         "source": (
             "server_checks._memory_budget; MySQL 8.4 Manual (How MySQL Uses Memory); mysql-server 9.7.0 "
             "sql/sql_connect.cc:629-630 and sql-common/net_serv.cc:159; mariadb-server 13.0.1 "
             "sql/sql_connect.cc:1157 and sql-common/net_serv.cc:159; "
             "M/sql/binlog.cc:1158-1160, M/sql/sys_vars.cc:5188-5215; Ma/storage/innobase/log/log0log.cc:358-368; "
-            "Linux Documentation/admin-guide/cgroup-v2.rst (memory.max)."
+            "Linux refs/linux/Documentation_admin-guide_cgroup-v2.rst:134-141,455-490,1381-1390,1407-1415 "
+            "(hierarchical memory.high, memory.max)."
         ),
         "settings": [
             "innodb_buffer_pool_size",
@@ -925,24 +956,127 @@ def _check_memory_available(host):
     )
 
 
+def _fxa_mysqld_rss_total(mysqld):
+    """Return (total_bytes, from_vmrss) per proc_pid_status(5) VmRSS rules."""
+    vm_rss = _num(mysqld.get("vm_rss_bytes"))
+    if vm_rss is not None:
+        return vm_rss, True
+    anon = _num(mysqld.get("rss_anon_bytes"))
+    file_rss = _num(mysqld.get("rss_file_bytes"))
+    shmem = _num(mysqld.get("rss_shmem_bytes"))
+    if anon is not None and file_rss is not None and shmem is not None:
+        return anon + file_rss + shmem, False
+    return None, False
+
+
+def _fxa_format_path_list(paths, max_items=4):
+    """Deduplicate and sanitize untrusted cgroup paths for diagnostic text."""
+    cleaned = []
+    for p in paths or ():
+        txt = _safe_text(p)
+        if txt and txt not in cleaned:
+            cleaned.append(txt)
+    if not cleaned:
+        return ""
+    if len(cleaned) <= max_items:
+        return ", ".join(cleaned)
+    return "%s (+%d more)" % (", ".join(cleaned[:max_items]), len(cleaned) - max_items)
+
+
+def _fxa_limit_source_note(source, cg_path):
+    """Describe which cgroup sets an effective limit, noting ancestors."""
+    if source and cg_path and source != cg_path:
+        return "set by ancestor cgroup %s" % source
+    if source:
+        return "at %s" % source
+    return ""
+
+
+def _fxa_cgroup_limit_state(cg_mem, prefix, host, file_name):
+    """Resolve (bytes, state, source, unknown_levels) for memory.max or memory.high."""
+    val = _num(cg_mem.get(prefix + "_bytes"))
+    raw_state = cg_mem.get(prefix + "_state")
+    source = _safe_text(cg_mem.get(prefix + "_source") or "")
+    unknown_levels = []
+    for p in cg_mem.get(prefix + "_unknown_levels") or ():
+        txt = _safe_text(p)
+        if txt and txt not in unknown_levels:
+            unknown_levels.append(txt)
+    if raw_state in ("limit", "unlimited", "unknown"):
+        state = raw_state
+    else:
+        state = "limit" if val is not None else "unknown"
+    if state == "limit" and val is None:
+        state = "unknown"
+    unreadable = _unreadable_entries(host, (file_name,))
+    if unreadable and state == "unlimited":
+        state = "unknown"
+    if unreadable:
+        for entry in unreadable:
+            p = _safe_text(entry.get("path") or "")
+            if p and p not in unknown_levels:
+                unknown_levels.append(p)
+    return val, state, source, unknown_levels
+
+
 def _check_swap_activity(host):
     key = "swap_activity"
     mem = _dict(_dict(host).get("memory"))
     swap_in = _num(mem.get("swap_in_per_s"))
     swap_out = _num(mem.get("swap_out_per_s"))
+    has_raw = ("swap_in_pages" in mem) or ("swap_out_pages" in mem)
+    raw_in = _num(mem.get("swap_in_pages")) if has_raw else None
+    raw_out = _num(mem.get("swap_out_pages")) if has_raw else None
     swap_total = _num(mem.get("swap_total_bytes"))
     swap_free = _num(mem.get("swap_free_bytes"))
     faults = _num(mem.get("major_faults_per_s"))
     settings = [_kernel_setting(host, "vm.swappiness")]
-    sources = ("memory.swap_in_per_s", "memory.swap_out_per_s", "/proc/vmstat", "/proc/meminfo")
+    sources = (
+        "memory.swap_in_pages",
+        "memory.swap_out_pages",
+        "memory.swap_in_per_s",
+        "memory.swap_out_per_s",
+        "/proc/vmstat",
+        "/proc/meminfo",
+    )
     if swap_in is None or swap_out is None:
-        return _unknown_diag(
-            key, host, ("/proc/vmstat", "/proc/meminfo"), "Swap in/out page rates were not reported.", sources, settings=settings
-        )
-    numbers = [
-        health._number_item("swap_in_per_s", "Pages swapped in", swap_in, "/s"),
-        health._number_item("swap_out_per_s", "Pages swapped out", swap_out, "/s"),
-    ]
+        if not (has_raw and raw_out is not None and raw_out > 0):
+            return _unknown_diag(
+                key, host, ("/proc/vmstat", "/proc/meminfo"), "Swap in/out page rates were not reported.", sources, settings=settings
+            )
+    if has_raw and (raw_in is None or raw_out is None):
+        if raw_out is None or raw_out <= 0:
+            missing = []
+            if raw_in is None:
+                missing.append("swap_in_pages")
+            if raw_out is None:
+                missing.append("swap_out_pages")
+            numbers = []
+            if swap_in is not None:
+                numbers.append(health._number_item("swap_in_per_s", "Pages swapped in", swap_in, "/s"))
+            if swap_out is not None:
+                numbers.append(health._number_item("swap_out_per_s", "Pages swapped out", swap_out, "/s"))
+            unreadable = _unreadable_text(host, ("/proc/vmstat",), "", exact=())
+            verdict = "Swap page delta (%s) was not reported (unknown)." % ", ".join(missing)
+            if unreadable:
+                verdict += " " + unreadable
+            return health._diagnostic(
+                key,
+                RULES[key]["title"],
+                "unknown",
+                "Unknown (%s missing)" % ", ".join(missing),
+                verdict,
+                RULES[key]["why"] + " " + RULES[key]["caveat"],
+                "Not judged: missing raw swap delta (%s)." % ", ".join(missing),
+                numbers=numbers,
+                settings=settings,
+                sources=sources,
+            )
+    numbers = []
+    if swap_in is not None:
+        numbers.append(health._number_item("swap_in_per_s", "Pages swapped in", swap_in, "/s"))
+    if swap_out is not None:
+        numbers.append(health._number_item("swap_out_per_s", "Pages swapped out", swap_out, "/s"))
     if swap_total is not None:
         numbers.append(health._number_item("swap_total_bytes", "Configured swap", swap_total, "B"))
     if swap_free is not None and swap_total:
@@ -950,14 +1084,29 @@ def _check_swap_activity(host):
         numbers.append(health._number_item("swap_used_bytes", "Swap space in use", used_swap, "B"))
     if faults is not None:
         numbers.append(health._number_item("major_faults_per_s", "Major page faults", faults, "/s"))
-    total_rate = swap_in + swap_out
-    if swap_in > 0 and swap_out > 0:
+    total_rate = (swap_in + swap_out) if (swap_in is not None and swap_out is not None) else None
+    in_disp = _count_text(_round(swap_in, 2)) if swap_in is not None else "unknown"
+    out_disp = _count_text(_round(swap_out, 2)) if swap_out is not None else "unknown"
+    if has_raw:
+        in_active = raw_in is not None and raw_in > 0
+        out_active = raw_out is not None and raw_out > 0
+    else:
+        in_active = swap_in > 0
+        out_active = swap_out > 0
+    if in_active and out_active:
         status = "watch"
-        headline = "%s in/s, %s out/s" % (_count_text(_round(swap_in, 2)), _count_text(_round(swap_out, 2)))
-        verdict = "Swapping in and out during the window (%s pages/s in, %s pages/s out)." % (
-            _count_text(_round(swap_in, 2)),
-            _count_text(_round(swap_out, 2)),
-        )
+        headline = "%s in/s, %s out/s" % (in_disp, out_disp)
+        if has_raw:
+            verdict = "Swapping in and out during the window (%s page%s in, %s page%s out; %s pages/s in, %s pages/s out)." % (
+                _count_text(raw_in),
+                "" if raw_in == 1 else "s",
+                _count_text(raw_out),
+                "" if raw_out == 1 else "s",
+                in_disp,
+                out_disp,
+            )
+        else:
+            verdict = "Swapping in and out during the window (%s pages/s in, %s pages/s out)." % (in_disp, out_disp)
         rec = {
             "text": "Check the memory budget cross-check, mysqld VmSwap, and memory PSI; lower innodb_buffer_pool_size or "
                     "per-session limits if memory pressure persists.",
@@ -965,28 +1114,43 @@ def _check_swap_activity(host):
                       "paging indicates memory pressure. Disabling swap completely removes the buffer before OOM; "
                       "prefer sizing memory budgets inside RAM and keeping vm.swappiness low (for example 1).",
         }
-    elif swap_out > 0:
+    elif out_active:
         status = "watch"
-        headline = "%s in/s, %s out/s" % (_count_text(_round(swap_in, 2)), _count_text(_round(swap_out, 2)))
-        verdict = "Swap-out activity observed (%s pages/s in, %s pages/s out)." % (
-            _count_text(_round(swap_in, 2)),
-            _count_text(_round(swap_out, 2)),
-        )
+        headline = "%s in/s, %s out/s" % (in_disp, out_disp)
+        if has_raw:
+            extra = "; swap_in_pages unknown" if raw_in is None else ""
+            verdict = "Swap-out activity observed (%s page%s out in window%s; %s pages/s in, %s pages/s out)." % (
+                _count_text(raw_out),
+                "" if raw_out == 1 else "s",
+                extra,
+                in_disp,
+                out_disp,
+            )
+        else:
+            verdict = "Swap-out activity observed (%s pages/s in, %s pages/s out)." % (in_disp, out_disp)
         rec = {
             "text": "Monitor mysqld VmSwap and memory PSI; consider lowering vm.swappiness (for example to 1) if cold "
                     "anonymous pages are being evicted in favor of page cache.",
             "caveat": "A low swap-out rate alone may reflect idle pages rather than active database stalls.",
         }
-    elif swap_in > 0:
+    elif in_active:
         status = "info"
-        headline = "%s in/s, %s out/s" % (_count_text(_round(swap_in, 2)), _count_text(_round(swap_out, 2)))
-        verdict = (
-            "Swap-in activity only during the window (%s pages/s in, %s pages/s out); previously swapped pages are "
-            "returning to RAM without new swap-out."
-        ) % (
-            _count_text(_round(swap_in, 2)),
-            _count_text(_round(swap_out, 2)),
-        )
+        headline = "%s in/s, %s out/s" % (in_disp, out_disp)
+        if has_raw:
+            verdict = (
+                "Swap-in activity only during the window (%s page%s in; %s pages/s in, %s pages/s out); previously "
+                "swapped pages are returning to RAM without new swap-out."
+            ) % (
+                _count_text(raw_in),
+                "" if raw_in == 1 else "s",
+                in_disp,
+                out_disp,
+            )
+        else:
+            verdict = (
+                "Swap-in activity only during the window (%s pages/s in, %s pages/s out); previously swapped pages are "
+                "returning to RAM without new swap-out."
+            ) % (in_disp, out_disp)
         rec = None
     else:
         status = "ok"
@@ -1004,36 +1168,108 @@ def _check_swap_activity(host):
 def _check_mysqld_rss(host):
     key = "mysqld_rss"
     mysqld = _dict(_dict(host).get("mysqld"))
+    vm_rss = _num(mysqld.get("vm_rss_bytes"))
     anon = _num(mysqld.get("rss_anon_bytes"))
     file_rss = _num(mysqld.get("rss_file_bytes"))
+    shmem = _num(mysqld.get("rss_shmem_bytes"))
     swap = _num(mysqld.get("swap_bytes"))
     oom_adj = _num(mysqld.get("oom_score_adj"))
     pid = mysqld.get("pid")
     prefix = "/proc/%s/status" % pid if pid is not None else "/status"
     settings = [_kernel_setting(host, "vm.swappiness")]
-    sources = ("mysqld.rss_anon_bytes", "mysqld.rss_file_bytes", "mysqld.swap_bytes", "/proc/<pid>/status")
-    if anon is None and file_rss is None:
-        return _unknown_diag(
-            key, host, (prefix,), "mysqld resident memory (RssAnon / RssFile) was not reported.", sources, settings=settings
-        )
-    rss_total = (anon or 0) + (file_rss or 0)
+    sources = (
+        "mysqld.vm_rss_bytes",
+        "mysqld.rss_anon_bytes",
+        "mysqld.rss_file_bytes",
+        "mysqld.rss_shmem_bytes",
+        "mysqld.swap_bytes",
+        "/proc/<pid>/status",
+    )
+    if vm_rss is None and anon is None and file_rss is None and shmem is None:
+        if swap is None or swap == 0:
+            return _unknown_diag(
+                key,
+                host,
+                (prefix,),
+                "mysqld resident memory (VmRSS / RssAnon / RssFile / RssShmem) was not reported.",
+                sources,
+                settings=settings,
+            )
+    rss_total, from_vmrss = _fxa_mysqld_rss_total(mysqld)
     numbers = []
     if anon is not None:
         numbers.append(health._number_item("rss_anon_bytes", "Anonymous RSS (RssAnon)", anon, "B"))
     if file_rss is not None:
         numbers.append(health._number_item("rss_file_bytes", "File-backed RSS (RssFile)", file_rss, "B"))
-    numbers.append(health._number_item("rss_total_bytes", "RSS subtotal (anon + file)", rss_total, "B"))
+    if shmem is not None:
+        numbers.append(health._number_item("rss_shmem_bytes", "Shared memory RSS (RssShmem)", shmem, "B"))
+    if rss_total is not None:
+        rss_label = "Total RSS (VmRSS)" if from_vmrss else "Total RSS (anon + file + shmem)"
+        numbers.append(health._number_item("rss_total_bytes", rss_label, rss_total, "B"))
     if swap is not None:
         numbers.append(health._number_item("swap_bytes", "mysqld swapped out (VmSwap)", swap, "B"))
     if oom_adj is not None:
         numbers.append(health._number_item("oom_score_adj", "oom_score_adj", oom_adj, ""))
+    anon_txt = _bytes_text(anon) if anon is not None else "unknown"
+    file_txt = _bytes_text(file_rss) if file_rss is not None else "unknown"
+    shmem_txt = _bytes_text(shmem) if shmem is not None else "unknown"
+    if rss_total is None:
+        missing = ["VmRSS"]
+        for label_name, val in (("RssAnon", anon), ("RssFile", file_rss), ("RssShmem", shmem)):
+            if val is None:
+                missing.append(label_name)
+        missing_txt = ", ".join(missing)
+        if swap is not None and swap > 0:
+            headline = "Unknown RSS (%s in swap)" % _bytes_text(swap)
+            verdict = (
+                "mysqld total RSS is unknown (%s anonymous, %s file-backed, %s shared memory; %s missing) with %s "
+                "paged out to swap (VmSwap)."
+            ) % (anon_txt, file_txt, shmem_txt, missing_txt, _bytes_text(swap))
+            rec = {
+                "text": "Investigate why mysqld anonymous pages were swapped out; verify total memory budget against RAM "
+                        "and cgroup limits.",
+                "caveat": "Pages in VmSwap may be cold allocations from startup; check swap_in_per_s to see if mysqld is "
+                          "actively faulting them back.",
+            }
+            return _diag_from_rule(
+                key, "watch", headline, verdict, value=None, unit="B", numbers=numbers, settings=settings,
+                recommendation=rec, sources=sources
+            )
+        swap_note = "; 0 B swapped out" if swap == 0 else "; VmSwap not reported"
+        verdict = "mysqld total RSS is unknown (%s anonymous, %s file-backed, %s shared memory; %s not reported)%s." % (
+            anon_txt,
+            file_txt,
+            shmem_txt,
+            missing_txt,
+            swap_note,
+        )
+        unreadable = _unreadable_text(host, (prefix,), "", exact=())
+        if unreadable:
+            verdict += " " + unreadable
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            "Unknown total RSS",
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: total mysqld RSS is unknown (missing %s)." % missing_txt,
+            value=None,
+            unit="B",
+            numbers=numbers,
+            settings=settings,
+            sources=sources,
+        )
     if swap is not None and swap > 0:
         status = "watch"
         headline = "%s RSS (%s in swap)" % (_bytes_text(rss_total), _bytes_text(swap))
-        verdict = "mysqld holds %s resident (%s anonymous, %s file-backed) with %s paged out to swap (VmSwap)." % (
+        verdict = (
+            "mysqld holds %s resident (%s anonymous, %s file-backed, %s shared memory) with %s paged out to swap (VmSwap)."
+        ) % (
             _bytes_text(rss_total),
-            _bytes_text(anon) if anon is not None else "?",
-            _bytes_text(file_rss) if file_rss is not None else "?",
+            anon_txt,
+            file_txt,
+            shmem_txt,
             _bytes_text(swap),
         )
         rec = {
@@ -1045,10 +1281,11 @@ def _check_mysqld_rss(host):
     else:
         status = "info" if swap is None else "ok"
         headline = "%s RSS" % _bytes_text(rss_total)
-        verdict = "mysqld resident memory is %s (%s anonymous, %s file-backed)%s." % (
+        verdict = "mysqld resident memory is %s (%s anonymous, %s file-backed, %s shared memory)%s." % (
             _bytes_text(rss_total),
-            _bytes_text(anon) if anon is not None else "?",
-            _bytes_text(file_rss) if file_rss is not None else "?",
+            anon_txt,
+            file_txt,
+            shmem_txt,
             "; 0 B swapped out" if swap == 0 else "; VmSwap not reported",
         )
         rec = None
@@ -1062,48 +1299,198 @@ def _check_cgroup_cpu_throttling(host):
     key = "cgroup_cpu_throttling"
     cg = _dict(_dict(host).get("cgroup"))
     cpu = _dict(cg.get("cpu"))
+    cg_path = _safe_text(cg.get("path") or "")
     periods = _num(cpu.get("periods_per_s"))
     throttled_periods = _num(cpu.get("throttled_periods_per_s"))
     throttled_ms = _num(cpu.get("throttled_ms_per_s"))
-    cpu_max = cpu.get("max")
-    sources = ("cgroup.cpu.throttled_periods_per_s", "cgroup.cpu.throttled_ms_per_s", "cpu.stat")
-    if throttled_periods is None or throttled_ms is None:
+    has_raw = ("throttled_periods" in cpu) or ("throttled_usec" in cpu)
+    raw_periods = _num(cpu.get("throttled_periods")) if has_raw else None
+    raw_usec = _num(cpu.get("throttled_usec")) if has_raw else None
+    cpu_max_raw = cpu.get("max")
+    cpu_max = cpu_max_raw if isinstance(cpu_max_raw, dict) and _num(cpu_max_raw.get("cpus")) is not None else None
+    raw_state = cpu.get("max_state")
+    if cpu_max is not None:
+        max_state = "limit"
+    elif raw_state in ("limit", "unlimited", "unknown"):
+        max_state = raw_state
+    else:
+        max_state = "unknown"
+    if max_state == "limit" and cpu_max is None:
+        max_state = "unknown"
+    max_source = _safe_text(cpu.get("max_source") or "")
+    unknown_levels = []
+    for p in cpu.get("unknown_levels") or ():
+        txt = _safe_text(p)
+        if txt and txt not in unknown_levels:
+            unknown_levels.append(txt)
+    cpu_max_unreadable = _unreadable_entries(host, ("cpu.max",))
+    if cpu_max_unreadable and max_state == "unlimited":
+        max_state = "unknown"
+    if cpu_max_unreadable:
+        for entry in cpu_max_unreadable:
+            p = _safe_text(entry.get("path") or "")
+            if p and p not in unknown_levels:
+                unknown_levels.append(p)
+    ancestors = [a for a in (cpu.get("ancestors") or ()) if isinstance(a, dict)]
+    throttled_ancestors = []
+    unknown_ancestors = []
+    for anc in ancestors:
+        anc_path = _safe_text(anc.get("path") or "ancestor")
+        anc_has_raw = ("throttled_periods" in anc) or ("throttled_usec" in anc)
+        if anc_has_raw:
+            ap = _num(anc.get("throttled_periods"))
+            au = _num(anc.get("throttled_usec"))
+            if (ap is not None and ap > 0) or (au is not None and au > 0):
+                throttled_ancestors.append(anc)
+            elif ap is None or au is None:
+                unknown_ancestors.append(anc_path)
+        else:
+            arp = _num(anc.get("throttled_periods_per_s"))
+            arm = _num(anc.get("throttled_ms_per_s"))
+            if (arp is not None and arp > 0) or (arm is not None and arm > 0):
+                throttled_ancestors.append(anc)
+            elif arp is None or arm is None:
+                unknown_ancestors.append(anc_path)
+
+    sources = (
+        "cgroup.cpu.throttled_periods",
+        "cgroup.cpu.throttled_usec",
+        "cgroup.cpu.throttled_periods_per_s",
+        "cgroup.cpu.throttled_ms_per_s",
+        "cgroup.cpu.max",
+        "cgroup.cpu.max_state",
+        "cgroup.cpu.ancestors",
+        "cpu.stat",
+    )
+    if has_raw:
+        leaf_throttled = (raw_periods is not None and raw_periods > 0) or (raw_usec is not None and raw_usec > 0)
+        leaf_missing = (throttled_periods is None or throttled_ms is None) or (raw_periods is None or raw_usec is None)
+    else:
+        leaf_throttled = (throttled_periods is not None and throttled_periods > 0) or (
+            throttled_ms is not None and throttled_ms > 0
+        )
+        leaf_missing = throttled_periods is None or throttled_ms is None
+
+    if not leaf_throttled and not throttled_ancestors and (throttled_periods is None or throttled_ms is None):
         return _unknown_diag(
             key, host, ("cpu.stat",), "cgroup CPU throttling counters (cpu.stat) were not reported.", sources
         )
-    numbers = [
-        health._number_item("throttled_periods_per_s", "Throttled periods", throttled_periods, "/s"),
-        health._number_item("throttled_ms_per_s", "Throttled CPU time", throttled_ms, "ms/s"),
-    ]
+
+    numbers = []
+    if throttled_periods is not None:
+        numbers.append(health._number_item("throttled_periods_per_s", "Throttled periods", throttled_periods, "/s"))
+    if throttled_ms is not None:
+        numbers.append(health._number_item("throttled_ms_per_s", "Throttled CPU time", throttled_ms, "ms/s"))
     if periods is not None:
         numbers.append(health._number_item("periods_per_s", "CFS quota periods", periods, "/s"))
-    # host_metrics reports cpu.max as {quota_us, period_us, cpus}, or None
-    # when the file is absent or reads "max" (no quota).
-    cpu_max = cpu_max if isinstance(cpu_max, dict) and _num(cpu_max.get("cpus")) is not None else None
     if cpu_max is not None:
         numbers.append(health._number_item(
             "cpu_max", "CPU quota (cpu.max)", _num(cpu_max["cpus"]), "CPUs",
             "%s CPUs (%s of every %s microseconds)" % (_count_text(_round(_num(cpu_max["cpus"]), 2)),
                                                      _count_text(_num(cpu_max.get("quota_us"))),
                                                      _count_text(_num(cpu_max.get("period_us"))))))
-    if throttled_periods > 0 or throttled_ms > 0:
+
+    if max_state == "limit" and cpu_max is not None:
+        src_note = _fxa_limit_source_note(max_source, cg_path)
+        if src_note:
+            quota_note = " Effective CPU quota (%s CPUs) is %s." % (_count_text(_round(_num(cpu_max["cpus"]), 2)), src_note)
+        else:
+            quota_note = ""
+        if unknown_levels:
+            quota_note += " Could not read cpu.max at: %s." % _fxa_format_path_list(unknown_levels)
+    elif max_state == "unlimited":
+        quota_note = " No CPU quota (cpu.max) is active."
+    else:
+        levels_txt = _fxa_format_path_list(unknown_levels)
+        if levels_txt:
+            quota_note = " The CPU quota (cpu.max) could not be read (unknown at: %s)." % levels_txt
+        else:
+            unreadable = _unreadable_text(host, ("cpu.max",), "", exact=())
+            quota_note = " The CPU quota (cpu.max) could not be read." + (" " + unreadable if unreadable else "")
+
+    if leaf_throttled or throttled_ancestors:
         status = "watch"
-        headline = "%s ms/s throttled" % _count_text(_round(throttled_ms, 2))
-        verdict = "mysqld's cgroup was CPU-throttled %.1f periods/s (%s ms/s) in the window." % (
-            throttled_periods,
-            _count_text(_round(throttled_ms, 2)),
-        )
+        leaf_ms_disp = _count_text(_round(throttled_ms, 2)) if throttled_ms is not None else "unknown"
+        anc_parts = []
+        for anc in throttled_ancestors:
+            ap_path = _safe_text(anc.get("path") or "ancestor")
+            ap_raw_p = _num(anc.get("throttled_periods"))
+            ap_raw_u = _num(anc.get("throttled_usec"))
+            ap_ms = _num(anc.get("throttled_ms_per_s"))
+            if ap_raw_p is not None or ap_raw_u is not None:
+                anc_parts.append(
+                    "%s (%s period%s, %s us)" % (
+                        ap_path,
+                        _count_text(ap_raw_p) if ap_raw_p is not None else "?",
+                        "" if ap_raw_p == 1 else "s",
+                        _count_text(ap_raw_u) if ap_raw_u is not None else "?",
+                    )
+                )
+            else:
+                anc_parts.append("%s (%s ms/s)" % (ap_path, _count_text(_round(ap_ms or 0, 2))))
+        anc_paths = _fxa_format_path_list([_safe_text(a.get("path") or "ancestor") for a in throttled_ancestors])
+        if leaf_throttled:
+            headline = "%s ms/s throttled" % leaf_ms_disp
+            if has_raw and (throttled_periods == 0 and throttled_ms == 0):
+                verdict = (
+                    "mysqld's cgroup was CPU-throttled in the window (%s period%s, %s us; rounded rate %.1f "
+                    "periods/s, %s ms/s)."
+                ) % (
+                    _count_text(raw_periods) if raw_periods is not None else "?",
+                    "" if raw_periods == 1 else "s",
+                    _count_text(raw_usec) if raw_usec is not None else "?",
+                    throttled_periods if throttled_periods is not None else 0.0,
+                    leaf_ms_disp,
+                )
+            else:
+                verdict = "mysqld's cgroup was CPU-throttled %.1f periods/s (%s ms/s) in the window." % (
+                    throttled_periods if throttled_periods is not None else 0.0,
+                    leaf_ms_disp,
+                )
+            if throttled_ancestors:
+                verdict += (
+                    " Ancestor cgroup throttling also occurred at %s (%s); leaf cpu.stat counters do not include "
+                    "throttling inherited from ancestors."
+                ) % (anc_paths, "; ".join(anc_parts))
+        else:
+            headline = "Ancestor CPU throttled (%s)" % _safe_text(throttled_ancestors[0].get("path") or "ancestor")
+            verdict = (
+                "Ancestor cgroup CPU throttling occurred in the window at %s (%s); leaf cpu.stat counters (%s) "
+                "report 0 throttling because leaf counters do not include throttling inherited from ancestors."
+            ) % (anc_paths, "; ".join(anc_parts), cg_path or "leaf")
+        verdict += quota_note
         rec = {
             "text": "Raise the cgroup CPU quota (cpu.max / container CPU limit) or reduce concurrent query CPU load.",
             "caveat": "CPU throttling adds tail latency spikes across all threads in the cgroup whenever the quota "
                       "bucket empties within a period.",
         }
+    elif leaf_missing or unknown_ancestors:
+        missing_parts = []
+        if has_raw and (raw_periods is None or raw_usec is None):
+            missing_parts.append("leaf cpu.stat raw deltas")
+        if unknown_ancestors:
+            missing_parts.append("ancestor cpu.stat (%s)" % _fxa_format_path_list(unknown_ancestors))
+        verdict = "Could not confirm zero cgroup CPU throttling; missing %s.%s" % (
+            " and ".join(missing_parts),
+            quota_note,
+        )
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            "Unknown (cpu.stat missing)",
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: missing cgroup cpu.stat counters (%s)." % ", ".join(missing_parts),
+            value=throttled_ms,
+            unit="ms/s",
+            numbers=numbers,
+            sources=sources,
+        )
     else:
         status = "ok"
         headline = "0 ms/s throttled"
-        verdict = "No cgroup CPU quota throttling occurred in the window."
-        if cpu_max is None:
-            verdict += " No cpu.max quota is active (absent or unlimited)."
+        verdict = "No cgroup CPU quota throttling occurred in the window." + quota_note
         rec = None
     return _diag_from_rule(
         key, status, headline, verdict, value=throttled_ms, unit="ms/s", numbers=numbers, recommendation=rec, sources=sources
@@ -1114,17 +1501,29 @@ def _check_cgroup_memory_limit(host):
     key = "cgroup_memory_limit"
     cg = _dict(_dict(host).get("cgroup"))
     mem = _dict(cg.get("memory"))
+    cg_path = _safe_text(cg.get("path") or "")
     current = _num(mem.get("current_bytes"))
-    max_b = _num(mem.get("max_bytes"))
-    high_b = _num(mem.get("high_bytes"))
+    max_b, max_state, max_source, max_unknown = _fxa_cgroup_limit_state(mem, "max", host, "memory.max")
+    high_b, high_state, high_source, high_unknown = _fxa_cgroup_limit_state(mem, "high", host, "memory.high")
     events = _dict(mem.get("events"))
     ev_max = _num(events.get("max"))
     ev_high = _num(events.get("high"))
-    sources = ("cgroup.memory.current_bytes", "cgroup.memory.max_bytes", "cgroup.memory.events", "memory.max", "memory.events")
-    # If memory.max itself is listed in unreadable, we cannot claim "no limit".
-    if current is None or _unreadable_entries(host, ("memory.current", "memory.max")):
+    sources = (
+        "cgroup.memory.current_bytes",
+        "cgroup.memory.max_bytes",
+        "cgroup.memory.max_state",
+        "cgroup.memory.max_source",
+        "cgroup.memory.high_bytes",
+        "cgroup.memory.high_state",
+        "cgroup.memory.high_source",
+        "cgroup.memory.events",
+        "memory.max",
+        "memory.high",
+        "memory.events",
+    )
+    if current is None or _unreadable_entries(host, ("memory.current",)):
         return _unknown_diag(
-            key, host, ("memory.current", "memory.max", "memory.events"),
+            key, host, ("memory.current", "memory.max", "memory.high", "memory.events"),
             "cgroup memory usage or limit files could not be read.", sources
         )
     numbers = [health._number_item("current_bytes", "cgroup current memory", current, "B")]
@@ -1138,48 +1537,138 @@ def _check_cgroup_memory_limit(host):
         numbers.append(health._number_item("events_max", "memory.events max (cumulative)", ev_max, ""))
     if ev_high is not None:
         numbers.append(health._number_item("events_high", "memory.events high (cumulative)", ev_high, ""))
-    hit_max = (ev_max is not None and ev_max > 0) or (max_b is not None and max_b > 0 and current >= max_b)
-    hit_high = (ev_high is not None and ev_high > 0) or (high_b is not None and high_b > 0 and current >= high_b)
+
+    hit_max = (ev_max is not None and ev_max > 0) or (max_b is not None and current >= max_b)
+    hit_high = (ev_high is not None and ev_high > 0) or (high_b is not None and current >= high_b)
     if hit_max:
         status = "problem"
         headline = "%s of %s limit" % (_bytes_text(current), _bytes_text(max_b) if max_b is not None else "max")
-        verdict = "cgroup memory reached memory.max (%s%s)." % (
+        src_note = _fxa_limit_source_note(max_source, cg_path)
+        ev_note = "; memory.events max=%s" % _count_text(ev_max) if ev_max else (
+            "; memory.events max is unknown" if ev_max is None else ""
+        )
+        verdict = "cgroup memory reached memory.max (%s%s%s)." % (
             _bytes_text(current),
-            "; memory.events max=%s" % _count_text(ev_max) if ev_max else "",
+            " (%s)" % src_note if src_note else "",
+            ev_note,
         )
         rec = {
             "text": "Raise the cgroup memory.max limit or reduce mysqld's memory configuration so global and active "
                     "session memory fit comfortably below memory.max.",
             "caveat": "memory.events max is cumulative since cgroup creation; check oom_kills and current usage.",
         }
-    elif hit_high:
+        return _diag_from_rule(
+            key, status, headline, verdict, value=current, unit="B", numbers=numbers, recommendation=rec, sources=sources
+        )
+    if hit_high:
         status = "watch"
         headline = "%s (memory.high reached)" % _bytes_text(current)
-        verdict = "cgroup memory exceeded memory.high (%s%s): kernel throttles allocations with direct reclaim." % (
+        src_note = _fxa_limit_source_note(high_source, cg_path)
+        ev_note = "; memory.events high=%s" % _count_text(ev_high) if ev_high else (
+            "; memory.events high is unknown" if ev_high is None else ""
+        )
+        extra_unk = ""
+        if max_state == "unknown" or max_unknown:
+            levels_txt = _fxa_format_path_list(max_unknown)
+            extra_unk += " Effective memory.max could not be read%s." % (
+                " (unknown at: %s)" % levels_txt if levels_txt else ""
+            )
+        if ev_max is None:
+            extra_unk += " memory.events max is unknown."
+        verdict = "cgroup memory exceeded memory.high (%s%s%s): kernel throttles allocations with direct reclaim.%s" % (
             _bytes_text(current),
-            "; memory.events high=%s" % _count_text(ev_high) if ev_high else "",
+            " (%s)" % src_note if src_note else "",
+            ev_note,
+            extra_unk,
         )
         rec = {
             "text": "Review memory.high against mysqld's buffer pool and working set to stop reclaim throttling.",
             "caveat": "memory.events high is cumulative since cgroup creation.",
         }
-    else:
+        return _diag_from_rule(
+            key, status, headline, verdict, value=current, unit="B", numbers=numbers, recommendation=rec, sources=sources
+        )
+
+    if max_state == "unknown" or high_state == "unknown" or max_unknown or high_unknown:
+        unknown_parts = []
+        if max_state == "unknown" or max_unknown:
+            unknown_parts.append("memory.max")
+        if high_state == "unknown" or high_unknown:
+            unknown_parts.append("memory.high")
+        levels_txt = _fxa_format_path_list(max_unknown + high_unknown)
+        verdict = "Effective cgroup %s limit could not be read%s; current cgroup usage is %s." % (
+            " and ".join(unknown_parts),
+            " (unknown at: %s)" % levels_txt if levels_txt else "",
+            _bytes_text(current),
+        )
+        unreadable = _unreadable_text(host, ("memory.max", "memory.high"), "", exact=())
+        if unreadable:
+            verdict += " " + unreadable
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            "Unknown (%s unreadable)" % ", ".join(unknown_parts),
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: cgroup %s limit could not be read." % ", ".join(unknown_parts),
+            value=current,
+            unit="B",
+            numbers=numbers,
+            sources=sources,
+        )
+
+    if ev_max is None or ev_high is None:
+        missing_ev = []
+        if ev_max is None:
+            missing_ev.append("max")
+        if ev_high is None:
+            missing_ev.append("high")
+        verdict = "cgroup memory usage is %s, but memory.events (%s) could not be read (unknown)." % (
+            _bytes_text(current),
+            ", ".join(missing_ev),
+        )
+        unreadable = _unreadable_text(host, ("memory.events",), "", exact=())
+        if unreadable:
+            verdict += " " + unreadable
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            "Unknown (memory.events missing)",
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: cgroup memory.events counter (%s) is unknown." % ", ".join(missing_ev),
+            value=current,
+            unit="B",
+            numbers=numbers,
+            sources=sources,
+        )
+
+    if max_state == "unlimited" and high_state == "unlimited":
         status = "ok"
-        if max_b is None and high_b is None:
-            headline = "No cgroup limit (%s used)" % _bytes_text(current)
-            verdict = "No cgroup memory.max or memory.high limit is set; current cgroup usage is %s." % _bytes_text(current)
-        else:
-            cap = max_b if max_b is not None else high_b
-            pct = 100.0 * current / cap if cap else 0.0
-            headline = "%.1f%% of %s limit" % (pct, _bytes_text(cap))
-            verdict = "cgroup memory usage is %s (%.1f%% of %s limit) with zero limit events." % (
-                _bytes_text(current),
-                pct,
-                _bytes_text(cap),
-            )
-        rec = None
+        headline = "No cgroup limit (%s used)" % _bytes_text(current)
+        verdict = "No cgroup memory.max or memory.high limit is set; current cgroup usage is %s with zero limit events." % _bytes_text(current)
+    else:
+        candidates = []
+        if max_state == "limit" and max_b is not None:
+            candidates.append((max_b, 0, "memory.max", max_source))
+        if high_state == "limit" and high_b is not None:
+            candidates.append((high_b, 1, "memory.high", high_source))
+        cap, _, cap_kind, cap_source = min(candidates)
+        pct = 100.0 * current / cap if cap else 0.0
+        src_note = _fxa_limit_source_note(cap_source, cg_path)
+        status = "ok"
+        headline = "%.1f%% of %s limit" % (pct, _bytes_text(cap))
+        verdict = "cgroup memory usage is %s (%.1f%% of %s %s limit%s) with zero limit events." % (
+            _bytes_text(current),
+            pct,
+            cap_kind,
+            _bytes_text(cap),
+            ", %s" % src_note if src_note else "",
+        )
     return _diag_from_rule(
-        key, status, headline, verdict, value=current, unit="B", numbers=numbers, recommendation=rec, sources=sources
+        key, status, headline, verdict, value=current, unit="B", numbers=numbers, recommendation=None, sources=sources
     )
 
 
@@ -1637,16 +2126,22 @@ def _check_memory_budget_vs_host(host, sql):
     status_map = _dict(s.get("status"))
     engine, version, vt = _engine_identity(variables)
     mem = _dict(_dict(host).get("memory"))
-    cg_mem = _dict(_dict(_dict(host).get("cgroup")).get("memory"))
+    cg = _dict(_dict(host).get("cgroup"))
+    cg_mem = _dict(cg.get("memory"))
+    cg_path = _safe_text(cg.get("path") or "")
     host_ram = _num(mem.get("total_bytes"))
-    cg_max = _num(cg_mem.get("max_bytes"))
-    cg_high = _num(cg_mem.get("high_bytes"))
+    cg_max, max_state, max_source, max_unknown = _fxa_cgroup_limit_state(cg_mem, "max", host, "memory.max")
+    cg_high, high_state, high_source, high_unknown = _fxa_cgroup_limit_state(cg_mem, "high", host, "memory.high")
     mysqld = _dict(_dict(host).get("mysqld"))
-    rss_anon = _num(mysqld.get("rss_anon_bytes"))
-    rss_file = _num(mysqld.get("rss_file_bytes"))
+    rss_total, _ = _fxa_mysqld_rss_total(mysqld)
     sources = (
         "memory.total_bytes",
         "cgroup.memory.max_bytes",
+        "cgroup.memory.max_state",
+        "cgroup.memory.max_source",
+        "cgroup.memory.high_bytes",
+        "cgroup.memory.high_state",
+        "cgroup.memory.high_source",
         "innodb_buffer_pool_size",
         "max_connections",
         "sort_buffer_size",
@@ -1679,24 +2174,44 @@ def _check_memory_budget_vs_host(host, sql):
         setting_names += ["query_cache_size", "aria_pagecache_buffer_size"]
     settings = [_sql_setting(variables, n, engine, version) for n in setting_names]
 
-    # Determine effective memory ceiling: cgroup memory.max if stricter than RAM.
-    if _unreadable_entries(host, ("memory.max",)):
-        return _unknown_diag(
-            key, host, ("memory.max",), "cgroup memory.max could not be read to establish the memory ceiling.",
-            sources, settings=settings
-        )
-    if host_ram is not None and host_ram > 0 and cg_max is not None and cg_max > 0:
-        ceiling = min(host_ram, cg_max)
-        ceiling_label = "cgroup memory.max" if cg_max < host_ram else "host RAM"
-    elif cg_max is not None and cg_max > 0:
-        ceiling = cg_max
-        ceiling_label = "cgroup memory.max"
+    # Effective cgroup memory ceiling: tightest of memory.max and memory.high.
+    cg_candidates = []
+    if max_state == "limit" and cg_max is not None:
+        cg_candidates.append((cg_max, 0, "cgroup memory.max", max_source))
+    if high_state == "limit" and cg_high is not None:
+        cg_candidates.append((cg_high, 1, "cgroup memory.high", high_source))
+    if cg_candidates:
+        cg_limit, _, cg_kind, cg_source = min(cg_candidates)
+        cg_src_note = _fxa_limit_source_note(cg_source, cg_path)
+        cg_label = "%s (%s)" % (cg_kind, cg_src_note) if cg_src_note else cg_kind
+    else:
+        cg_limit, cg_label = None, ""
+
+    unknown_parts = []
+    if max_state == "unknown" or max_unknown:
+        unknown_parts.append("memory.max")
+    if high_state == "unknown" or high_unknown:
+        unknown_parts.append("memory.high")
+    unknown_levels = _fxa_format_path_list(max_unknown + high_unknown)
+    cg_has_unknown = bool(unknown_parts) or bool(_unreadable_entries(host, ("memory.max", "memory.high")))
+
+    if host_ram is not None and host_ram > 0 and cg_limit is not None:
+        if cg_limit <= host_ram:
+            ceiling = cg_limit
+            ceiling_label = cg_label
+        else:
+            ceiling = host_ram
+            ceiling_label = "host RAM"
+    elif cg_limit is not None:
+        ceiling = cg_limit
+        ceiling_label = cg_label
     elif host_ram is not None and host_ram > 0:
         ceiling = host_ram
         ceiling_label = "host RAM"
     else:
         return _unknown_diag(
-            key, host, ("/proc/meminfo", "memory.max"), "Neither host RAM nor cgroup memory.max was reported.",
+            key, host, ("/proc/meminfo", "memory.max", "memory.high"),
+            "Neither host RAM nor cgroup memory limits were reported.",
             sources, settings=settings
         )
 
@@ -1772,8 +2287,9 @@ def _check_memory_budget_vs_host(host, sql):
 
     connected = _num(status_map.get("Threads_connected"))
     peak_conn = _num(status_map.get("Max_used_connections"))
+    ceil_desc = "%s; cgroup limit unreadable" % ceiling_label if cg_has_unknown else ceiling_label
     numbers = [
-        health._number_item("ceiling_bytes", "Effective memory ceiling (%s)" % ceiling_label, ceiling, "B"),
+        health._number_item("ceiling_bytes", "Effective memory ceiling (%s)" % ceil_desc, ceiling, "B"),
         health._number_item("buffer_pool_bytes", "innodb_buffer_pool_size", bp, "B") if bp is not None else None,
         health._number_item("global_bytes", "Configured global buffers", global_bytes, "B"),
         health._number_item("session_bytes", "Per-connection sizing estimate", session_bytes, "B", estimate=True),
@@ -1806,27 +2322,41 @@ def _check_memory_budget_vs_host(host, sql):
                 estimate=True,
             )
         )
-    if rss_anon is not None:
+    if rss_total is not None:
         numbers.append(
-            health._number_item("mysqld_rss_bytes", "Measured mysqld RSS (anon + file)", rss_anon + (rss_file or 0), "B")
+            health._number_item("mysqld_rss_bytes", "Measured mysqld RSS", rss_total, "B")
         )
+    if cg_max is not None and cg_max > 0:
+        numbers.append(health._number_item("cgroup_max_bytes", "cgroup memory.max", cg_max, "B"))
     if cg_high is not None and cg_high > 0:
         numbers.append(health._number_item("cgroup_high_bytes", "cgroup memory.high", cg_high, "B"))
 
-    # Global buffers alone exceeding the ceiling is a warning, not an OOM prediction.
+    cg_unknown_note = ""
+    if cg_has_unknown:
+        which = " and ".join(unknown_parts) if unknown_parts else "memory.max / memory.high"
+        cg_unknown_note = " Effective cgroup %s limit could not be read%s." % (
+            which,
+            " (unknown at: %s)" % unknown_levels if unknown_levels else "",
+        )
+        unreadable = _unreadable_text(host, ("memory.max", "memory.high"), "", exact=())
+        if unreadable:
+            cg_unknown_note += " " + unreadable
+
+    # Global buffers alone exceeding the known ceiling is a warning, not an OOM prediction.
     if bp is not None and global_bytes > ceiling:
-        pct = 100.0 * global_bytes / ceiling
+        pct = (100.0 * global_bytes / ceiling) if ceiling > 0 else 100.0
         return _diag_from_rule(
             key,
             "watch",
             "Global-buffer sizing estimate %s > %s" % (_bytes_text(global_bytes), _bytes_text(ceiling)),
             "Configured global buffers alone (%s, %.0f%% of %s %s) exceed the memory ceiling; this sizing estimate "
-            "does not establish that the server will run out of memory%s." % (
+            "does not establish that the server will run out of memory%s.%s" % (
                 _bytes_text(global_bytes),
                 pct,
                 ceiling_label,
                 _bytes_text(ceiling),
                 " (partial inputs: %s)" % ", ".join(missing) if missing else "",
+                cg_unknown_note,
             ),
             value=pct,
             unit="%",
@@ -1841,12 +2371,16 @@ def _check_memory_budget_vs_host(host, sql):
         )
 
     if missing or budget_max is None:
+        verdict = "Memory budget cannot be fully computed; missing SQL variables: %s.%s" % (
+            ", ".join(missing),
+            cg_unknown_note,
+        )
         return health._diagnostic(
             key,
             RULES[key]["title"],
             "unknown",
             "Unknown (partial %s)" % _bytes_text(global_bytes),
-            "Memory budget cannot be fully computed; missing SQL variables: %s." % ", ".join(missing),
+            verdict,
             RULES[key]["why"] + " " + RULES[key]["caveat"],
             "Not judged: missing SQL variables (%s)." % ", ".join(missing),
             numbers=numbers,
@@ -1854,18 +2388,19 @@ def _check_memory_budget_vs_host(host, sql):
             sources=sources,
         )
 
-    pct_max = 100.0 * budget_max / ceiling
+    pct_max = (100.0 * budget_max / ceiling) if ceiling > 0 else (100.0 if budget_max > 0 else 0.0)
     if budget_max > ceiling:
         status = "watch"
         headline = "%s sizing estimate (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))
         verdict = (
             "Sizing estimate at max_connections (%s, %.0f%% of %s %s) exceeds the limit; "
-            "configured global buffers alone (%s) fit." % (
+            "configured global buffers alone (%s) fit.%s" % (
                 _bytes_text(budget_max),
                 pct_max,
                 ceiling_label,
                 _bytes_text(ceiling),
                 _bytes_text(global_bytes),
+                cg_unknown_note,
             )
         )
         rec = {
@@ -1873,6 +2408,37 @@ def _check_memory_budget_vs_host(host, sql):
                     "max_connections or oversized per-session buffers if connections burst together.",
             "caveat": "This sizing estimate is not an upper bound and does not prove the server will run out of memory.",
         }
+    elif cg_has_unknown:
+        headline = "Unknown (%s vs %s %s; cgroup limit unreadable)" % (
+            _bytes_text(budget_max),
+            _bytes_text(ceiling),
+            ceiling_label,
+        )
+        verdict = (
+            "Sizing estimate at max_connections is %s (%.0f%% of %s %s; global buffers %s), but the effective "
+            "cgroup memory limit could not be read and could be lower.%s" % (
+                _bytes_text(budget_max),
+                pct_max,
+                ceiling_label,
+                _bytes_text(ceiling),
+                _bytes_text(global_bytes),
+                cg_unknown_note,
+            )
+        )
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            headline,
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: cgroup memory limit could not be read (compared with %s only)." % ceiling_label,
+            value=pct_max,
+            unit="%",
+            numbers=numbers,
+            settings=settings,
+            sources=sources,
+        )
     else:
         status = "ok"
         headline = "%s sizing estimate (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))

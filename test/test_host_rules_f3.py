@@ -7,7 +7,14 @@ from myflames import host_rules
 def make_host():
     return {
         "memory": {"total_bytes": 8 * (1 << 30)},
-        "cgroup": {"memory": {"max_bytes": None, "high_bytes": None}},
+        "cgroup": {
+            "memory": {
+                "max_bytes": None,
+                "max_state": "unlimited",
+                "high_bytes": None,
+                "high_state": "unlimited",
+            }
+        },
         "mysqld": {"rss_anon_bytes": None, "rss_file_bytes": None},
         "unreadable": [],
     }
