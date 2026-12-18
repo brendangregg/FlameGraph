@@ -359,10 +359,10 @@ class ReadinessEnvSyncTests(unittest.TestCase):
 
 
 class KillBudgetDocstringTests(unittest.TestCase):
-    """Item 4: below-0.19 stack margins kept and documented as predating cache fix."""
+    """Below-0.20 stack margins: retuned from 120 s lab runs with env_keep (LIVE3, LIVE4)."""
 
-    def test_below_019_margins_kept_and_documented(self):
-        # Current margins preserved until a lab run retunes them.
+    def test_below_020_margins_retuned_and_documented(self):
+        # Short recordings keep their margins; 0.17-0.19 grow with the duration.
         self.assertEqual(ebpf_catalog.kill_budget('off_cpu', {'seconds': 10}, '0.14.0'), 170)
         self.assertEqual(ebpf_catalog.kill_budget('off_cpu', {'seconds': 10}, '0.17.0'), 160)
         self.assertEqual(ebpf_catalog.kill_budget('off_cpu', {'seconds': 10}, '0.18.0'), 160)
@@ -370,9 +370,14 @@ class KillBudgetDocstringTests(unittest.TestCase):
         self.assertEqual(ebpf_catalog.kill_budget('cpu_profile', {'seconds': 10}, '0.17.0'), 105)
         self.assertEqual(ebpf_catalog.kill_budget('cpu_profile', {'seconds': 10}, '0.18.0'), 105)
 
+        self.assertEqual(ebpf_catalog.kill_budget('off_cpu', {'seconds': 120}, '0.17.0'), 356)
+        self.assertEqual(ebpf_catalog.kill_budget('cpu_profile', {'seconds': 120}, '0.17.0'), 303)
+        self.assertEqual(ebpf_catalog.kill_budget('off_cpu', {'seconds': 120}, '0.14.0'), 280)
+
         doc = (ebpf_catalog.kill_budget.__doc__ or '').lower()
-        self.assertIn('predate', doc)
-        self.assertIn('cache', doc)
+        self.assertIn('env_keep', doc)
+        self.assertIn('120 s', doc)
+        self.assertIn('cache_user_symbols', doc)
 
 
 if __name__ == '__main__':

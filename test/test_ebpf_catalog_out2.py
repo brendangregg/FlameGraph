@@ -143,6 +143,22 @@ class Out2KillBudgetTests(unittest.TestCase):
         stems = {os.path.basename(path)[:-5] for path in timed_out}
         self.assertLessEqual(stems, set(KNOWN_ERRORS), timed_out)
 
+    def test_kill_budget_covers_lab_120_second_runs(self):
+        # Elapsed seconds of 120 s recordings with the sudoers env_keep line
+        # (local lab, 2026-12-18): LIVE3 below 0.20 with seven VMs recording at
+        # once, LIVE4 for 0.20.2 and 0.26.0. Each budget keeps 10 % headroom.
+        observed = {
+            ("0.14.0", "off_cpu"): 188, ("0.14.0", "cpu_profile"): 205,
+            ("0.17.0", "off_cpu"): 290, ("0.17.0", "cpu_profile"): 224,
+            ("0.20.2", "off_cpu"): 127, ("0.20.2", "cpu_profile"): 124,
+            ("0.26.0", "off_cpu"): 135, ("0.26.0", "cpu_profile"): 127,
+        }
+        for (ver, entry_id), elapsed in observed.items():
+            with self.subTest(version=ver, entry=entry_id):
+                budget = ebpf_catalog.kill_budget(entry_id, {"seconds": 120}, ver)
+                self.assertGreater(budget, elapsed * 1.1)
+                self.assertLessEqual(budget, 600)
+
     def test_kill_budget_is_bounded_at_max_duration_across_versions(self):
         for ver in ("0.14.0", "0.17.0", "0.20.2", "0.26.0"):
             for entry in ebpf_catalog.CATALOG:

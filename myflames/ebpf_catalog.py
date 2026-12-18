@@ -1452,11 +1452,15 @@ def kill_budget(
       +7 to +12 s on 0.20.2 (u2404-my84 17 s, u2404-my80d 22 s), +7 to +25 s on 0.26.0
       (fed-ma118/r9-ma114 17 s, r9-my97 35 s).
       Margins: +160 s (<0.17), +150 s (0.17-0.19), +50 s (0.20-0.25), +55 s (0.26+).
-    - Note: the below-0.19 margins for off_cpu and cpu_profile predate the
-      BPFTRACE_CACHE_USER_SYMBOLS=1 env prefix fix (before 0.19, CHANGELOG #2386,
-      user symbol caching defaulted to 0 under ASLR, v0.17.0
-      man_adoc_bpftrace.adoc:211-218, leaving Debian 12 0.17 off_cpu killed at
-      170 s and 0.14 needing +103 s) and are kept until a lab run retunes them.
+    - Below 0.20 stack recordings run only with the sudoers env_keep line
+      (BPFTRACE_MAP_KEYS_MAX, and BPFTRACE_CACHE_USER_SYMBOLS=1 before 0.19,
+      CHANGELOG #2386; v0.17.0 man_adoc_bpftrace.adoc:211-218). 120 s runs with
+      it: LIVE3 (seven VMs recording at once) 0.14 off_cpu 188 s, cpu_profile
+      205 s; 0.17 off_cpu 290 s, cpu_profile 224 s; LIVE4 (one VM at a time)
+      121-127 s on 0.14 to 0.20.2 and 135 s on 0.26 off_cpu. Exit-time symbol
+      work grows with the number of distinct stacks, so on 0.17-0.19 the margin
+      also grows with the duration: off_cpu max(150, 20 + 1.8 * s), cpu_profile
+      max(95, 15 + 1.4 * s) (356 s and 303 s at 120 s).
     - Total budget is capped at 600 s (matching remote_trace.plan's upper bound).
     """
     entry = get_entry(entry_id)
@@ -1471,7 +1475,7 @@ def kill_budget(
             if ver[:2] < (0, 17):
                 resolution_margin = 160
             elif ver[:2] < (0, 20):
-                resolution_margin = 150
+                resolution_margin = max(150, 20 + (duration * 9 + 4) // 5)
             elif ver[:2] < (0, 26):
                 resolution_margin = 50
             else:
@@ -1480,7 +1484,7 @@ def kill_budget(
             if ver[:2] < (0, 17):
                 resolution_margin = 140
             elif ver[:2] < (0, 20):
-                resolution_margin = 95
+                resolution_margin = max(95, 15 + (duration * 7 + 4) // 5)
             elif ver[:2] < (0, 26):
                 resolution_margin = 45
             else:
