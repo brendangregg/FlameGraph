@@ -820,12 +820,12 @@ class TraceTransportTests(unittest.TestCase):
         self.assertEqual(self.spawns[0][1]['stdin'], subprocess.PIPE)
 
     @unittest.skipUnless(os.name == 'posix', 'local process boundary uses POSIX')
-    def test_trace_output_eight_mib_cap_and_blocked_stdin_cleanup(self):
-        result = self.local_run('import sys; sys.stdout.buffer.write(b"x" * (9 << 20))',
+    def test_trace_output_cap_and_blocked_stdin_cleanup(self):
+        result = self.local_run('import sys; sys.stdout.buffer.write(b"x" * (33 << 20))',
                                 argv=['/usr/bin/bpftrace', '-f', 'json', '-'], trace=True,
-                                stdin_bytes=b'', cap=16 << 20)
+                                stdin_bytes=b'', cap=64 << 20)
         self.assertTrue(result['truncated'])
-        self.assertEqual(len(result['output']), 8 << 20)
+        self.assertEqual(len(result['output']), 32 << 20)
         result = self.local_run('import time; time.sleep(10)', argv=['/usr/bin/bpftrace', '-f', 'json', '-'],
                                 trace=True, stdin_bytes=b'x' * 65536, timeout_s=0.1)
         self.assertEqual(result['outcome'], 'unknown')

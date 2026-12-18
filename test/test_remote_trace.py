@@ -168,7 +168,7 @@ class TraceTests(TraceHarness):
         args, kwargs = self.trace_commands[0]
         self.assertEqual(args, ['sudo', '-n', '--', '/usr/bin/bpftrace', '-f', 'json', '-'])
         self.assertEqual(kwargs['stdin_bytes'], plan['program'].encode())
-        self.assertEqual(kwargs['cap'], 8 << 20)
+        self.assertEqual(kwargs['cap'], 32 << 20)
         self.assertNotIn('output', result)
         with self.assertRaisesRegex(ValueError, 'already used'):
             self.start(plan)
@@ -274,12 +274,13 @@ class TraceTests(TraceHarness):
 
     def test_output_cap_never_parses_or_saves_truncated_output(self):
         for result in ({'outcome': 'unknown', 'truncated': True, 'output': 'x'},
-                       {'outcome': 'ok', 'truncated': False, 'output': 'x' * ((8 << 20) + 1)}):
+                       {'outcome': 'ok', 'truncated': False, 'output': 'x' * ((32 << 20) + 1)}):
             with self.subTest(truncated=result['truncated']):
                 self.trace_handler = lambda kw: result
                 ended = self.finish(self.start())
                 self.assertEqual(ended['state'], 'failed')
-                self.assertIn('8 MiB', ended['message'])
+                self.assertIn('32 MiB', ended['message'])
+                self.assertIn('fewer seconds', ended['message'])
                 self.catalog.parse.assert_not_called()
                 with self.assertRaises(ValueError):
                     remote_trace.save({'recording_id': ended['recording_id']}, self.workspace)

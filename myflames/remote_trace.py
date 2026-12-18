@@ -24,7 +24,7 @@ from . import (dbops, galera_host, read_cancel, remote_actions, remote_service, 
 from .connector import ConnectorError
 
 OPERATION = 'remote_trace'
-OUTPUT_CAP = 8 << 20
+OUTPUT_CAP = galera_host.TRACE_OUTPUT_CAP
 MAX_RESULTS = 64
 CANCEL_MESSAGE = ('The local SSH process was stopped. The host recording ends by itself '
                   'within its duration and symbol-resolution budget; this host stays busy '
@@ -263,8 +263,40 @@ def _prove(workspace, target, remote, conn, run_read, hide=()):
     if proof['status'] != 'proved':
         _refuse('Remote management must prove this SQL server runs on this host. ' + _redact_text(proof['detail'], hide),
                 'unproved')
-    return {'status': 'proved', 'pid': pid, 'unit': service['unit'],
-            'start_time': _start_time(remote, pid)}
+    proved = {'status': 'proved', 'pid': pid, 'unit': service['unit'],
+              'start_time': _start_time(remote, pid), 'pid_source': source}
+    if source == 'pid_file':
+        # Without Performance Schema a refresh cannot ask SQL for the PID, so
+        # it re-checks the facts this proof matched: SQL @@hostname and SQL
+        # now minus Uptime (the server's start), see _cached_readiness.
+        proved['sql_boot'] = _sql_boot(sql)
+        proved['sql_hostname'] = remote_service._hostname_label(sql.get('hostname'))
+    return proved
+
+
+def _sql_boot(sql):
+    now, uptime = remote_service._finite(sql.get('now')), remote_service._finite(sql.get('uptime'))
+    return None if now is None or uptime is None else now - uptime
+
+
+def _sql_still_proved(conn, proof):
+    """True when SQL still reports the hostname and start time a pid-file
+    proof matched (within the 10 s the proof allows); never reads files."""
+    if proof.get('sql_boot') is None or proof.get('sql_hostname') is None:
+        return False
+    try:
+        rows = conn.query_rows(remote_service.SQL_IDENTITY)
+        uptime_rows = conn.query_rows(remote_service.SQL_UPTIME)
+    except ConnectorError:
+        return False
+    if not rows or len(rows[0]) != 4:
+        return False
+    sql = dict(zip(('pid_file', 'hostname', 'now', 'version'), rows[0]))
+    sql['uptime'] = (uptime_rows[0][1] if uptime_rows and len(uptime_rows[0]) >= 2
+                     and str(uptime_rows[0][0]).lower() == 'uptime' else None)
+    boot = _sql_boot(sql)
+    return (boot is not None and abs(boot - proof['sql_boot']) <= 10
+            and remote_service._hostname_label(sql.get('hostname')) == proof['sql_hostname'])
 
 
 def _paths(conn):
@@ -376,6 +408,14 @@ def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
             or not cached['checked_at']):
         _refuse('Read host to check this host again.', 'needs_check')
     pid = _sql_pid(conn)
+    if (pid is None and cached['proof'].get('pid_source') == 'pid_file'
+            and _sql_still_proved(conn, cached['proof'])):
+        # Performance Schema was off when the click proved this host from the
+        # server's pid file. A refresh never reads that server-chosen path
+        # again: SQL still reports the proved hostname and start, and the
+        # proved PID keeps its /proc start time (checked below), so it is the
+        # same mysqld process the click proved.
+        pid = cached['proof']['pid']
     if pid is None or pid != cached['proof']['pid']:
         _refuse('Read host to check this host again.', 'needs_check')
     try:
@@ -570,6 +610,14 @@ def plan(payload, workspace):
             _refuse(ready['reason'], ready['state'])
         entry = next((e for e in ready['catalog'] if e['id'] == payload['catalog_id']), None)
         if entry is None or entry.get('enabled') is not True:
+            sudo_info = (ready.get('ebpf') or {}).get('sudo') or {}
+            if (entry is not None and entry.get('kind') == 'stacks' and not ready['ssh']['root']
+                    and sudo_info.get('env_keep') in ('missing', 'unknown') and sudo_info.get('defaults_line')):
+                # The catalog disabled a stack recording for the missing
+                # env_keep line: return that line with the refusal.
+                raise remote_actions.RemoteActionRefusal(
+                    entry.get('why_not') or 'This recording is unavailable.', code='unavailable',
+                    sudoers_line=sudo_info['defaults_line'])
             _refuse((entry or {}).get('why_not') or 'This recording is unavailable.', 'unavailable')
         options = _options(entry, payload['options'])
         version = ready['ebpf']['bpftrace']['version']
@@ -877,7 +925,8 @@ def _execute(workspace, job, audit):
             elif (result.get('truncated')
                   or len((result.get('output') or '').encode('utf-8')) > OUTPUT_CAP
                   or len(raw_output.encode('utf-8')) > OUTPUT_CAP):
-                state, message, parsed = 'failed', 'Recording output exceeded the 8 MiB limit.', None
+                state, message, parsed = 'failed', ('Recording output exceeded the %d MiB limit. Record for fewer '
+                                                    'seconds.' % (OUTPUT_CAP >> 20)), None
             elif result.get('outcome') != 'ok':
                 state, message, parsed = 'failed', _redact_text(result.get('reason') or 'Recording failed.', known), None
                 if result.get('outcome') == 'error' and raw_output:
@@ -1039,7 +1088,7 @@ def _read_saved(workspace, key):
     with os.fdopen(fd, 'rb') as stream:
         data = stream.read(OUTPUT_CAP + 1)
     if len(data) > OUTPUT_CAP:
-        raise ValueError('The saved recording exceeds the 8 MiB limit.')
+        raise ValueError('The saved recording exceeds the %d MiB limit.' % (OUTPUT_CAP >> 20))
     value = json.loads(data.decode('utf-8'))
     required = {'recording_id', 'catalog_id', 'created_at', 'result', 'profile_id',
                 'connection_identity', 'host_key_fingerprint'}

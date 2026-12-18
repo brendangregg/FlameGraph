@@ -1102,6 +1102,7 @@
         "test/test_remote_trace_secfix5_cmd.py",
         "test/test_remote_trace_secfix6_ready.py",
         "test/test_remote_trace_secfix5_out.py",
+        "test/test_remote_trace_live4.py",
         "test/test_remote_trace_secfix6_out.py",
         "test/test_remote_trace_secrr2.py",
         "test/test_report_host.py",

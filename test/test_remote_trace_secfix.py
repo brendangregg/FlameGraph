@@ -101,12 +101,26 @@ class RemoteTraceSecfixTests(TraceHarness):
         self.session_opener.reset_mock()
         self.sftp_reads.clear()
 
-        # G5: automatic Refresh all (open=False) never reads @@pid_file over SFTP;
-        # without SQL THREAD_OS_ID it refuses needs_check instead of reading SFTP files.
+        # G5: automatic Refresh all (open=False) never reads @@pid_file over SFTP.
+        # Without SQL THREAD_OS_ID (LIVE4: MariaDB's default) it re-checks the
+        # SQL hostname and start the pid-file proof matched, and the PID's
+        # /proc start time; anything else changed refuses needs_check.
+        self.sftp_files['/run/mysqld/mysqld.pid'] = b'1\n'  # a pid_file read would now disagree
         with mock.patch.object(galera_host, 'run', side_effect=AssertionError('SSH sign-in forbidden')):
-            with self.assertRaises(remote_actions.RemoteActionRefusal) as caught:
-                self._host_read(open_session=False)
-        self.assertEqual(caught.exception.code, 'needs_check')
+            cached = self._host_read(open_session=False)
+        self.assertEqual(cached['readiness']['proof']['pid'], 104)
+        for change in ('hostname', 'restart'):
+            with self.subTest(change=change):
+                saved = [list(row) for row in self.default_sql['identity']], [list(r) for r in self.default_sql['uptime']]
+                if change == 'hostname':
+                    self.default_sql['identity'][0][1] = 'db2.example'
+                else:
+                    self.default_sql['uptime'] = [['Uptime', '5']]
+                with mock.patch.object(galera_host, 'run', side_effect=AssertionError('SSH sign-in forbidden')):
+                    with self.assertRaises(remote_actions.RemoteActionRefusal) as caught:
+                        self._host_read(open_session=False)
+                self.assertEqual(caught.exception.code, 'needs_check')
+                self.default_sql['identity'], self.default_sql['uptime'] = saved
         self.assertNotIn('/run/mysqld/mysqld.pid', [path for path, _ in self.sftp_reads])
         self.session_opener.assert_not_called()
 

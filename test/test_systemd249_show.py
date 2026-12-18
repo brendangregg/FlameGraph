@@ -88,7 +88,8 @@ class Systemd249Callers(action_tests.RemoteActionsHarness):
         elif caller == 'units':
             self.assertEqual(result[0]['started_at'], ISO_TIME)
         elif caller == 'trace':
-            self.assertEqual(result, dict(status='proved', pid=104, unit='mysql.service', start_time=333))
+            self.assertEqual(result, dict(status='proved', pid=104, unit='mysql.service', start_time=333,
+                                          pid_source='performance_schema'))
         else:
             self.assertEqual(result['proof_status'], 'proved')
             self.assertEqual(result['started_at'], ISO_TIME)

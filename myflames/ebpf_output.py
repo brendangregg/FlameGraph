@@ -322,7 +322,7 @@ def _hist_bucket_list(value, counter=None):
     return result
 
 
-def read_events(text, version, cap=8 << 20, hide=()):
+def read_events(text, version, cap=32 << 20, hide=()):
     """Parse events, enforcing an encoded-byte cap and complete JSON lines."""
     del version  # versions share normalized event shapes; emitter quirks handled below
     if not isinstance(text, str):

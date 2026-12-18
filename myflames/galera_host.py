@@ -29,7 +29,9 @@ ALLOWED_PROGRAMS = ('mysqld', 'mariadbd', 'systemctl', 'galera_new_cluster')
 _SUDO = ('sudo', '-n', '--')
 _CLEANUP_SECONDS = 2.0
 _DEFAULT_CAP = object()
-TRACE_OUTPUT_CAP = 8 << 20
+#: bpftrace output read from one recording. off_cpu at 120 s printed 8.8 MB
+#: on bpftrace 0.26 in the lab (2026-12-18), so 8 MiB was too small.
+TRACE_OUTPUT_CAP = 32 << 20
 TRACE_STDIN_CAP = 64 << 10
 _BPFTRACE = re.compile(r'/usr/(?:local/)?s?bin/bpftrace\Z')
 

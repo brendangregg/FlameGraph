@@ -107,7 +107,7 @@ def _mock_early_stop_ratio(stacks, thread_entries):
 def _make_mock_output(events_or_exc):
     """Build a mock ebpf_output module obeying SPEC 4b exact signatures."""
 
-    def read_events(text, version, cap=8 << 20):
+    def read_events(text, version, cap=32 << 20):
         assert isinstance(text, str)
         assert isinstance(version, str)
         assert isinstance(cap, int)
