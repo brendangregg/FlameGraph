@@ -121,6 +121,12 @@ class HostRV3G(unittest.TestCase):
         self.assertIn("Unreadable host source: /proc/1234/net/netstat (permission)", result["verdict"])
         self.assertIn("/proc/<pid>/net/netstat", result["sources"])
         self.assertNotIn("host-wide", rules.RULES["tcp_retransmits"]["caveat"])
+        host["network"]["listen_overflows"] = 1
+        host["unreadable"] = []
+        caveat = rules._check_back_log_vs_somaxconn(host, sql)["recommendation"]["caveat"]
+        self.assertIn("mysqld's network namespace", caveat)
+        self.assertNotIn("host-wide", caveat)
+        self.assertNotIn("host-wide", rules.RULES["back_log_vs_somaxconn"]["caveat"])
 
     def test_r4_datadir_and_joined_role_paths_are_validated(self):
         self.assertEqual(hm._role_paths({"datadir": "/" + "a" * 5000, "redo": "redo"}), {})

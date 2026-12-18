@@ -1868,6 +1868,18 @@ def _fxb_mysql_temp_target(host, variables, vt):
     home = str(variables.get("innodb_data_home_dir") or "").strip()
     datadir_var = str(variables.get("datadir") or "").strip()
     data_disks = _disks_with_role(host, "datadir")
+    if not home and any(name.startswith("/") for name in names):
+        # SHOW VARIABLES reports an unset innodb_data_home_dir and an explicit
+        # empty one the same way. Unset, the home is "./" and "/tmp/ibtmp1"
+        # becomes ".//tmp/ibtmp1" under the datadir; explicitly empty, the name
+        # is used as is (mysql-server 5.7.44 ha_innodb.cc:3677-3678 and
+        # fil/fil0fil.cc:3206-3253).
+        return (
+            "unknown", "InnoDB temporary tablespace", None, "",
+            "innodb_temp_data_file_path names an absolute file and innodb_data_home_dir is empty, which reads the "
+            "same whether it is unset (the file is under the datadir) or set to an empty value (the file is at "
+            "that path), so the InnoDB temporary tablespace location is unknown.",
+        )
     if home.startswith("/"):
         base = home
     elif datadir_var.startswith("/"):

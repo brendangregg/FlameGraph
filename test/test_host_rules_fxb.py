@@ -118,6 +118,13 @@ class HostRulesFXB(unittest.TestCase):
             s["variables"]["innodb_temp_data_file_path"] = "/tmp/ibtmp1:12M:autoextend"
             # MySQL appends even a leading slash to innodb_data_home_dir.
             self.assertEqual(rules._check_tmp_disk_tables_vs_tmpdir(h, s)["status"], "ok")
+            # An empty innodb_data_home_dir is unset ("./", under the datadir) or
+            # explicitly empty (the absolute name as is): SHOW VARIABLES cannot tell.
+            for spec in ("/tmp/ibtmp1:12M:autoextend", "ibtmp1:12M;/tmp/second:12M:autoextend"):
+                s["variables"].update(innodb_data_home_dir="", innodb_temp_data_file_path=spec)
+                result = rules._check_tmp_disk_tables_vs_tmpdir(h, s)
+                self.assertEqual(result["status"], "unknown", spec)
+                self.assertIn("innodb_data_home_dir is empty", result["verdict"])
         s = sql("8.0.13")
         s["variables"]["internal_tmp_disk_storage_engine"] = "INNODB"
         self.assertEqual(rules._check_tmp_disk_tables_vs_tmpdir(h, s)["status"], "ok")
