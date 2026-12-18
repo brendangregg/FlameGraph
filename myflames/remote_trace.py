@@ -293,9 +293,13 @@ def _busy_until(host, fingerprint=None):
         entry = _BUSY.get(host)
         if entry is not None:
             matches.append(entry['wall_until'])
-        if fingerprint:
+        query_claims = set(remote_actions._host_key_claims(fingerprint))
+        if query_claims:
             for entry in _BUSY.values():
-                if entry.get('fingerprint') == fingerprint:
+                entry_claims = entry.get('host_key_claims')
+                if entry_claims is None:
+                    entry_claims = remote_actions._host_key_claims(entry.get('fingerprint'))
+                if query_claims.intersection(entry_claims):
                     matches.append(entry['wall_until'])
         return max(matches) if matches else None
 
@@ -645,6 +649,7 @@ def run(payload, workspace):
             _BUSY[target['host_key']] = {
                 'active': True, 'until': 0, 'wall_until': time.time(),
                 'fingerprint': target['trust']['fingerprint'],
+                'host_key_claims': remote_actions._host_key_claims(target['trust']['fingerprint']),
             }
             registry['jobs'][key] = job
         # Use the existing remote-action audit claim, including pending-command

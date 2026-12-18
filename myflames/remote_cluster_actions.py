@@ -227,9 +227,7 @@ def _topology_pending_rows(workspace, group_name, member_specs=(), connection=No
     member_fixed_gcomms = set()
     member_host_keys = set()
     for pid, ssh_id, unit, gcomm_uuid in member_specs:
-        host_key = remote_actions._saved_host_key_claim(workspace, ssh_id, connection)
-        if host_key:
-            member_host_keys.add(host_key)
+        member_host_keys.update(remote_actions._saved_host_key_claims(workspace, ssh_id, connection))
         if pid:
             member_pids.add(pid)
         if ssh_id and unit:
@@ -243,7 +241,9 @@ def _topology_pending_rows(workspace, group_name, member_specs=(), connection=No
         if not isinstance(target, dict):
             continue
         if (row.get('operation') == remote_actions.TRACE_OPERATION
-                and remote_actions._row_host_key_claim(workspace, target, connection) in member_host_keys):
+                and member_host_keys
+                and member_host_keys.intersection(
+                    remote_actions._row_host_key_claims(workspace, target, connection))):
             yield row
             continue
         if topo_claim is not None and target.get('topology_claim') == topo_claim:
@@ -320,19 +320,8 @@ def _claim_cluster_attempt(audit, profile_id, ssh_id, unit, workspace, command, 
     norm_gr_group = galera_recovery._uuid(gr_group_name)
     cluster_claim = remote_actions._cluster_claim_id(
         workspace, galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group)
-
-    def transaction():
-        conn = store._transaction()
-        try:
-            _check_no_pending(profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
-                              galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group)
-            _check_no_topology_pending(workspace, group_name, member_specs=member_specs, connection=conn)
-            return conn
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute('ROLLBACK')
-            conn.close()
-            raise
+    initial_key_claims = (remote_actions._host_key_claims(target.get('host_key_fingerprint'))
+                          or remote_actions._valid_claim_hashes(target.get('host_key_claims')))
 
     def insert(row):
         row = dict(row)
@@ -357,9 +346,39 @@ def _claim_cluster_attempt(audit, profile_id, ssh_id, unit, workspace, command, 
                 if m[3] and galera_recovery._uuid(m[3])
             })
         row['target'] = json.dumps(clean_target)
+
+        # audit_insert opens this transaction before it reads row, so the
+        # host-key claims read under BEGIN IMMEDIATE are the ones stored.
+        def transaction():
+            conn = store._transaction()
+            try:
+                key_claims = initial_key_claims or remote_actions._saved_host_key_claims(workspace, ssh_id, conn)
+                if key_claims:
+                    clean_target['host_key_claims'] = key_claims
+                _check_no_pending(
+                    profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
+                    galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
+                    host_key_claims=key_claims,
+                )
+                _check_no_topology_pending(workspace, group_name, member_specs=member_specs, connection=conn)
+                if topo_claim is not None:
+                    member_keys = set(key_claims)
+                    for _pid, m_ssh_id, _m_unit, _m_gcomm in member_specs:
+                        member_keys.update(remote_actions._saved_host_key_claims(workspace, m_ssh_id, conn))
+                    if member_keys:
+                        clean_target['member_host_key_claims'] = sorted(member_keys)
+                row['target'] = json.dumps(clean_target)
+                return conn
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute('ROLLBACK')
+                conn.close()
+                raise
+
+        writer._transaction = transaction
         return type(store).audit_insert(writer, row)
 
-    writer._transaction, writer.audit_insert = transaction, insert
+    writer.audit_insert = insert
     audit.store = writer
     try:
         return audit.attempt([command], target=target, verified=verified)

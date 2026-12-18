@@ -365,17 +365,33 @@ def _host_claim_id(workspace, profile_id, ssh_id, unit):
     return cluster_recovery._hash([os.path.abspath(str(workspace.store.path)), profile_id, ssh_id, unit])
 
 
-def _host_key_claim_id(fingerprint):
-    """Opaque public-key identity, independent of credentials and audit redaction."""
+_HOST_KEY_FP_RE = re.compile(r'SHA256:[A-Za-z0-9+/]{43}')
+_CLAIM_HASH_RE = re.compile(r'[0-9a-f]{64}')
+
+
+def _valid_claim_hashes(values):
+    """Return sorted unique 64-hex claim digests, ignoring malformed or redacted entries."""
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return []
+    return sorted({v for v in values if isinstance(v, str) and _CLAIM_HASH_RE.fullmatch(v)})
+
+
+def _host_key_claims(fingerprint):
+    """Sorted per-key opaque identities, independent of credentials and audit redaction."""
     if not isinstance(fingerprint, str) or not fingerprint:
-        return None
-    return cluster_recovery._hash(['remote_host_key', fingerprint])
+        return []
+    claims = set()
+    for part in fingerprint.split(','):
+        item = part.strip()
+        if _HOST_KEY_FP_RE.fullmatch(item):
+            claims.add(cluster_recovery._hash(['remote_host_key', item]))
+    return sorted(claims)
 
 
-def _saved_host_key_claim(workspace, ssh_id, connection=None):
+def _saved_host_key_claims(workspace, ssh_id, connection=None):
     """Read local pinned trust only; never sign in or fetch a saved secret."""
     if not ssh_id:
-        return None
+        return []
     try:
         if connection is None:
             ssh = ssh_connections.get(workspace.store, ssh_id)
@@ -385,24 +401,37 @@ def _saved_host_key_claim(workspace, ssh_id, connection=None):
             row = connection.execute('SELECT payload FROM records WHERE id = ? AND kind = ?',
                                      (ssh_id, ssh_connections.KIND)).fetchone()
             if row is None:
-                return None
+                return []
             ssh = json.loads(row[0])
             ssh['_known_hosts'] = os.path.join(os.path.dirname(os.path.abspath(str(workspace.store.path))),
                                                'ssh_known_hosts')
-        return _host_key_claim_id(cluster_recovery._host_keys(ssh)['fingerprint'])
+        return _host_key_claims(cluster_recovery._host_keys(ssh)['fingerprint'])
     except (ValueError, OSError, KeyError):
         # Older/incomplete links still participate by profile, SSH/unit and
         # host_claim. Their existing service/recovery behavior is unchanged.
-        return None
+        return []
 
 
-def _row_host_key_claim(workspace, target, connection=None):
-    claim = target.get('host_key_claim')
-    if isinstance(claim, str) and re.fullmatch(r'[0-9a-f]{64}', claim):
-        return claim
-    # Legacy rows lack the opaque id and may have a redacted fingerprint.
-    return (_saved_host_key_claim(workspace, target.get('ssh_id'), connection)
-            or _host_key_claim_id(target.get('host_key_fingerprint')))
+def _row_host_key_claims(workspace, target, connection=None, include_members=False):
+    """Return the set of per-key claim digests for an audit row target."""
+    if not isinstance(target, dict):
+        return set()
+    claims = set(_valid_claim_hashes(target.get('host_key_claims')))
+    if not claims:
+        # Legacy rows lack host_key_claims and may have a redacted fingerprint.
+        claims.update(
+            _saved_host_key_claims(workspace, target.get('ssh_id'), connection)
+            or _host_key_claims(target.get('host_key_fingerprint'))
+        )
+    if include_members:
+        member_claims = _valid_claim_hashes(target.get('member_host_key_claims'))
+        if member_claims:
+            claims.update(member_claims)
+        elif isinstance(target.get('member_ssh_units'), list):
+            for pair in target['member_ssh_units']:
+                if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0]:
+                    claims.update(_saved_host_key_claims(workspace, pair[0], connection))
+    return claims
 
 
 def _owner_key(connection, profile_id, group_name):
@@ -560,8 +589,10 @@ def _trace_claim_expired(row, now=None):
         spawned_at = target.get('spawned_at')
         started = (created if spawned_at is None else
                    datetime.datetime.fromisoformat(spawned_at.replace('Z', '+00:00')))
-        return (created.utcoffset() is not None and started.utcoffset() is not None
-                and created <= started and (now - started).total_seconds() >= _trace_claim_wait(row))
+        if created.utcoffset() is None or started.utcoffset() is None:
+            return False
+        anchor = max(created, started)
+        return (now - anchor).total_seconds() >= _trace_claim_wait(row)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return False  # Malformed timestamps must not silently release a claim.
 
@@ -601,10 +632,12 @@ def _host_claim_rows(workspace, connection=None, recovery_unknown=True):
 
 
 def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
-                  galera_cluster_uuid=None, gr_group_name=None, host_key_claim=None, recording=False):
+                  galera_cluster_uuid=None, gr_group_name=None, host_key_claims=None, recording=False):
     """Yield live claims matching a host, cluster scope or topology member."""
     rows = _host_claim_rows(workspace, connection)
-    host_key_claim = host_key_claim or _saved_host_key_claim(workspace, ssh_id, connection)
+    claimant_keys = set(_valid_claim_hashes(host_key_claims))
+    if not claimant_keys:
+        claimant_keys = set(_saved_host_key_claims(workspace, ssh_id, connection))
     claim = _host_claim_id(workspace, profile_id, ssh_id, unit) if ssh_id and unit else None
     fixed_gcomm = galera_recovery._fixed_uuid(gcomm_uuid) if galera_recovery._uuid(gcomm_uuid) else None
     norm_galera_uuid = galera_recovery._uuid(galera_cluster_uuid)
@@ -616,8 +649,9 @@ def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uu
         target = row.get('target') or {}
         if not isinstance(target, dict):
             continue
-        if (host_key_claim and (recording or row.get('operation') == TRACE_OPERATION)
-                and _row_host_key_claim(workspace, target, connection) == host_key_claim):
+        if (claimant_keys and (recording or row.get('operation') == TRACE_OPERATION)
+                and claimant_keys.intersection(
+                    _row_host_key_claims(workspace, target, connection, include_members=recording))):
             yield row
             continue
         if profile_id and (target.get('profile_id') == profile_id or target.get('node') == profile_id):
@@ -680,11 +714,11 @@ def _recovery_unknown_refusal(tail):
 
 
 def _check_no_pending(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
-                      galera_cluster_uuid=None, gr_group_name=None, host_key_claim=None, recording=False):
+                      galera_cluster_uuid=None, gr_group_name=None, host_key_claims=None, recording=False):
     for row in _pending_rows(
         profile_id, ssh_id, unit, workspace, connection=connection, gcomm_uuid=gcomm_uuid,
         galera_cluster_uuid=galera_cluster_uuid, gr_group_name=gr_group_name,
-        host_key_claim=host_key_claim, recording=recording,
+        host_key_claims=host_key_claims, recording=recording,
     ):
         if row.get('operation') == TRACE_OPERATION:
             raise RemoteActionRefusal(
@@ -733,7 +767,7 @@ def _pending_row_label(workspace, row):
 #: cluster_recovery._node_matches_audit_row), with the shape each must have.
 _CLAIM_ID_FIELDS = (
     ('profile_id', 'id'), ('node', 'id'), ('ssh_id', 'id'), ('unit', 'unit'),
-    ('member_uuid', 'uuid'), ('gcomm_uuid', 'uuid'), ('host_key_claim', 'hash'),
+    ('member_uuid', 'uuid'), ('gcomm_uuid', 'uuid'),
 )
 
 
@@ -755,8 +789,6 @@ def _restore_claim_ids(clean_target, target):
         value = target.get(field)
         if not isinstance(value, str) or not value:
             continue
-        if shape == 'hash' and re.fullmatch(r'[0-9a-f]{64}', value) is None:
-            continue
         if shape == 'uuid' and not galera_recovery._uuid(value, allow_nil=True):
             continue
         if shape == 'unit':
@@ -767,11 +799,19 @@ def _restore_claim_ids(clean_target, target):
         if shape == 'id' and (len(value) > 200 or terminal_text(value) != value):
             continue
         clean_target[field] = value
-    # Cluster claim writers also use this helper. Derive from the original
-    # public fingerprint, never from the redacted display field or a secret.
-    key_claim = _host_key_claim_id(target.get('host_key_fingerprint'))
-    if key_claim:
-        clean_target['host_key_claim'] = key_claim
+    # Cluster and recovery claim writers also use this helper. Derive from the
+    # original public fingerprint, never from the redacted display field or a secret.
+    key_claims = (_host_key_claims(target.get('host_key_fingerprint'))
+                  or _valid_claim_hashes(target.get('host_key_claims')))
+    if key_claims:
+        clean_target['host_key_claims'] = key_claims
+    else:
+        clean_target.pop('host_key_claims', None)
+    member_key_claims = _valid_claim_hashes(target.get('member_host_key_claims'))
+    if member_key_claims:
+        clean_target['member_host_key_claims'] = member_key_claims
+    else:
+        clean_target.pop('member_host_key_claims', None)
     return clean_target
 
 
@@ -781,31 +821,16 @@ def _claim_attempt(audit, profile_id, ssh_id, unit, workspace, command, target, 
     store = audit.store
     writer = copy.copy(store)
     target = dict(target)
-    host_key_claim = (_host_key_claim_id(target.get('host_key_fingerprint'))
-                      or _saved_host_key_claim(workspace, ssh_id))
-    if host_key_claim:
-        target['host_key_claim'] = host_key_claim
+    initial_key_claims = (_host_key_claims(target.get('host_key_fingerprint'))
+                          or _valid_claim_hashes(target.get('host_key_claims')))
+    if initial_key_claims:
+        target['host_key_claims'] = initial_key_claims
     claim = _host_claim_id(workspace, profile_id, ssh_id, unit)
     norm_galera_uuid = galera_recovery._uuid(galera_cluster_uuid)
     norm_gr_group = galera_recovery._uuid(gr_group_name)
     cluster_claim = _cluster_claim_id(
         workspace, galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
     )
-
-    def transaction():
-        conn = store._transaction()
-        try:
-            _check_no_pending(
-                profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
-                galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
-                host_key_claim=host_key_claim, recording=audit.operation == TRACE_OPERATION,
-            )
-            return conn
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute('ROLLBACK')
-            conn.close()
-            raise
 
     def insert(row):
         row = dict(row)
@@ -818,9 +843,32 @@ def _claim_attempt(audit, profile_id, ssh_id, unit, workspace, command, target, 
         if cluster_claim is not None:
             clean_target['cluster_claim'] = cluster_claim
         row['target'] = json.dumps(clean_target)
+
+        # audit_insert opens this transaction before it reads row, so the
+        # host-key claims read under BEGIN IMMEDIATE are the ones stored.
+        def transaction():
+            conn = store._transaction()
+            try:
+                key_claims = initial_key_claims or _saved_host_key_claims(workspace, ssh_id, conn)
+                if key_claims:
+                    clean_target['host_key_claims'] = key_claims
+                    row['target'] = json.dumps(clean_target)
+                _check_no_pending(
+                    profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
+                    galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
+                    host_key_claims=key_claims, recording=audit.operation == TRACE_OPERATION,
+                )
+                return conn
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute('ROLLBACK')
+                conn.close()
+                raise
+
+        writer._transaction = transaction
         return type(store).audit_insert(writer, row)
 
-    writer._transaction, writer.audit_insert = transaction, insert
+    writer.audit_insert = insert
     audit.store = writer
     try:
         return audit.attempt([command], target=target, verified=verified)
@@ -853,17 +901,13 @@ def _trace_prepare_spawn(audit):
         raise
 
 
-def _trace_check_running_lease(audit):
-    """Do not deliver stdin after slow post-spawn preparation exhausts the lease."""
-    rows = audit.store.audit_records(record_id=audit.id)
-    if not rows or rows[0].get('status') != 'pending' or _trace_claim_expired(rows[0]):
-        raise RemoteActionRefusal('The recording lease expired before its program could be sent.', code='review')
-
-
 def _trace_record_spawn(audit, conn):
     """Commit the actual spawn timestamp before any bpftrace stdin is sent."""
-    target = json.loads(conn.execute('SELECT target FROM audit WHERE id = ?', (audit.id,)).fetchone()[0])
-    target['spawned_at'] = _now_iso()
+    attempted_at, raw_target = conn.execute(
+        'SELECT attempted_at, target FROM audit WHERE id = ?', (audit.id,)
+    ).fetchone()
+    target = json.loads(raw_target)
+    target['spawned_at'] = cluster_recovery._spawn_stamp(attempted_at)
     conn.execute('UPDATE audit SET target = ? WHERE id = ?', (json.dumps(target), audit.id))
     conn.execute('COMMIT')
 
@@ -880,13 +924,13 @@ def _record_spawn(audit, operation=OPERATION):
     conn = audit.store._transaction()
     try:
         row = conn.execute(
-            'SELECT target FROM audit WHERE id = ? AND status = ? AND operation = ?',
+            'SELECT target, attempted_at FROM audit WHERE id = ? AND status = ? AND operation = ?',
             (audit.id, 'pending', operation),
         ).fetchone()
         if row is None:
             raise ValueError('The pending host-command audit could not record when SSH started.')
         target = json.loads(row[0])
-        target['spawned_at'] = _now_iso()
+        target['spawned_at'] = cluster_recovery._spawn_stamp(row[1])
         conn.execute('UPDATE audit SET target = ? WHERE id = ?', (json.dumps(target), audit.id))
         conn.execute('COMMIT')
     except BaseException:

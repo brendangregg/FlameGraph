@@ -146,7 +146,7 @@ class RemoteTraceSecfix3Tests(TraceHarness):
             with self.subTest(secret=secret):
                 audit = self.claim(password=secret)
                 row = self.row(audit.id)
-                self.assertEqual(row['target']['host_key_claim'], remote_actions._host_key_claim_id(self.host_fp))
+                self.assertEqual(row['target']['host_key_claims'], remote_actions._host_key_claims(self.host_fp))
                 if secret != 'a':
                     self.assertNotEqual(row['target']['host_key_fingerprint'], self.host_fp)
                 self.assertEqual(self.process_claims([
@@ -335,8 +335,8 @@ class RemoteTraceSecfix3Tests(TraceHarness):
              'host_key_fingerprint': self.host_fp}, {}, group_name='cluster',
             member_specs=[('p1', self.ssh['id'], 'mysql.service', None)], topology_claim=True)
         self.assertIsNotNone(cluster.id)
-        self.assertEqual(self.row(cluster.id)['target']['host_key_claim'],
-                         remote_actions._host_key_claim_id(self.host_fp))
+        self.assertEqual(self.row(cluster.id)['target']['host_key_claims'],
+                         remote_actions._host_key_claims(self.host_fp))
 
 
 if __name__ == '__main__':

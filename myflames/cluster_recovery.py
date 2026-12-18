@@ -102,6 +102,23 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
 
 
+def _spawn_stamp(attempted_at):
+    """When SSH started, never earlier than the claim's own creation time.
+
+    A backward wall-clock step between the claim and the spawn would store a
+    start before the claim, which acknowledgement rejects as invalid; the row
+    could then never be acknowledged and would block the host for good.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        created = datetime.datetime.fromisoformat(attempted_at.replace('Z', '+00:00'))
+        if created.utcoffset() is not None and created > now:
+            now = created
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        pass
+    return now.isoformat()
+
+
 def _hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
                                      ensure_ascii=True, allow_nan=False).encode('ascii')).hexdigest()
@@ -1794,12 +1811,12 @@ def _record_spawn(audit):
     """
     connection = audit.store._transaction()
     try:
-        row = connection.execute('SELECT target FROM audit WHERE id = ? AND status = ? AND operation = ?',
+        row = connection.execute('SELECT target, attempted_at FROM audit WHERE id = ? AND status = ? AND operation = ?',
                                  (audit.id, 'pending', OPERATION)).fetchone()
         if row is None:
             raise ValueError('The pending host-command audit could not record when SSH started.')
         target = json.loads(row[0])
-        target['spawned_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        target['spawned_at'] = _spawn_stamp(row[1])
         connection.execute('UPDATE audit SET target = ? WHERE id = ?', (json.dumps(target), audit.id))
         connection.execute('COMMIT')
     except BaseException:
@@ -2066,7 +2083,12 @@ def _run_locked(payload, workspace, session):
                 raise ValueError('This command progress ID was already used. Review again. Nothing was run.')
             progress.cancel = event
             progress.set('checking')
-            target = {'node': node['node'], 'gcomm_uuid': node.get('last_proved_gcomm_uuid'), 'ssh_id': ssh['id']}
+            target = {
+                'node': node['node'],
+                'gcomm_uuid': node.get('last_proved_gcomm_uuid'),
+                'ssh_id': ssh['id'],
+                'host_key_fingerprint': trust['fingerprint'],
+            }
             with run_state['lock']:
                 if registry.closed or shutdown_event.is_set():
                     raise ValueError('The workspace is closing. Nothing was run.')
