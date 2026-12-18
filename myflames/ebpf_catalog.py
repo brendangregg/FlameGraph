@@ -864,6 +864,9 @@ class _Syntax:
         self.ptr = "->" if ver[:2] < (0, 26) else "."
         # 0.22+ replaced delete(@m[k]) with delete(@m, k) (docs/migration_guide.md).
         self.new_delete = ver[:2] >= (0, 22)
+        # 0.25+ warns "Return value discarded." unless delete() is discarded with `_ = delete(...)`
+        # (v0.25.0 PR #4836 / v0.26.0 TypeChecker::visit(ExprStatement)).
+        self.discard_delete = ver[:2] >= (0, 25)
 
     def probe_entry(self, name: str) -> str:
         return "%s:%s%s" % (self.fn_entry, self.fn_mod, name)
@@ -874,8 +877,12 @@ class _Syntax:
     def delete(self, map_name: str, *keys: str) -> str:
         if self.new_delete:
             if len(keys) == 1:
-                return "delete(%s, %s);" % (map_name, keys[0])
-            return "delete(%s, (%s));" % (map_name, ", ".join(keys))
+                call = "delete(%s, %s);" % (map_name, keys[0])
+            else:
+                call = "delete(%s, (%s));" % (map_name, ", ".join(keys))
+            if self.discard_delete:
+                return "_ = " + call
+            return call
         return "delete(%s[%s]);" % (map_name, ", ".join(keys))
 
 
@@ -1083,18 +1090,33 @@ def _prog_fsync_by_file(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     enter_body = [
         "  @ts[tid] = nsecs;",
         "  $fd = (uint64)%sfd;" % a,
+        "  $kfd = kptr($fd);",
         "  $faddr = (uint64)0;",
         "  $task = kptr((struct task_struct *)curtask);",
         "  $files = $task%sfiles;" % p,
         "  if ($files != 0) {",
         "    $fdt = $files%sfdt;" % p,
         "    if ($fdt != 0) {",
-        "      if ($fd < (uint64)$fdt%smax_fds) {" % p,
-        "        $farr = (uint64)$fdt%sfd;" % p,
-        "        if ($farr != 0) {",
-        "          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));",
-        "          $faddr = *$fp;",
-        "        }",
+        "      if ($kfd < (uint64)$fdt%smax_fds) {" % p,
+    ] + (
+        # 0.14-0.16 read 0 through a `uint64 *` cast built from the table address
+        # (lab, bpftrace 0.14.0 on 5.15: every key came out empty); typed pointer
+        # arithmetic on struct fdtable.fd (struct file **) reads the entry there.
+        [
+            "        $farr = $fdt%sfd;" % p,
+            "        if ($farr != 0) {",
+            "          $faddr = (uint64)*($farr + $kfd);",
+            "        }",
+        ]
+        if syn.ver[:2] < (0, 17)
+        else [
+            "        $farr = (uint64)$fdt%sfd;" % p,
+            "        if ($farr != 0) {",
+            "          $fp = kptr((uint64 *)($farr + $kfd * (uint64)8));",
+            "          $faddr = *$fp;",
+            "        }",
+        ]
+    ) + [
         "      }",
         "    }",
         "  }",
@@ -1341,13 +1363,15 @@ def _prog_syscalls(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "  @ts[tid] = nsecs;",
             "}",
             "tracepoint:raw_syscalls:sys_exit /pid == %d && @ts[tid] > 0/ {" % pid,
-            "  $us = (nsecs - @ts[tid]) / 1000;",
+            "  $ts = @ts[tid];",
+            "  " + del_ts,
+            "  $now = nsecs;",
+            "  $us = $now > $ts ? (uint64)((int64)$now - (int64)$ts) / (uint64)1000 : (uint64)0;",
             "  @calls[tid, comm, %sid] = count();" % a,
             "  @total_us[tid, comm, %sid] = sum($us);" % a,
             "  if (%sret < 0) {" % a,
             "    @errors[tid, comm, %sid] = count();" % a,
             "  }",
-            "  " + del_ts,
             "}",
             "interval:s:%d {" % seconds,
             "  clear(@ts);",

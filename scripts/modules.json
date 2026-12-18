@@ -1076,6 +1076,7 @@
         "test/test_ebpf_catalog_cat1.py",
         "test/test_ebpf_catalog_cat2.py",
         "test/test_ebpf_catalog_cat3.py",
+        "test/test_ebpf_catalog_cat4.py",
         "test/test_ebpf_catalog_out2.py",
         "test/test_ebpf_live_fixtures.py",
         "test/test_ebpf_output.py",
