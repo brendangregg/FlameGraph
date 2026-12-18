@@ -18,10 +18,9 @@
 #
 # The AppArmor profile printed below follows electron-builder's
 # templates/linux/apparmor-profile.tpl (the one the .deb and .rpm packages
-# install), attached to this AppImage's path instead of /opt/myflames.
-# To confirm on Ubuntu 24.04 before release: that the profile attached to the
-# AppImage file also covers the app started from the mounted image, and that
-# `unshare -Ur true` then succeeds.
+# install), attached to this AppImage's path instead of /opt/myflames. On
+# Ubuntu 24.04 it also covers the app started from the mounted image, whose
+# renderers then run with seccomp and their own user and pid namespaces.
 
 here=$(dirname "$(readlink -f "$0")")
 

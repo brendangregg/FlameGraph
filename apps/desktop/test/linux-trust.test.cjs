@@ -330,9 +330,9 @@ function fixture() {
   fs.writeFileSync(execPath, 'running app', { mode: 0o755 });
   const bytes = Buffer.from('new app');
   const name = 'myflames-3.4.0-linux-x64.AppImage';
-  fs.writeFileSync(path.join(updates, name), bytes);
+  fs.writeFileSync(path.join(updates, name), bytes, { mode: 0o600 });
   fs.writeFileSync(path.join(updates, updater.MANIFEST), JSON.stringify({ schema_version: 'staged-update-1.0',
-    version: '3.4.0', platform: 'linux', file: name, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') }));
+    version: '3.4.0', platform: 'linux', file: name, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') }), { mode: 0o600 });
   const env = { APPIMAGE: file, APPDIR: appdir };
   return { root, dir, file, updates, execPath, env,
     options: { folder: updates, currentVersion: '3.3.3', version: '3.4.0', env, execPath } };

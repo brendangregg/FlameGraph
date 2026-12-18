@@ -79,11 +79,11 @@ test('links in the updates folder are never followed', () => {
   fs.symlinkSync(path.join(outside, updater.MANIFEST), path.join(dir, updater.MANIFEST));
   assert.throws(() => updater.readManifest(dir, 'darwin'), /not a plain file/);
   const linked = folder();
-  fs.writeFileSync(path.join(linked, updater.MANIFEST), fs.readFileSync(path.join(outside, updater.MANIFEST)));
+  fs.writeFileSync(path.join(linked, updater.MANIFEST), fs.readFileSync(path.join(outside, updater.MANIFEST)), { mode: 0o600 });
   fs.symlinkSync(real, path.join(linked, path.basename(real)));
   assert.throws(() => updater.verifyStaged(linked, '3.3.3', 'darwin'), /not a plain file/);
   const big = folder();
-  fs.writeFileSync(path.join(big, updater.MANIFEST), ' '.repeat(5000));
+  fs.writeFileSync(path.join(big, updater.MANIFEST), ' '.repeat(5000), { mode: 0o600 });
   assert.throws(() => updater.readManifest(big, 'darwin'), /too large/);
 });
 
@@ -389,8 +389,8 @@ const APPIMAGE_NAME = 'myflames-3.4.0-linux-x64.AppImage';
 function stageLinux(dir, overrides = {}, name = APPIMAGE_NAME, content = newBytes) {
   const record = { schema_version: 'staged-update-1.0', version: '3.4.0', platform: 'linux', file: name,
     size: content.length, sha256: crypto.createHash('sha256').update(content).digest('hex'), staged_at: '2026-12-18T12:00:00Z', ...overrides };
-  fs.writeFileSync(path.join(dir, name), content);
-  fs.writeFileSync(path.join(dir, updater.MANIFEST), JSON.stringify(record));
+  fs.writeFileSync(path.join(dir, name), content, { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, updater.MANIFEST), JSON.stringify(record), { mode: 0o600 });
   return path.join(dir, name);
 }
 // The running AppImage, in a folder of its own.
@@ -517,7 +517,7 @@ test('the AppImage is never replaced from a folder it cannot write, through a li
   assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: target.env, fileSystem: noRename }), /could not replace its AppImage \(EXDEV\)/);
   untouched(target);
   // The AppImage swapped for another file while the update was written.
-  const swapped = { ...fs, fchmodSync(fd, mode) { fs.fchmodSync(fd, mode); fs.renameSync(target.file, target.file + '.moved'); fs.writeFileSync(target.file, 'old AppImage bytes'); } };
+  const swapped = { ...fs, fchmodSync(fd, mode) { fs.fchmodSync(fd, mode); fs.renameSync(target.file, target.file + '.moved'); fs.writeFileSync(target.file, 'old AppImage bytes', { mode: 0o755 }); } };
   assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: target.env, fileSystem: swapped }), /changed while/);
   fs.unlinkSync(target.file + '.moved');
   untouched(target);

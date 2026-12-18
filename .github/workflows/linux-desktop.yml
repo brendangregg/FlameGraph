@@ -101,6 +101,10 @@ jobs:
       - name: Launcher tests
         working-directory: apps/desktop
         run: npm test
+      - name: Launcher tests under umask 0002
+        # Ubuntu desktop sessions run with umask 0002 (user private groups).
+        working-directory: apps/desktop
+        run: umask 0002 && npm test
       - name: MySQL client archive digest
         id: mysql-client
         run: echo "sha256=$(node -p "require('./apps/desktop/mysql-client.lock.json').archives['linux-x64'].sha256")" >> "$GITHUB_OUTPUT"

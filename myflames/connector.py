@@ -645,7 +645,7 @@ def _private_group(gid, _read=None):
         if len(fields) != 4:
             return False
         group_name, _pw, gid_text, members_text = fields
-        if not re.fullmatch(r'-?[0-9]{1,10}', gid_text):
+        if not re.fullmatch(r'[0-9]{1,10}', gid_text):
             return False
         if int(gid_text) != gid:
             continue
@@ -667,7 +667,7 @@ def _private_group(gid, _read=None):
         if len(fields) != 7:
             return False
         pw_name, _pw_pass, uid_text, gid_text, _gecos, _home, _shell = fields
-        if not (re.fullmatch(r'-?[0-9]{1,10}', uid_text) and re.fullmatch(r'-?[0-9]{1,10}', gid_text)):
+        if not (re.fullmatch(r'[0-9]{1,10}', uid_text) and re.fullmatch(r'[0-9]{1,10}', gid_text)):
             return False
         if int(gid_text) != gid:
             continue

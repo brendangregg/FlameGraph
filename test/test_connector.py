@@ -671,6 +671,20 @@ class TestClientSelection(unittest.TestCase):
                         connector._check_client_trust(path, _lstat=lstat, _read=read, _getxattr=no_acl)
                     self.assertEqual(str(caught.exception), expected_error)
 
+    def test_linux_user_private_group_refuses_signed_numbers(self):
+        import pwd
+        name = pwd.getpwuid(os.geteuid()).pw_name
+        uid, gid = os.geteuid(), os.getegid()
+        good_group = '%s:x:%d:\n' % (name, gid)
+        good_passwd = '%s:x:%d:%d::/h:/bin/sh\n' % (name, uid, gid)
+        files = {'/etc/group': good_group, '/etc/passwd': good_passwd}
+        self.assertTrue(connector._private_group(gid, _read=files.__getitem__))
+        for group, users in (('%s:x:-%d:\n' % (name, gid), good_passwd),
+                             (good_group, '%s:x:-%d:%d::/h:/bin/sh\n' % (name, uid, gid)),
+                             (good_group, '%s:x:%d:-%d::/h:/bin/sh\n' % (name, uid, gid))):
+            files = {'/etc/group': group, '/etc/passwd': users}
+            self.assertFalse(connector._private_group(gid, _read=files.__getitem__), (group, users))
+
     def test_linux_user_private_group_refuses_oversized_numbers_without_raising(self):
         import pwd
         name = pwd.getpwuid(os.geteuid()).pw_name

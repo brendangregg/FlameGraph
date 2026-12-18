@@ -135,7 +135,9 @@ function trustedPosixPath(file, fileSystem = fs, euid = typeof process.geteuid =
       (info.isDirectory() && info.uid === 0 && (info.mode & 0o1000)) || groupWritable(element, info);
   };
   try {
-    if (platform === 'linux') {
+    // Every POSIX platform walks link by link; only the private-group exception
+    // (groupWritable) is Linux-only.
+    {
       let links = 0;
       // Do not normalize '..' before visiting it: a link can bounce through a
       // writable directory even though its eventual realpath is private.
@@ -182,16 +184,6 @@ function trustedPosixPath(file, fileSystem = fs, euid = typeof process.geteuid =
       const resolved = fileSystem.realpathSync(file);
       return resolved === file || walk(resolved);
     }
-    for (let element of [file, fileSystem.realpathSync(file)]) {
-      while (true) {
-        const info = fileSystem.lstatSync(element);
-        if (!allowed(element, info)) return false;
-        const parent = path.posix.dirname(element);
-        if (parent === element) break;
-        element = parent;
-      }
-    }
-    return true;
   } catch { return false; }
 }
 
