@@ -1,0 +1,127 @@
+{"type": "attached_probes", "data": {"probes": 7}}
+{"type": "printf", "data": "fs\t628\t984\tib_log_flush\tfsync\t10497\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t796\t984\tib_log_flush\tfsync\t10291\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t840\t984\tib_log_flush\tfsync\t21591\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t872\t2049\tconnection\tread\t34543\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1163\t2051\tconnection\tread\t10356\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1309\t965\tib_pg_flush_co\tfsync\t15680\tmysql/#ib_16384_0.dblwr\n"}
+{"type": "printf", "data": "fs\t1309\t2049\tconnection\tread\t28738\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1316\t984\tib_log_flush\tfsync\t20738\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t1340\t947\tib_io_wr-2\tfsync\t16503\tlab_cat/sbtest1.ibd\n"}
+{"type": "printf", "data": "fs\t1341\t2049\tconnection\tread\t29913\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1358\t947\tib_io_wr-2\tfsync\t11936\tmysql/undo_001\n"}
+{"type": "printf", "data": "fs\t1364\t984\tib_log_flush\tfsync\t12069\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t1369\t947\tib_io_wr-2\tfsync\t10378\tlab_cat/sbtest1.ibd\n"}
+{"type": "printf", "data": "fs\t1380\t984\tib_log_flush\tfsync\t13027\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t1383\t947\tib_io_wr-2\tfsync\t14531\tmysql/undo_001\n"}
+{"type": "printf", "data": "fs\t1729\t984\tib_log_flush\tfsync\t14333\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t1751\t984\tib_log_flush\tfsync\t10799\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t1766\t2049\tconnection\tread\t36622\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2181\t984\tib_log_flush\tfsync\t15766\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t2191\t2049\tconnection\tread\t40064\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2326\t955\tib_io_wr-4\tfsync\t14136\tmysql/undo_001\n"}
+{"type": "printf", "data": "fs\t2331\t984\tib_log_flush\tfsync\t11087\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t2356\t955\tib_io_wr-4\tfsync\t13194\tmysql/undo_002\n"}
+{"type": "printf", "data": "fs\t2374\t955\tib_io_wr-4\tfsync\t13555\tmysql/undo_001\n"}
+{"type": "printf", "data": "fs\t2378\t942\tib_io_wr-1\tfsync\t10866\tmysql/undo_002\n"}
+{"type": "printf", "data": "fs\t2606\t984\tib_log_flush\tfsync\t15403\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t2617\t2049\tconnection\tread\t36554\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2721\t984\tib_log_flush\tfsync\t10593\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t3043\t2049\tconnection\tread\t52397\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3056\t984\tib_log_flush\tfsync\t11520\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t3308\t984\tib_log_flush\tfsync\t11914\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t3312\t965\tib_pg_flush_co\tfsync\t12474\tmysql/#ib_16384_0.dblwr\n"}
+{"type": "printf", "data": "fs\t3332\t955\tib_io_wr-4\tfsync\t10609\tmysql/undo_001\n"}
+{"type": "printf", "data": "fs\t3418\t984\tib_log_flush\tfsync\t10006\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t3462\t984\tib_log_flush\tfsync\t11190\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t3480\t2049\tconnection\tread\t57232\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3487\t984\tib_log_flush\tfsync\t15087\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t3494\t2049\tconnection\tread\t12874\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3834\t984\tib_log_flush\tfsync\t15110\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t3909\t2049\tconnection\tread\t43378\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3911\t984\tib_log_flush\tfsync\t10471\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4061\t984\tib_log_flush\tfsync\t10622\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4133\t984\tib_log_flush\tfsync\t10594\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4236\t984\tib_log_flush\tfsync\t10296\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4262\t984\tib_log_flush\tfsync\t13427\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4291\t984\tib_log_flush\tfsync\t12394\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4315\t947\tib_io_wr-2\tfsync\t14623\tmysql/undo_002\n"}
+{"type": "printf", "data": "fs\t4349\t984\tib_log_flush\tfsync\t16057\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4359\t2049\tconnection\tread\t45195\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4372\t984\tib_log_flush\tfsync\t11312\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4550\t984\tib_log_flush\tfsync\t11251\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4745\t984\tib_log_flush\tfsync\t16025\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4784\t984\tib_log_flush\tfsync\t11353\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4799\t2049\tconnection\tread\t52206\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4812\t2049\tconnection\tread\t11137\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4814\t984\tib_log_flush\tfsync\t10613\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4825\t984\tib_log_flush\tfsync\t10707\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4857\t984\tib_log_flush\tfsync\t10659\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t4937\t984\tib_log_flush\tfsync\t10048\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5194\t984\tib_log_flush\tfsync\t11788\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5230\t2049\tconnection\tread\t36829\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5235\t984\tib_log_flush\tfsync\t18199\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5357\t984\tib_log_flush\tfsync\t10597\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5512\t984\tib_log_flush\tfsync\t11852\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5576\t984\tib_log_flush\tfsync\t11994\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5663\t2049\tconnection\tread\t54547\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5678\t984\tib_log_flush\tfsync\t12064\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5690\t984\tib_log_flush\tfsync\t10973\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5938\t984\tib_log_flush\tfsync\t10221\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t5998\t984\tib_log_flush\tfsync\t15022\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6091\t2049\tconnection\tread\t34082\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6104\t984\tib_log_flush\tfsync\t11701\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6490\t984\tib_log_flush\tfsync\t15784\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6512\t984\tib_log_flush\tfsync\t15591\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6525\t2049\tconnection\tread\t48062\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6538\t984\tib_log_flush\tfsync\t11768\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6541\t2049\tconnection\tread\t11272\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6594\t984\tib_log_flush\tfsync\t10231\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6641\t984\tib_log_flush\tfsync\t10550\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6704\t984\tib_log_flush\tfsync\t10661\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t6968\t2049\tconnection\tread\t38474\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7056\t984\tib_log_flush\tfsync\t10019\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t7323\t984\tib_log_flush\tfsync\t13285\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t7330\t947\tib_io_wr-2\tfsync\t15987\tlab_cat/sbtest1.ibd\n"}
+{"type": "printf", "data": "fs\t7361\t984\tib_log_flush\tfsync\t22358\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t7363\t947\tib_io_wr-2\tfsync\t18271\tlab_cat/sbtest1.ibd\n"}
+{"type": "printf", "data": "fs\t7393\t2049\tconnection\tread\t32335\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7818\t2049\tconnection\tread\t36596\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7826\t984\tib_log_flush\tfsync\t16863\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t8224\t984\tib_log_flush\tfsync\t21731\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t8246\t2049\tconnection\tread\t47124\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8326\t947\tib_io_wr-2\tfsync\t10732\tmysql/undo_002\n"}
+{"type": "printf", "data": "fs\t8337\t984\tib_log_flush\tfsync\t10206\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t8372\t984\tib_log_flush\tfsync\t10884\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t8378\t965\tib_pg_flush_co\tfsync\t10138\tmysql/#ib_16384_0.dblwr\n"}
+{"type": "printf", "data": "fs\t8383\t942\tib_io_wr-1\tfsync\t20699\tlab_cat/sbtest1.ibd\n"}
+{"type": "printf", "data": "fs\t8424\t949\tib_io_wr-3\tfsync\t10153\tlab_cat/sbtest1.ibd\n"}
+{"type": "printf", "data": "fs\t8438\t965\tib_pg_flush_co\tfsync\t11607\tmysql/#ib_16384_0.dblwr\n"}
+{"type": "printf", "data": "fs\t8445\t984\tib_log_flush\tfsync\t11743\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t8468\t947\tib_io_wr-2\tfsync\t12580\tmysql/undo_001\n"}
+{"type": "printf", "data": "fs\t8549\t984\tib_log_flush\tfsync\t14239\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t8656\t984\tib_log_flush\tfsync\t18003\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t8693\t2049\tconnection\tread\t37819\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9133\t2049\tconnection\tread\t59538\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9135\t984\tib_log_flush\tfsync\t10830\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t9320\t984\tib_log_flush\tfsync\t11680\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t9336\t942\tib_io_wr-1\tfsync\t10843\tmysql/undo_001\n"}
+{"type": "printf", "data": "fs\t9561\t2049\tconnection\tread\t49241\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9659\t984\tib_log_flush\tfsync\t12888\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t9995\t2049\tconnection\tread\t26903\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t10009\t2049\tconnection\tread\t11730\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t10339\t942\tib_io_wr-1\tfsync\t12985\tmysql/undo_002\n"}
+{"type": "printf", "data": "fs\t10368\t984\tib_log_flush\tfsync\t14376\t#innodb_redo/#ib_redo21\n"}
+{"type": "printf", "data": "fs\t10401\t2049\tconnection\tread\t36321\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t10495\t984\tib_log_flush\tfsync\t10547\t#innodb_redo/#ib_redo21\n"}
+
+
+{"type": "map", "data": {"@dn_f": {"984": "#innodb_redo"}}}
+{"type": "map", "data": {"@dn_r": {"1194": "TCP", "2049": "TCP", "2050": "TCP", "2051": "TCP", "7215": "TCP"}}}
+{"type": "map", "data": {"@dn_w": {"986": "#innodb_redo", "1194": "mysql", "2050": "TCP", "2051": "TCP", "7215": "TCP"}}}
+{"type": "map", "data": {"@fn_f": {"984": "#ib_redo21"}}}
+{"type": "map", "data": {"@fn_r": {"1194": "TCP", "2049": "TCP", "2050": "TCP", "2051": "TCP", "7215": "TCP"}}}
+{"type": "map", "data": {"@fn_w": {"986": "#ib_redo21", "1194": "binlog.000009", "2050": "TCP", "2051": "TCP", "7215": "TCP"}}}
+{"type": "map", "data": {"@ts_f": {"984": 15279814279147}}}
+{"type": "map", "data": {"@ts_r": {"2049": 15280059988177, "2051": 15280129042009, "7215": 15280132853529, "1194": 15280145712782, "2050": 15280149388742}}}
+{"type": "map", "data": {"@ts_w": {"2051": 15279927282984, "7215": 15279927598922, "1194": 15279937681415, "2050": 15279938484301, "986": 15279939449077}}}

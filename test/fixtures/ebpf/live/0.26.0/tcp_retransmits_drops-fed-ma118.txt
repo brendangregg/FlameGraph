@@ -1,0 +1,6 @@
+stdin:4:7-35: WARNING: Return value discarded.
+      delete(@mysock, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{"type": "attached_probes", "count": 4, "data": {"probes": 4}}
+{"type": "map", "data": {"@drops": {"SKB_DROP_REASON_TCP_OLD_DATA,tcp_data_queue": 9, "SKB_DROP_REASON_QUEUE_PURGE,sk_stream_kill_queues": 25}}}
+{"type": "map", "data": {"@retransmits": {"127.0.0.1,3306": 9}}}

@@ -1,0 +1,12 @@
+{
+  "bpftrace_version": "v0.17.0",
+  "entry": "off_cpu",
+  "exit_code": 124,
+  "kernel": "6.1.0-59-amd64",
+  "kill_budget_s": 75,
+  "pid": 490,
+  "requested_seconds": 10,
+  "seconds": 86,
+  "server_version": "8.4.13-13",
+  "vm": "deb12-ps84"
+}

@@ -1,0 +1,4 @@
+{"type": "attached_probes", "data": {"probes": 3}}
+
+
+{"type": "hist", "data": {"@fsync_us": {"mysql,#innodb_redo": [{"min": 2048, "max": 4095, "count": 1}]}}}

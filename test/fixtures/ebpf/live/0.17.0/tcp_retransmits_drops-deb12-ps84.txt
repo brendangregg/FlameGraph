@@ -1,0 +1,5 @@
+{"type": "attached_probes", "data": {"probes": 4}}
+
+
+{"type": "map", "data": {"@drops": {"23,tcp_data_queue": 6}}}
+{"type": "map", "data": {"@retransmits": {"127.0.0.1,38638": 1, "127.0.0.1,57226": 1, "127.0.0.1,57282": 1, "127.0.0.1,38660": 1, "127.0.0.1,3306": 2}}}

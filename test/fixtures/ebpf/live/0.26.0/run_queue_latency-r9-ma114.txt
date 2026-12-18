@@ -1,0 +1,37 @@
+stdin:29:12-31: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
+    $us = (nsecs - $qt) / 1000;
+           ~~~~~~~~~~~~~~~~~~~
+stdin:29:12-31: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
+    $us = (nsecs - $qt) / 1000;
+           ~~~~~~~~~~~~~~~~~~~
+stdin:29:12-17: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
+    $us = (nsecs - $qt) / 1000;
+           ~~~~~
+stdin:29:20-23: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
+    $us = (nsecs - $qt) / 1000;
+                   ~~~
+stdin:11:7-30: WARNING: Return value discarded.
+      delete(@exiting, $tid);
+      ~~~~~~~~~~~~~~~~~~~~~~~
+stdin:17:9-32: WARNING: Return value discarded.
+        delete(@pending, $tid);
+        ~~~~~~~~~~~~~~~~~~~~~~~
+stdin:24:5-28: WARNING: Return value discarded.
+    delete(@pending, $tid);
+    ~~~~~~~~~~~~~~~~~~~~~~~
+stdin:30:5-29: WARNING: Return value discarded.
+    delete(@qtime, $next_t);
+    ~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:44:5-26: WARNING: Return value discarded.
+    delete(@qtime, $tid);
+    ~~~~~~~~~~~~~~~~~~~~~
+stdin:47:5-28: WARNING: Return value discarded.
+    delete(@pending, $tid);
+    ~~~~~~~~~~~~~~~~~~~~~~~
+stdin:50:5-26: WARNING: Return value discarded.
+    delete(@mysqld, $tid);
+    ~~~~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 5, "data": {"probes": 5}}
+{"type": "map", "data": {"@mysqld": {"5152": 1, "5153": 1, "5098": 1, "5155": 1, "5154": 1}}}
+{"type": "hist", "data": {"@runq_us": {"5291,mariadbd": [{"min": 0, "max": 0, "count": 7},{"min": 1, "max": 1, "count": 7},{"min": 2, "max": 3, "count": 4},{"min": 4, "max": 7, "count": 1},{"min": 8, "max": 15, "count": 0},{"min": 16, "max": 31, "count": 0},{"min": 32, "max": 63, "count": 0},{"min": 64, "max": 127, "count": 0},{"min": 128, "max": 255, "count": 0},{"min": 256, "max": 511, "count": 0},{"min": 512, "max": 1023, "count": 1}], "809,mariadbd": [{"min": 1, "max": 1, "count": 2},{"min": 2, "max": 3, "count": 2},{"min": 4, "max": 7, "count": 2},{"min": 8, "max": 15, "count": 1},{"min": 16, "max": 31, "count": 0},{"min": 32, "max": 63, "count": 2},{"min": 64, "max": 127, "count": 1},{"min": 128, "max": 255, "count": 0},{"min": 256, "max": 511, "count": 3},{"min": 512, "max": 1023, "count": 4},{"min": 1024, "max": 2047, "count": 3},{"min": 2048, "max": 4095, "count": 0},{"min": 4096, "max": 8191, "count": 0},{"min": 8192, "max": 16383, "count": 1}], "738,mariadbd": [{"min": 2, "max": 3, "count": 21},{"min": 4, "max": 7, "count": 3},{"min": 8, "max": 15, "count": 1}], "5146,mariadbd": [{"min": 0, "max": 0, "count": 6},{"min": 1, "max": 1, "count": 9},{"min": 2, "max": 3, "count": 5},{"min": 4, "max": 7, "count": 4},{"min": 8, "max": 15, "count": 0},{"min": 16, "max": 31, "count": 2},{"min": 32, "max": 63, "count": 2}], "4850,mariadbd": [{"min": 0, "max": 0, "count": 9},{"min": 1, "max": 1, "count": 11},{"min": 2, "max": 3, "count": 18},{"min": 4, "max": 7, "count": 13},{"min": 8, "max": 15, "count": 5},{"min": 16, "max": 31, "count": 4},{"min": 32, "max": 63, "count": 4},{"min": 64, "max": 127, "count": 11},{"min": 128, "max": 255, "count": 8},{"min": 256, "max": 511, "count": 3},{"min": 512, "max": 1023, "count": 6},{"min": 1024, "max": 2047, "count": 2},{"min": 2048, "max": 4095, "count": 0},{"min": 4096, "max": 8191, "count": 3},{"min": 8192, "max": 16383, "count": 1}], "5147,mariadbd": [{"min": 0, "max": 0, "count": 10},{"min": 1, "max": 1, "count": 12},{"min": 2, "max": 3, "count": 15},{"min": 4, "max": 7, "count": 15},{"min": 8, "max": 15, "count": 3},{"min": 16, "max": 31, "count": 3},{"min": 32, "max": 63, "count": 3},{"min": 64, "max": 127, "count": 11},{"min": 128, "max": 255, "count": 7},{"min": 256, "max": 511, "count": 5},{"min": 512, "max": 1023, "count": 2},{"min": 1024, "max": 2047, "count": 1},{"min": 2048, "max": 4095, "count": 1},{"min": 4096, "max": 8191, "count": 9},{"min": 8192, "max": 16383, "count": 2}], "5098,mariadbd": [{"min": 4, "max": 7, "count": 35},{"min": 8, "max": 15, "count": 27},{"min": 16, "max": 31, "count": 4},{"min": 32, "max": 63, "count": 2},{"min": 64, "max": 127, "count": 2},{"min": 128, "max": 255, "count": 11},{"min": 256, "max": 511, "count": 18},{"min": 512, "max": 1023, "count": 13},{"min": 1024, "max": 2047, "count": 20},{"min": 2048, "max": 4095, "count": 37},{"min": 4096, "max": 8191, "count": 18},{"min": 8192, "max": 16383, "count": 3},{"min": 16384, "max": 32767, "count": 4},{"min": 32768, "max": 65535, "count": 15}], "5154,mariadbd": [{"min": 0, "max": 0, "count": 1},{"min": 1, "max": 1, "count": 784},{"min": 2, "max": 3, "count": 202},{"min": 4, "max": 7, "count": 102},{"min": 8, "max": 15, "count": 2133},{"min": 16, "max": 31, "count": 592},{"min": 32, "max": 63, "count": 1922},{"min": 64, "max": 127, "count": 3053},{"min": 128, "max": 255, "count": 3728},{"min": 256, "max": 511, "count": 2242},{"min": 512, "max": 1023, "count": 1120},{"min": 1024, "max": 2047, "count": 1268},{"min": 2048, "max": 4095, "count": 418},{"min": 4096, "max": 8191, "count": 52},{"min": 8192, "max": 16383, "count": 30},{"min": 16384, "max": 32767, "count": 11},{"min": 32768, "max": 65535, "count": 1}], "5152,mariadbd": [{"min": 0, "max": 0, "count": 2},{"min": 1, "max": 1, "count": 865},{"min": 2, "max": 3, "count": 211},{"min": 4, "max": 7, "count": 93},{"min": 8, "max": 15, "count": 2043},{"min": 16, "max": 31, "count": 724},{"min": 32, "max": 63, "count": 2036},{"min": 64, "max": 127, "count": 3146},{"min": 128, "max": 255, "count": 3733},{"min": 256, "max": 511, "count": 2226},{"min": 512, "max": 1023, "count": 1078},{"min": 1024, "max": 2047, "count": 1278},{"min": 2048, "max": 4095, "count": 430},{"min": 4096, "max": 8191, "count": 37},{"min": 8192, "max": 16383, "count": 23},{"min": 16384, "max": 32767, "count": 14},{"min": 32768, "max": 65535, "count": 1}], "5153,mariadbd": [{"min": 1, "max": 1, "count": 791},{"min": 2, "max": 3, "count": 180},{"min": 4, "max": 7, "count": 100},{"min": 8, "max": 15, "count": 2122},{"min": 16, "max": 31, "count": 665},{"min": 32, "max": 63, "count": 2018},{"min": 64, "max": 127, "count": 3215},{"min": 128, "max": 255, "count": 3731},{"min": 256, "max": 511, "count": 2288},{"min": 512, "max": 1023, "count": 1106},{"min": 1024, "max": 2047, "count": 1257},{"min": 2048, "max": 4095, "count": 401},{"min": 4096, "max": 8191, "count": 53},{"min": 8192, "max": 16383, "count": 23},{"min": 16384, "max": 32767, "count": 13}], "5155,mariadbd": [{"min": 1, "max": 1, "count": 807},{"min": 2, "max": 3, "count": 224},{"min": 4, "max": 7, "count": 86},{"min": 8, "max": 15, "count": 2106},{"min": 16, "max": 31, "count": 617},{"min": 32, "max": 63, "count": 2065},{"min": 64, "max": 127, "count": 3213},{"min": 128, "max": 255, "count": 3695},{"min": 256, "max": 511, "count": 2275},{"min": 512, "max": 1023, "count": 1127},{"min": 1024, "max": 2047, "count": 1283},{"min": 2048, "max": 4095, "count": 392},{"min": 4096, "max": 8191, "count": 47},{"min": 8192, "max": 16383, "count": 22},{"min": 16384, "max": 32767, "count": 15}]}}}

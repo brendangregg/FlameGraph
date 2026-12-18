@@ -1,0 +1,12 @@
+{
+  "bpftrace_version": "v0.26.0",
+  "entry": "page_faults_oom",
+  "exit_code": 1,
+  "kernel": "5.14.0-741.22.1.el9_9.x86_64",
+  "kill_budget_s": 25,
+  "pid": 1644,
+  "requested_seconds": 10,
+  "seconds": 1,
+  "server_version": "9.7.4",
+  "vm": "r9-my97"
+}

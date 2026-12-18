@@ -1,0 +1,12 @@
+{
+  "bpftrace_version": "v0.26.0",
+  "entry": "slow_fs_ops",
+  "exit_code": 0,
+  "kernel": "7.2.11-300.fc45.x86_64",
+  "kill_budget_s": 25,
+  "pid": 636,
+  "requested_seconds": 10,
+  "seconds": 13,
+  "server_version": "11.8.10-MariaDB",
+  "vm": "fed-ma118"
+}

@@ -1,0 +1,7 @@
+stdin:4:7-35: WARNING: Return value discarded.
+      delete(@mysock, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 4, "data": {"probes": 4}}
+{"type": "map", "data": {"@drops": {"SKB_DROP_REASON_TCP_OLD_DATA,tcp_rcv_established": 1, "SKB_DROP_REASON_NOT_SPECIFIED,tcp_v4_rcv": 9, "SKB_DROP_REASON_TCP_OLD_DATA,tcp_rcv_state_process": 9, "SKB_DROP_REASON_QUEUE_PURGE,sk_stream_kill_queues": 18}}}
+{"type": "map", "data": {"@retransmits": {"127.0.0.1,3306": 10}}}

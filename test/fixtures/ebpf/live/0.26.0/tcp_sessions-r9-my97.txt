@@ -1,0 +1,20 @@
+stdin:12:14-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
+      $ms = (nsecs - $st) / 1000000;
+             ~~~~~~~~~~~~~~~~~~~~~~
+stdin:12:14-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
+      $ms = (nsecs - $st) / 1000000;
+             ~~~~~~~~~~~~~~~~~~~~~~
+stdin:12:14-19: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
+      $ms = (nsecs - $st) / 1000000;
+             ~~~~~
+stdin:12:22-25: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
+      $ms = (nsecs - $st) / 1000000;
+                     ~~~
+stdin:20:7-36: WARNING: Return value discarded.
+      delete(@conn_ts, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 2, "data": {"probes": 2}}
+{"type": "map", "data": {"@closes": {"127.0.0.1,outbound": 17, "127.0.0.1,inbound": 27}}}
+{"type": "map", "data": {"@duration_ms": {"127.0.0.1,inbound": 1224}}}
+{"type": "map", "data": {"@opens": {"127.0.0.1,inbound": 27}}}

@@ -1,0 +1,36 @@
+{"type": "attached_probes", "data": {"probes": 7}}
+{"type": "printf", "data": "fs\t222\t679\tconnection\tread\t50917\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t241\t679\tconnection\tread\t14566\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t662\t679\tconnection\tread\t75421\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t674\t679\tconnection\tread\t10317\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1092\t679\tconnection\tread\t68746\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1492\t679\tconnection\tread\t50120\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1890\t679\tconnection\tread\t49378\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2312\t679\tconnection\tread\t51792\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2731\t679\tconnection\tread\t77880\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3128\t679\tconnection\tread\t58387\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3564\t679\tconnection\tread\t73158\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3975\t679\tconnection\tread\t77534\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4379\t679\tconnection\tread\t49172\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4789\t679\tconnection\tread\t70281\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5219\t679\tconnection\tread\t79851\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5644\t679\tconnection\tread\t74259\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6091\t679\tconnection\tread\t90772\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6490\t679\tconnection\tread\t58244\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6920\t679\tconnection\tread\t79497\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7357\t679\tconnection\tread\t75049\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7777\t679\tconnection\tread\t65391\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8181\t679\tconnection\tread\t59946\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8584\t679\tconnection\tread\t52334\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9002\t679\tconnection\tread\t71326\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9418\t679\tconnection\tread\t56945\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9839\t679\tconnection\tread\t78737\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9852\t679\tconnection\tread\t10726\tTCP/TCP\n"}
+
+
+{"type": "map", "data": {"@dn_r": {"679": "TCP"}}}
+{"type": "map", "data": {"@dn_w": {"509": "mysql", "518": "#innodb_redo", "679": "TCP", "738": "mysql", "739": "mysql", "740": "mysql", "741": "mysql"}}}
+{"type": "map", "data": {"@fn_r": {"679": "TCP"}}}
+{"type": "map", "data": {"@fn_w": {"509": "#ib_16384_0.dblwr", "518": "#ib_redo21", "679": "TCP", "738": "binlog.000008", "739": "binlog.000008", "740": "binlog.000008", "741": "binlog.000008"}}}
+{"type": "map", "data": {"@ts_r": {"679": 4221041165556}}}
+{"type": "map", "data": {"@ts_w": {"679": 4220607612469, "509": 4220682078413, "738": 4220786038272, "741": 4220799487047, "739": 4220816394439, "740": 4220824976798, "518": 4220830643875}}}

@@ -1,0 +1,12 @@
+{
+  "bpftrace_version": "v0.14.0",
+  "entry": "block_io_latency",
+  "exit_code": 255,
+  "kernel": "5.15.0-208-generic",
+  "kill_budget_s": 25,
+  "pid": 597,
+  "requested_seconds": 10,
+  "seconds": 3,
+  "server_version": "10.11.20-MariaDB-ubu2204",
+  "vm": "u2204-ma1011"
+}

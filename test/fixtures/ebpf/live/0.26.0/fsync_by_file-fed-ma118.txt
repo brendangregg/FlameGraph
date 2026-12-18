@@ -1,0 +1,22 @@
+stdin:7:10-34: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
+  $us = (nsecs - @ts[tid]) / 1000;
+         ~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:7:10-34: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
+  $us = (nsecs - @ts[tid]) / 1000;
+         ~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:7:10-15: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
+  $us = (nsecs - @ts[tid]) / 1000;
+         ~~~~~
+stdin:7:18-26: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
+  $us = (nsecs - @ts[tid]) / 1000;
+                 ~~~~~~~~
+stdin:9:3-20: WARNING: Return value discarded.
+  delete(@ts, tid);
+  ~~~~~~~~~~~~~~~~~
+stdin:10:3-23: WARNING: Return value discarded.
+  delete(@fname, tid);
+  ~~~~~~~~~~~~~~~~~~~~
+stdin:11:3-22: WARNING: Return value discarded.
+  delete(@dname, tid);
+  ~~~~~~~~~~~~~~~~~~~
+{"type": "attached_probes", "count": 3, "data": {"probes": 3}}

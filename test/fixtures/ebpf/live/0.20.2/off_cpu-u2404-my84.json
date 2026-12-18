@@ -1,0 +1,12 @@
+{
+  "bpftrace_version": "v0.20.2",
+  "entry": "off_cpu",
+  "exit_code": 0,
+  "kernel": "6.8.0-155-generic",
+  "kill_budget_s": 75,
+  "pid": 825,
+  "requested_seconds": 10,
+  "seconds": 17,
+  "server_version": "8.4.13",
+  "vm": "u2404-my84"
+}

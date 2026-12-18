@@ -1,0 +1,5 @@
+{"type": "attached_probes", "data": {"probes": 4}}
+
+
+{"type": "map", "data": {"@drops": {"2,tcp_v4_rcv": 4, "31,tcp_data_queue": 20, "88,sk_stream_kill_queues": 20}}}
+{"type": "map", "data": {"@retransmits": {"127.0.0.1,44194": 1, "127.0.0.1,44190": 1, "127.0.0.1,44140": 1, "127.0.0.1,48442": 1, "127.0.0.1,44142": 1, "127.0.0.1,3306": 15}}}
