@@ -327,6 +327,11 @@ desktop shell. The signal is a frozen (packaged) backend or
 `backend-entry.py` pops it before `main()`, so the marker alone is not
 enough), not `real_user_profile()`: a desktop copy whose profile is a network
 share also leaves the link to the shell, and the Windows CLI opens the browser.
+The Linux desktop app follows the same rule (frozen backend or the marker):
+its backend has an isolated HOME and no `DISPLAY` or `WAYLAND_DISPLAY`
+(`backend.cjs`), so `webbrowser.open` would open nothing while the dialog
+reported the page as opened. Linux outside the desktop app and macOS open the
+browser from the backend.
 Development and tests use separate app data, never the real user data.
 Client discovery (`backendEnvironment` in `backend.cjs`) builds the backend PATH
 without shell startup scripts, in this order. macOS: the inherited PATH (Finder's

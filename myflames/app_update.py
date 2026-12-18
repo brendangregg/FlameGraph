@@ -903,14 +903,16 @@ def _mark_downloaded_from_internet(path, source_url, platform=None, runner=None)
 
 
 def _desktop_shell_opens_links():
-    """True on Windows under the desktop app: the packaged (frozen) backend,
-    which ships only inside it, or a development backend the desktop started
-    (MYFLAMES_DESKTOP_PARENT, set by main.cjs for every launch). webbrowser.open
-    runs os.startfile in this process, so a browser it starts would inherit
-    the backend's isolated USERPROFILE; the update dialog shows html_url as a
-    link instead, which the desktop shell opens with the real environment.
-    This holds whatever the real profile is, a network share included."""
-    if sys.platform != "win32":
+    """True on Windows and Linux under the desktop app: the packaged (frozen)
+    backend, which ships only inside it, or a development backend the desktop
+    started (MYFLAMES_DESKTOP_PARENT, set by main.cjs for every launch).
+    webbrowser.open would start the browser from this process, so it would
+    inherit the backend's isolated USERPROFILE or HOME; on Linux the backend
+    also has no DISPLAY or WAYLAND_DISPLAY (backend.cjs), so nothing would
+    open. The update dialog shows html_url as a link instead, which the
+    desktop shell opens with the real environment. This holds whatever the
+    real profile is, a network share included."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return False
     # The marker alone is not enough: the packaged entry
     # (apps/desktop/scripts/backend-entry.py) pops it before main() runs.
@@ -959,7 +961,7 @@ def download_binary_update(asset_url=None, release_url=None):
     if not filename or len(filename) > 100 or any(c in filename for c in '\\/:*?"<>|'):
         filename = "myflames-update.zip"
 
-    temporary = None
+    temporary, held = None, None
     deadline = time.monotonic() + DOWNLOAD_DEADLINE
     watchdog = Watchdog(deadline)
     try:
@@ -985,6 +987,21 @@ def download_binary_update(asset_url=None, release_url=None):
                         raise ValueError("Update binary exceeded 200 MiB limit.")
                     out.write(chunk)
                     digest.update(chunk)
+                out.flush()
+                # An AppImage runs only when executable: a copy that matched its
+                # published checksum is saved for this user to start (owner
+                # only). The mode is set on the descriptor written, never
+                # through the path, which another user of a shared folder
+                # could replace with a link. A copy rejected below is removed.
+                if (os.name == "posix" and filename.endswith(".AppImage") and expected_digest is not None
+                        and digest.hexdigest() == expected_digest):
+                    os.fchmod(out.fileno(), 0o700)
+                written = os.fstat(out.fileno())
+                if os.name == "posix":
+                    # Held open until the published name is checked, so the
+                    # verified file's inode cannot be freed and reused by a
+                    # file another user puts in its place.
+                    held = os.dup(out.fileno())
             # A watchdog shutdown may look like a clean EOF without a
             # Content-Length. Never publish a response cut at the deadline.
             if watchdog.expired or time.monotonic() >= deadline:
@@ -1008,21 +1025,36 @@ def download_binary_update(asset_url=None, release_url=None):
             raise socket.timeout("The update download took too long.")
         if filename.endswith(".tar.gz"):
             stem, extension = filename[:-7], ".tar.gz"
-        # An AppImage runs only when executable: a copy that matched its
-        # published checksum is saved for this user to start (owner only).
-        if extension == ".AppImage" and expected_digest is not None and os.name == "posix":
-            os.chmod(temporary, 0o700)
+        if os.name == "posix":
+            # Publish only the file written above: the temporary name must
+            # still be that plain file, not a link or another file put there.
+            current = os.lstat(temporary)
+            if (not stat.S_ISREG(current.st_mode) or current.st_ino != written.st_ino
+                    or current.st_dev != written.st_dev):
+                raise ValueError("The download changed while it was saved.")
         dest_file = downloads_dir / filename
         index = 0
         while True:
             try:
                 # A hard link publishes the completed file atomically and
                 # refuses existing files, including symlinks and racing writers.
-                os.link(temporary, str(dest_file))
+                # Never follow a link put in its place after the check above.
+                if os.link in os.supports_follow_symlinks:
+                    os.link(temporary, str(dest_file), follow_symlinks=False)
+                else:
+                    os.link(temporary, str(dest_file))
                 break
             except FileExistsError:
                 index += 1
                 dest_file = downloads_dir / ("%s (%d)%s" % (stem, index, extension))
+        if os.name == "posix":
+            # The published name must be the verified file itself: a swap
+            # between the check and the link is taken back, never shown.
+            published = os.lstat(str(dest_file))
+            if (not stat.S_ISREG(published.st_mode) or published.st_ino != written.st_ino
+                    or published.st_dev != written.st_dev):
+                os.unlink(str(dest_file))
+                raise ValueError("The download changed while it was saved.")
         _mark_downloaded_from_internet(str(dest_file), asset_url)
         return {
             "status": "downloaded",
@@ -1047,5 +1079,7 @@ def download_binary_update(asset_url=None, release_url=None):
         }
     finally:
         watchdog.stop()
+        if held is not None:
+            os.close(held)
         if temporary is not None:
             os.unlink(temporary)

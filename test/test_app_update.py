@@ -407,6 +407,22 @@ class TestUpdateDownloadRegression(unittest.TestCase):
         self.assertEqual((page['status'], failed['status']), ('release_page', 'fallback_browser'))
         return page, failed
 
+    def test_linux_desktop_leaves_the_release_page_to_the_dialog_link(self):
+        # Security review secr1: the Linux desktop backend has no DISPLAY or
+        # WAYLAND_DISPLAY and an isolated HOME, so webbrowser.open either
+        # opens nothing (and the page was reported as opened) or starts a
+        # browser with the isolated HOME. The desktop shell opens the link.
+        for kwargs in ({'parent': '4242'}, {'frozen': True}):
+            with self.subTest(**kwargs):
+                page, failed = self.release_pages('linux', None, **kwargs)
+                self.browser.assert_not_called()
+                self.assertEqual(page['message'], 'Open the release page to download the update.')
+                self.assertTrue(failed['message'].endswith('). Open the release page to download it.'), failed['message'])
+        # A Linux backend outside the desktop app still opens the browser itself.
+        page, _ = self.release_pages('linux', None)
+        self.assertEqual(page['message'], 'Opened release page: ' + app_update.GITHUB_RELEASES_URL + '/tag/v3.1.0')
+        self.assertTrue(self.browser.called)
+
     def test_windows_desktop_leaves_the_release_page_to_the_dialog_link(self):
         # A browser started from the backend (os.startfile) would inherit its
         # isolated USERPROFILE; the dialog's link opens through the desktop
@@ -433,11 +449,11 @@ class TestUpdateDownloadRegression(unittest.TestCase):
                 self.release_pages('win32', '\\\\attacker\\share', parent=parent, frozen=frozen)
                 self.browser.assert_not_called()
 
-    def test_release_page_opens_in_the_browser_outside_the_windows_desktop_app(self):
-        # macOS and Linux (even with the desktop marker or a frozen backend),
-        # and the Windows CLI (no marker, not frozen, whatever the profile).
+    def test_release_page_opens_in_the_browser_outside_the_desktop_app(self):
+        # macOS (even with the desktop marker or a frozen backend), Linux and
+        # the Windows CLI (no marker, not frozen, whatever the profile).
         for platform, profile, parent, frozen in (
-                ('darwin', 'C:\\Users\\name', '4242', True), ('linux', None, '4242', False),
+                ('darwin', 'C:\\Users\\name', '4242', True), ('linux', None, None, False), ('linux', None, '', False),
                 ('win32', None, None, False), ('win32', 'C:\\Users\\name', None, False),
                 ('win32', '\\\\attacker\\share', None, False), ('win32', 'C:\\Users\\name', '', False)):
             with self.subTest(platform=platform, profile=profile, parent=parent, frozen=frozen):
@@ -1613,6 +1629,48 @@ class TestUpdateStaging(unittest.TestCase):
                     self.browser.assert_called_once_with(app_update.GITHUB_RELEASES_URL + '/latest')
                 self.assertEqual(list(self.downloads.iterdir()), [])
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX descriptors')
+    def test_verified_download_stays_open_until_its_name_is_checked(self):
+        # Security re-review secr1: once the written descriptor closed, another
+        # user of a shared Downloads folder could remove the file and create a
+        # new one that reuses its inode, which both identity checks accept.
+        # A duplicate descriptor keeps the verified inode alive through the
+        # link and the check of the published name, and is closed afterwards.
+        name = 'myflames-99.0.0-linux-x64.AppImage'
+        url = 'https://github.com/vgrippa/myflames/releases/download/v99.0.0/' + name
+        digest = hashlib.sha256(self.BODY).hexdigest()
+        real_dup, real_link = os.dup, os.link
+        held = []
+
+        def recording_dup(fd):
+            copy = real_dup(fd)
+            held.append(copy)
+            return copy
+
+        def checking_link(source, target, **kwargs):
+            self.assertEqual(len(held), 1)
+            self.assertEqual(os.fstat(held[0]).st_ino, os.lstat(source).st_ino, 'the verified inode is held')
+            return real_link(source, target, **kwargs)
+
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                del held[:]
+                self.checked.update(asset_name=name, asset_url=url, asset_checksum_url=url + '.sha256')
+                body = self.BODY + (b'!' if broken else b'')
+                self.opener.open.side_effect = [self.Response((digest + '  ' + name + '\n').encode(), url + '.sha256'),
+                                                self.Response(body, url)]
+                with patch.object(app_update.sys, 'platform', 'linux'), \
+                        patch.object(app_update.os, 'dup', recording_dup), \
+                        patch.object(app_update.os, 'link', checking_link):
+                    result = download_binary_update(url)
+                self.assertEqual(result['status'], 'fallback_browser' if broken else 'downloaded', result)
+                self.assertEqual(len(held), 1)
+                with self.assertRaises(OSError, msg='the held descriptor is closed'):
+                    os.fstat(held[0])
+                for item in self.downloads.iterdir():
+                    item.unlink()
+                self.browser.reset_mock()
+
     @unittest.skipUnless(os.name == 'posix', 'POSIX file modes')
     def test_manual_appimage_download_is_executable_only_after_its_checksum(self):
         # PR #157 review R1: a saved AppImage could not be started (0600).
@@ -1637,6 +1695,66 @@ class TestUpdateStaging(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
                 path.unlink()
                 self.assertEqual(list(self.downloads.iterdir()), [])
+        # Security review secr1: another user of a shared Downloads folder
+        # replaces the temporary name with a link to one of this user's files
+        # while the body is read. The mode is set on the written descriptor
+        # (never through the path), and the swapped name is never published.
+        victim = self.root / 'victim.txt'
+        victim.write_bytes(b'mine')
+        os.chmod(str(victim), 0o644)
+        downloads = self.downloads
+
+        class Swapping(self.Response):
+            def read(self, size=-1):
+                data = super().read(size)
+                if not data:
+                    for part in downloads.glob('.myflames-update-*.part'):
+                        part.rename(part.with_name(part.name + '.moved'))
+                        part.symlink_to(victim)
+                return data
+
+        self.checked.update(asset_name=name, asset_url=url, asset_checksum_url=url + '.sha256')
+        self.opener.open.side_effect = [self.Response((digest + '  ' + name + '\n').encode(), url + '.sha256'),
+                                        Swapping(self.BODY, url)]
+        with patch.object(app_update.sys, 'platform', 'linux'):
+            result = download_binary_update(url)
+        self.assertEqual(result['status'], 'fallback_browser', result)
+        self.assertIn('The download changed while it was saved.', result['message'])
+        self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o644, 'the victim file keeps its mode')
+        self.assertEqual(victim.read_bytes(), b'mine')
+        self.assertFalse((self.downloads / name).exists(), 'nothing is published under the release name')
+        moved = list(self.downloads.glob('.myflames-update-*.part.moved'))
+        self.assertEqual(len(moved), 1)
+        moved[0].unlink()
+        self.browser.reset_mock()
+        # The same swap between the identity check and the link: the link
+        # never follows it (where the platform can say so), and a published
+        # name that is not the verified file is taken back.
+        real_link = os.link
+
+        def racing_link(source, target, **kwargs):
+            os.rename(source, source + '.moved')
+            os.symlink(str(victim), source)
+            return real_link(source, target, **kwargs)
+
+        for follow_aware in (True, False):
+            with self.subTest(follow_aware=follow_aware):
+                supported = set(os.supports_follow_symlinks) | ({racing_link} if follow_aware else set())
+                self.opener.open.side_effect = [self.Response((digest + '  ' + name + '\n').encode(), url + '.sha256'),
+                                                self.Response(self.BODY, url)]
+                with patch.object(app_update.sys, 'platform', 'linux'), \
+                        patch.object(app_update.os, 'link', racing_link), \
+                        patch.object(app_update.os, 'supports_follow_symlinks', supported):
+                    result = download_binary_update(url)
+                self.assertEqual(result['status'], 'fallback_browser', result)
+                self.assertIn('The download changed while it was saved.', result['message'])
+                self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o644)
+                self.assertEqual(victim.read_bytes(), b'mine')
+                self.assertFalse(os.path.lexists(str(self.downloads / name)), 'the published name is taken back')
+                for moved in self.downloads.glob('.myflames-update-*.part.moved'):
+                    moved.unlink()
+                self.assertEqual(list(self.downloads.iterdir()), [])
+                self.browser.reset_mock()
         # Other files keep 0600 even with a checksum.
         self.checked.update(asset_name=self.NAME, asset_url=self.URL, asset_checksum_url=self.URL + '.sha256')
         self.replies()
