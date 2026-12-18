@@ -76,14 +76,18 @@ def _collapse_pairs(value):
     return out, dups
 
 
-def _merge_hist_buckets(existing, incoming):
-    """Merge two normalized histogram bucket lists by matching (min, max) bounds."""
-    merged = {}
-    for bucket in existing + incoming:
+def _add_hist_buckets(counts, buckets):
+    """Add normalized buckets into counts keyed by (min, max); linear in the input."""
+    for bucket in buckets:
         key = (bucket["min"], bucket["max"])
-        merged[key] = merged.get(key, 0) + bucket["count"]
+        counts[key] = counts.get(key, 0) + bucket["count"]
+    return counts
+
+
+def _sorted_hist_buckets(counts):
+    """Buckets merged from repeated keys, ordered by bounds (open bounds first or last)."""
     items = sorted(
-        merged.items(),
+        counts.items(),
         key=lambda kv: (
             0 if kv[0][0] is None else 1,
             0 if kv[0][0] is None else kv[0][0],
@@ -380,13 +384,21 @@ def read_events(text, version, cap=8 << 20, hide=()):
                     if isinstance(raw, (dict, _JsonPairs)):
                         pairs = raw.pairs if isinstance(raw, _JsonPairs) else raw.items()
                         decoded = {}
+                        # A repeated (or redaction-colliding) key accumulates
+                        # bucket counts and is sorted once after the loop, so
+                        # hostile repeats cost linear time, not quadratic.
+                        repeated = {}
                         for raw_k, raw_v in pairs:
                             key = redact(str(raw_k))
                             buckets = _hist_bucket_list(raw_v, dup_counter)
-                            if key in decoded:
-                                decoded[key] = _merge_hist_buckets(decoded[key], buckets)
+                            if key in repeated:
+                                _add_hist_buckets(repeated[key], buckets)
+                            elif key in decoded:
+                                repeated[key] = _add_hist_buckets(_add_hist_buckets({}, decoded[key]), buckets)
                             else:
                                 decoded[key] = buckets
+                        for key, counts in repeated.items():
+                            decoded[key] = _sorted_hist_buckets(counts)
                         data = decoded
                     else:
                         data = _hist_bucket_list(raw, dup_counter)
