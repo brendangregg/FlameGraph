@@ -61,6 +61,11 @@ SQL_VARIABLES = (
     "innodb_log_file_buffering",
     "innodb_data_file_write_through",
     "innodb_log_file_write_through",
+    "datadir",
+    "innodb_dedicated_server",
+    "innodb_flush_log_at_trx_commit",
+    "innodb_temp_tablespaces_dir",
+    "internal_tmp_disk_storage_engine",
 )
 
 SQL_STATUS = (
@@ -493,45 +498,86 @@ RULES = {
         "settings": [],
     },
     "tmp_disk_tables_vs_tmpdir": {
-        "title": "Created_tmp_disk_tables against tmpdir free space",
+        "title": "Created_tmp_disk_tables against datadir/tmpdir space",
         "rule": (
-            "ok when tmpdir has free space and is disk-backed (or no disk temp spill); watch when spilling onto tmpfs; "
-            "problem when tmpdir has 0 free bytes or inodes (ENOSPC)"
+            "ok when the active on-disk temp location (datadir or innodb_temp_tablespaces_dir on MySQL InnoDB; "
+            "tmpdir on MariaDB and MySQL 5.7 MyISAM) has free space and is disk-backed (or no disk spill); watch "
+            "when spilling onto tmpfs on MariaDB or MySQL 5.7 MyISAM (or MySQL datadir is tmpfs); problem when 0 "
+            "free bytes or inodes (ENOSPC)"
         ),
         "why": (
-            "Disk-spilled temporary tables, filesort merge files, and binary log cache spills consume tmpdir "
-            "capacity (or RAM/swap when tmpdir is mounted on tmpfs)."
+            "On MySQL (8.0+, and 5.7 unless internal_tmp_disk_storage_engine is MYISAM), Created_tmp_disk_tables "
+            "creates InnoDB temporary tables under datadir (or innodb_temp_tablespaces_dir), not tmpdir. On MariaDB "
+            "(and MySQL 5.7 with MYISAM), internal on-disk temporary tables use tmpdir, consuming tmpdir capacity "
+            "(or RAM and swap when MariaDB tmpdir is mounted on tmpfs)."
         ),
         "caveat": (
-            "In MySQL 8.0.16+, InnoDB internal on-disk temp tables default to innodb_temp_tablespaces_dir (#innodb_temp "
-            "under datadir), while filesort, TempTable mmap, and binlog spills use tmpdir. MariaDB writes internal "
-            "Aria/MyISAM temp tables directly in tmpdir and counts heap-to-disk moves twice in Created_tmp_tables."
+            "In MySQL 8.0.13+, InnoDB internal on-disk temp tables default to #innodb_temp under datadir (ibtmp1 in "
+            "5.7 and 8.0.11 to 8.0.12); internal_tmp_disk_storage_engine was removed in 8.0.16. MySQL filesort merges "
+            "use tmpdir; TempTable mmap overflow uses tmpdir only while enabled (8.0.16 to 8.3 default ON; off by "
+            "default from 8.4; temptable_use_mmap removed in 9.4 while temptable_max_mmap defaults to 0) and does not "
+            "increment Created_tmp_disk_tables. Binary log cache spills go to tmpdir on MySQL and MariaDB up to "
+            "11.6, and to #binlog_cache_files next to the binary log on MariaDB 11.7.1+. MariaDB counts heap-to-disk "
+            "moves twice in Created_tmp_tables."
         ),
         "source": (
-            "M/sql/sql_tmp_table.cc:2334-2336,2607-2652, M/storage/innobase/handler/ha_innodb.cc:4695-4703; "
-            "Ma/sql/sql_select.cc:22092; Linux Documentation/filesystems/tmpfs.rst and POSIX statvfs(3)."
+            "mysql-server 9.7.0 sql/sql_tmp_table.cc:2334-2336, sql/filesort.cc:1096-1101, sql/binlog_ostream.cc:256, "
+            "storage/innobase/srv/srv0tmp.cc:49, storage/innobase/handler/ha_innodb.cc:4695-4733, "
+            "storage/temptable/include/temptable/memutils.h:199, storage/temptable/include/temptable/allocator.h:107; "
+            "mysql-server 8.4.0 sql/sys_vars.cc:5118-5133; mysql-server 8.0.46 sql/sys_vars.cc:5360-5375; "
+            "mysql-server 8.0.15 sql/sys_vars.cc:4601-4606; mysql-server 5.7.44 sql/sys_vars.cc:4413-4416, "
+            "sql/sql_tmp_table.cc:730, storage/innobase/handler/ha_innodb.cc:3723-3725,11826-11837; "
+            "mariadb-server 13.0.1 sql/sql_select.cc:22092,23331,23606-23609, sql/log_cache.cc:8,56-83, "
+            "sql/log.cc:7541-7558; mariadb-server 11.4.12 sql/log.cc:6320-6322; mariadb-server 11.6.2 "
+            "sql/log.cc:6214-6217; mariadb-server 11.7.1 sql/log_cache.cc:8,56-83; "
+            "Linux Documentation/filesystems/tmpfs.rst and POSIX statvfs(3)."
         ),
-        "settings": ["tmp_table_size", "max_heap_table_size", "temptable_max_ram", "temptable_max_mmap"],
+        "settings": [
+            "tmp_table_size",
+            "max_heap_table_size",
+            "temptable_max_ram",
+            "temptable_max_mmap",
+            "temptable_use_mmap",
+            "internal_tmp_disk_storage_engine",
+            "innodb_temp_tablespaces_dir",
+        ],
     },
     "flush_method_vs_filesystem": {
         "title": "innodb_flush_method against the filesystem",
         "rule": (
-            "ok when O_DIRECT matches block filesystem (ext4/xfs/btrfs); watch on double buffering (fsync/buffered on "
-            "ext4/xfs) or remote/COW caveats (nfs/zfs/fuse); problem on nosync/littlesync or datadir on tmpfs/ramfs"
+            "ok when O_DIRECT (or MariaDB O_DSYNC) matches block filesystem (ext4/xfs/btrfs); watch on double "
+            "buffering (fsync, MySQL O_DSYNC, or MariaDB buffered on ext4/xfs) or remote/COW caveats "
+            "(nfs/zfs/fuse); problem on nosync/littlesync (MySQL and MariaDB <11.0.1) or datadir on tmpfs/ramfs"
         ),
         "why": (
             "O_DIRECT bypasses the Linux page cache for InnoDB data files so pages are not cached twice alongside "
             "the InnoDB buffer pool, provided the datadir filesystem supports O_DIRECT."
         ),
         "caveat": (
-            "MariaDB 11.0.1+ deprecates innodb_flush_method in favor of innodb_data_file_buffering and "
-            "innodb_log_file_buffering (default OFF = O_DIRECT, falling back to buffered on EINVAL). MySQL 8.0+ "
-            "probes O_DIRECT at startup and defaults to O_DIRECT when supported (5.7 defaults to fsync)."
+            "MariaDB 11.0.1+ deprecates read-only innodb_flush_method in favor of dynamic innodb_data_file_buffering, "
+            "innodb_data_file_write_through, and innodb_log_file_write_through (all default OFF; buffering=OFF opens "
+            "data files with O_DIRECT, falling back silently to buffered I/O on EINVAL), and maps fsync, littlesync, "
+            "and nosync to buffered fsync without skipping fsync(). On MariaDB (10.11 and 11.0.1+), O_DSYNC opens "
+            "data files with O_DIRECT (no double buffering) plus write-through, whereas MySQL O_DSYNC applies O_SYNC "
+            "only to redo logs and keeps data files buffered. MariaDB innodb_log_file_buffering exists only on Linux "
+            "and Windows since 10.8.4 (default OFF); on Linux the redo log uses O_DIRECT only when the device "
+            "physical_block_size can be read (64 to 4096 bytes, power of two, aligned to log size) and stays "
+            "buffered with innodb_flush_log_at_trx_commit=2. MySQL 5.7 and 8.0 to 8.3 default to fsync (8.0 to 8.3 "
+            "probes O_DIRECT only when innodb_dedicated_server=ON, picking O_DIRECT_NO_FSYNC); the startup O_DIRECT "
+            "probe default starts in MySQL 8.4.0. nosync and littlesync skip fsync() on MySQL and MariaDB 10.11."
         ),
         "source": (
-            "M/storage/innobase/handler/ha_innodb.cc:4889-4899, os/os0file.cc:132-196; "
-            "Ma/storage/innobase/handler/ha_innodb.cc:3980-4015,19271-19274,19649-19669, os/os0file.cc:1137-1186; "
-            "Linux open(2) (O_DIRECT EINVAL), Documentation/filesystems/tmpfs.rst, Documentation/filesystems/nfs/."
+            "mysql-server 9.7.0 storage/innobase/handler/ha_innodb.cc:4889-4899, os/os0file.cc:132-196,3166,"
+            "3204-3208,5301-5315, include/srv0srv.h:863-882; mysql-server 8.4.0 "
+            "storage/innobase/handler/ha_innodb.cc:4919-4925; mysql-server 8.0.46 "
+            "storage/innobase/handler/ha_innodb.cc:5010-5028,22112-22115; mysql-server 5.7.44 "
+            "storage/innobase/handler/ha_innodb.cc:19589-19591; mariadb-server 13.0.1 "
+            "storage/innobase/handler/ha_innodb.cc:3980-4015,19271-19274,19649-19669, os/os0file.cc:1047-1082,"
+            "1137-1193; mariadb-server 11.0.1 storage/innobase/handler/ha_innodb.cc:3964-3978,19335-19338; "
+            "mariadb-server 10.11.10 storage/innobase/handler/ha_innodb.cc:19045-19049, os/os0file.cc:1013-1016,"
+            "1192-1196,1231-1240, buf/buf0flu.cc:1994,2187, include/fil0fil.h:56-73; mariadb-server 10.8.4 "
+            "storage/innobase/handler/ha_innodb.cc:19281-19286; Linux open(2), Documentation/filesystems/tmpfs.rst, "
+            "Documentation/filesystems/nfs/."
         ),
         "settings": [
             "innodb_flush_method",
@@ -539,6 +585,8 @@ RULES = {
             "innodb_log_file_buffering",
             "innodb_data_file_write_through",
             "innodb_log_file_write_through",
+            "innodb_dedicated_server",
+            "innodb_flush_log_at_trx_commit",
         ],
     },
 }
@@ -2325,6 +2373,117 @@ def _check_fsyncs_vs_device_latency(host, sql):
     )
 
 
+def _f2_bool(value):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    if text in ("ON", "1", "TRUE", "YES"):
+        return True
+    if text in ("OFF", "0", "FALSE", "NO"):
+        return False
+    return None
+
+
+def _f2_match_nonroot_disk(host, path):
+    disks = _dict(host).get("disks")
+    if not isinstance(disks, list) or not path:
+        return None
+    best = None
+    best_len = 0
+    norm_path = path.rstrip("/") or "/"
+    for d in disks:
+        if not isinstance(d, dict):
+            continue
+        mount = str(d.get("mount") or "").strip()
+        if not mount or mount == "/":
+            continue
+        norm_mount = mount.rstrip("/")
+        if norm_path == norm_mount or norm_path.startswith(norm_mount + "/"):
+            if len(norm_mount) > best_len:
+                best = d
+                best_len = len(norm_mount)
+    return best
+
+
+def _f2_mysql_temp_target(host, variables, vt):
+    data_disks = _disks_with_role(host, "datadir")
+    tmp_disks = _disks_with_role(host, "tmpdir")
+    disk_engine = str(variables.get("internal_tmp_disk_storage_engine") or "").strip().upper()
+    if vt < (8, 0, 16) and disk_engine:
+        if disk_engine == "MYISAM":
+            return (
+                "tmpdir",
+                "tmpdir",
+                tmp_disks[0] if tmp_disks else None,
+                "internal_tmp_disk_storage_engine=MYISAM uses tmpdir",
+                None,
+            )
+        if disk_engine != "INNODB":
+            return (
+                "unknown",
+                "temp storage",
+                None,
+                "",
+                "Unrecognized internal_tmp_disk_storage_engine=%s." % _safe_text(disk_engine),
+            )
+    if vt < (8, 0, 13):
+        assumed = "" if disk_engine == "INNODB" else " (internal_tmp_disk_storage_engine defaults to InnoDB)"
+        return (
+            "datadir",
+            "datadir",
+            data_disks[0] if data_disks else None,
+            "InnoDB internal temp tables use ibtmp1 under datadir" + assumed,
+            None,
+        )
+    raw_temp_dir = str(variables.get("innodb_temp_tablespaces_dir") or "").strip()
+    norm = raw_temp_dir.rstrip("/")
+    if not norm or norm in (".", "#innodb_temp", "./#innodb_temp"):
+        return (
+            "datadir",
+            "datadir",
+            data_disks[0] if data_disks else None,
+            "InnoDB internal temp tables default to #innodb_temp under datadir",
+            None,
+        )
+    datadir_var = str(variables.get("datadir") or "").strip().rstrip("/")
+    if datadir_var and (norm == datadir_var or norm.startswith(datadir_var + "/")):
+        return (
+            "datadir",
+            "datadir",
+            data_disks[0] if data_disks else None,
+            "innodb_temp_tablespaces_dir (%s) sits under datadir" % _safe_text(raw_temp_dir),
+            None,
+        )
+    explicit = _disks_with_role(host, "innodb_temp_tablespaces_dir")
+    if explicit:
+        return (
+            "innodb_temp_tablespaces_dir",
+            "innodb_temp_tablespaces_dir",
+            explicit[0],
+            "innodb_temp_tablespaces_dir (%s)" % _safe_text(raw_temp_dir),
+            None,
+        )
+    matched = _f2_match_nonroot_disk(host, norm)
+    if matched is not None:
+        return (
+            "innodb_temp_tablespaces_dir",
+            "innodb_temp_tablespaces_dir",
+            matched,
+            "innodb_temp_tablespaces_dir (%s)" % _safe_text(raw_temp_dir),
+            None,
+        )
+    return (
+        "unknown",
+        "innodb_temp_tablespaces_dir",
+        None,
+        "",
+        "Filesystem statistics for custom innodb_temp_tablespaces_dir (%s) were not reported."
+        % _safe_text(raw_temp_dir),
+    )
+
+
 def _check_tmp_disk_tables_vs_tmpdir(host, sql):
     key = "tmp_disk_tables_vs_tmpdir"
     s = _dict(sql)
@@ -2335,71 +2494,126 @@ def _check_tmp_disk_tables_vs_tmpdir(host, sql):
     tmp_disks = _disks_with_role(host, "tmpdir")
     data_disks = _disks_with_role(host, "datadir")
     settings = [_sql_setting(variables, n, engine, version) for n in RULES[key]["settings"]]
-    sources = ("Created_tmp_disk_tables", "disks[tmpdir].free_bytes", "disks[tmpdir].fs_type", "statvfs")
-    if rate is None or not tmp_disks:
+    base_sources = ("Created_tmp_disk_tables", "statvfs")
+    if rate is None:
         return _unknown_diag(
-            key, host, ("statvfs", "tmpdir"),
-            "Created_tmp_disk_tables rate or tmpdir disk statistics were not reported.",
+            key, host, ("statvfs",),
+            "Created_tmp_disk_tables rate was not reported.",
+            base_sources, settings=settings
+        )
+    if not any(vt) or engine not in ("mysql", "mariadb"):
+        return _unknown_diag(
+            key, host, (),
+            "Database engine version was not reported, so the on-disk temporary table directory cannot be determined.",
+            base_sources, settings=settings
+        )
+
+    if engine == "mysql":
+        target_role, target_label, td, location_desc, err_msg = _f2_mysql_temp_target(host, variables, vt)
+        if err_msg:
+            return _unknown_diag(key, host, ("statvfs", "mountinfo"), err_msg, base_sources, settings=settings)
+        uses_datadir = target_role != "tmpdir"
+    else:
+        target_role = "tmpdir"
+        target_label = "tmpdir"
+        td = tmp_disks[0] if tmp_disks else None
+        uses_datadir = False
+        binlog_note = (
+            "binlog cache spills use #binlog_cache_files next to the binary log in MariaDB 11.7.1+"
+            if vt >= (11, 7, 1) else
+            "binlog cache spills also use tmpdir in MariaDB up to 11.6"
+        )
+        location_desc = "MariaDB internal on-disk temp tables use tmpdir (%s)" % binlog_note
+
+    if uses_datadir:
+        sources = (
+            "Created_tmp_disk_tables",
+            "disks[datadir].free_bytes",
+            "disks[datadir].fs_type",
+            "statvfs",
+        )
+        if target_role == "innodb_temp_tablespaces_dir":
+            sources = sources + ("innodb_temp_tablespaces_dir",)
+        elif vt < (8, 0, 16) and "internal_tmp_disk_storage_engine" in variables:
+            sources = sources + ("internal_tmp_disk_storage_engine",)
+    else:
+        sources = ("Created_tmp_disk_tables", "disks[tmpdir].free_bytes", "disks[tmpdir].fs_type", "statvfs")
+
+    if td is None:
+        return _unknown_diag(
+            key, host, ("statvfs", target_role),
+            "Disk statistics for %s were not reported." % target_label,
             sources, settings=settings
         )
-    td = tmp_disks[0]
+
     free_b = _num(td.get("free_bytes"))
     total_b = _num(td.get("total_bytes"))
     free_inodes = _num(td.get("free_inodes"))
+    if _num(td.get("total_inodes")) == 0:
+        # No fixed inode table (btrfs): zero free inodes is no limit, not full.
+        free_inodes = None
     fs_type = _safe_text(td.get("fs_type") or "").lower()
     if free_b is None or total_b is None or total_b <= 0:
         mount = str(td.get("mount") or "")
         return _unknown_diag(
             key, host, ("statvfs",),
-            "tmpdir free space on %s was not reported." % _disk_label(td),
+            "%s free space on %s was not reported." % (target_label, _disk_label(td)),
             sources, settings=settings, exact=(mount,) if mount else ()
         )
     free_pct = 100.0 * free_b / total_b
+    prefix = "datadir" if target_role == "datadir" else target_role
     numbers = [
         health._number_item("tmp_disk_per_s", "Created_tmp_disk_tables rate", rate, "/s"),
-        health._number_item("tmpdir_free_bytes", "tmpdir free space (%s)" % _disk_label(td), free_b, "B"),
-        health._number_item("tmpdir_free_pct", "tmpdir free share", free_pct, "%"),
+        health._number_item("%s_free_bytes" % prefix, "%s free space (%s)" % (target_label, _disk_label(td)), free_b, "B"),
+        health._number_item("%s_free_pct" % prefix, "%s free share" % target_label, free_pct, "%"),
     ]
     if fs_type:
-        numbers.append(health._number_item("tmpdir_fs_type", "tmpdir filesystem", None, "", fs_type))
+        numbers.append(health._number_item("%s_fs_type" % prefix, "%s filesystem" % target_label, None, "", fs_type))
     if free_inodes is not None:
-        numbers.append(health._number_item("tmpdir_free_inodes", "tmpdir free inodes", free_inodes, ""))
-    if data_disks and data_disks[0] is not td and data_disks[0].get("mount") != td.get("mount"):
+        numbers.append(health._number_item("%s_free_inodes" % prefix, "%s free inodes" % target_label, free_inodes, ""))
+    if not uses_datadir and data_disks and data_disks[0] is not td and data_disks[0].get("mount") != td.get("mount"):
         dd = data_disks[0]
         dd_free = _num(dd.get("free_bytes"))
         if dd_free is not None:
             numbers.append(health._number_item("datadir_free_bytes", "datadir free space (%s)" % _disk_label(dd), dd_free, "B"))
-
-    is_mysql57 = engine == "mysql" and any(vt) and vt < (8, 0, 0)
-    uses_innodb_tmp_under_datadir = engine == "mysql" and not is_mysql57
-    location_note = (
-        " (on MySQL 8.0+, InnoDB internal temp tables default to #innodb_temp under datadir while filesort, "
-        "TempTable mmap, and binlog spills still use tmpdir)"
-        if uses_innodb_tmp_under_datadir else ""
-    )
+    elif uses_datadir and tmp_disks and tmp_disks[0] is not td and tmp_disks[0].get("mount") != td.get("mount"):
+        tmd = tmp_disks[0]
+        tmd_free = _num(tmd.get("free_bytes"))
+        if tmd_free is not None:
+            numbers.append(health._number_item("tmpdir_free_bytes", "tmpdir free space (%s)" % _disk_label(tmd), tmd_free, "B"))
 
     if free_b == 0 or (free_inodes is not None and free_inodes == 0):
         status = "problem"
-        headline = "tmpdir full (%s/s spilling)" % _count_text(_round(rate, 2))
-        verdict = "tmpdir %s has 0 free %s while Created_tmp_disk_tables is %s/s%s." % (
+        headline = "%s full (%s/s spilling)" % (target_label, _count_text(_round(rate, 2)))
+        verdict = "%s %s has 0 free %s while Created_tmp_disk_tables is %s/s (%s)." % (
+            target_label,
             _disk_label(td),
             "bytes" if free_b == 0 else "inodes",
             _count_text(_round(rate, 2)),
-            location_note,
+            location_desc,
         )
         rec = {
-            "text": "Free space on tmpdir or move tmpdir to a larger filesystem; tune queries spilling to disk.",
-            "caveat": "Changing tmpdir requires a server restart.",
+            "text": (
+                "Free space on %s or move %s to a larger filesystem; tune queries spilling to disk." % (
+                    target_label,
+                    "InnoDB temporary tablespaces" if uses_datadir else "tmpdir",
+                )
+            ),
+            "caveat": (
+                "Changing datadir or innodb_temp_tablespaces_dir requires a server restart."
+                if uses_datadir else
+                "Changing tmpdir requires a server restart."
+            ),
         }
-    elif fs_type == "tmpfs" and rate > 0:
+    elif fs_type == "tmpfs" and rate > 0 and engine == "mariadb":
         status = "watch"
         headline = "%s/s on tmpfs (%s free)" % (_count_text(_round(rate, 2)), _bytes_text(free_b))
         verdict = (
-            "Created_tmp_disk_tables is %s/s and tmpdir %s is on tmpfs (%s free): spills onto tmpfs consume RAM and swap%s." % (
+            "Created_tmp_disk_tables is %s/s and tmpdir %s is on tmpfs (%s free): spills onto tmpfs consume RAM and swap (%s)." % (
                 _count_text(_round(rate, 2)),
                 _disk_label(td),
                 _bytes_text(free_b),
-                location_note,
+                location_desc,
             )
         )
         rec = {
@@ -2407,15 +2621,50 @@ def _check_tmp_disk_tables_vs_tmpdir(host, sql):
                     "temporary tables spill.",
             "caveat": "tmpfs lives in kernel page cache and swap (Documentation/filesystems/tmpfs.rst).",
         }
+    elif fs_type == "tmpfs" and rate > 0 and engine == "mysql" and not uses_datadir:
+        # MySQL 5.7 (or <8.0.16) with internal_tmp_disk_storage_engine=MYISAM on tmpdir tmpfs.
+        status = "watch"
+        headline = "%s/s on tmpdir tmpfs (%s free)" % (_count_text(_round(rate, 2)), _bytes_text(free_b))
+        verdict = (
+            "Created_tmp_disk_tables is %s/s and tmpdir %s is on tmpfs (%s free) with %s." % (
+                _count_text(_round(rate, 2)),
+                _disk_label(td),
+                _bytes_text(free_b),
+                location_desc,
+            )
+        )
+        rec = {
+            "text": "Move tmpdir to persistent disk or switch internal_tmp_disk_storage_engine to InnoDB under datadir.",
+            "caveat": "Changing tmpdir requires a server restart; tmpfs is volatile across unmount or reboot.",
+        }
+    elif fs_type == "tmpfs" and rate > 0 and uses_datadir:
+        status = "watch"
+        headline = "%s/s with %s on tmpfs (%s free)" % (_count_text(_round(rate, 2)), target_label, _bytes_text(free_b))
+        verdict = (
+            "Created_tmp_disk_tables is %s/s while %s %s is on tmpfs (%s free; %s): %s is a volatile filesystem." % (
+                _count_text(_round(rate, 2)),
+                target_label,
+                _disk_label(td),
+                _bytes_text(free_b),
+                location_desc,
+                target_label,
+            )
+        )
+        rec = {
+            "text": "Move %s to a persistent block filesystem such as ext4 or xfs." % target_label,
+            "caveat": "Data on tmpfs is lost on unmount or reboot (see flush_method_vs_filesystem).",
+        }
     else:
         status = "ok"
-        headline = "%s/s, %s free" % (_count_text(_round(rate, 2)), _bytes_text(free_b))
-        verdict = "tmpdir %s has %s free (%.1f%%) with Created_tmp_disk_tables at %s/s%s." % (
+        headline = "%s/s, %s free (%s)" % (_count_text(_round(rate, 2)), _bytes_text(free_b), target_label)
+        verdict = "%s %s (%s) has %s free (%.1f%%) with Created_tmp_disk_tables at %s/s (%s)." % (
+            target_label,
             _disk_label(td),
+            fs_type or "unknown fs",
             _bytes_text(free_b),
             free_pct,
             _count_text(_round(rate, 2)),
-            location_note,
+            location_desc,
         )
         rec = None
     return _diag_from_rule(
@@ -2431,64 +2680,163 @@ def _check_flush_method_vs_filesystem(host, sql):
     engine, version, vt = _engine_identity(variables)
     data_disks = _disks_with_role(host, "datadir")
     settings = [_sql_setting(variables, n, engine, version) for n in RULES[key]["settings"]]
+    is_mariadb11_plus = engine == "mariadb" and any(vt) and vt >= (11, 0, 1)
     sources = (
-        "innodb_flush_method",
-        "innodb_data_file_buffering",
-        "disks[datadir].fs_type",
-        "mountinfo",
+        ("innodb_data_file_buffering", "innodb_data_file_write_through",
+         "innodb_log_file_buffering", "innodb_log_file_write_through", "disks[datadir].fs_type", "mountinfo")
+        if is_mariadb11_plus else
+        ("innodb_flush_method", "disks[datadir].fs_type", "mountinfo")
     )
     if not data_disks or not (data_disks[0].get("fs_type") or "").strip():
         return _unknown_diag(
             key, host, ("mountinfo",), "datadir filesystem type (fs_type) was not reported.", sources, settings=settings
+        )
+    if not any(vt) or engine not in ("mysql", "mariadb"):
+        return _unknown_diag(
+            key, host, (),
+            "Database engine version was not reported, so InnoDB flush-method rules cannot be applied.",
+            sources, settings=settings
         )
     dd = data_disks[0]
     fs_type = _safe_text(dd.get("fs_type")).lower()
     mount_opts = _safe_text(dd.get("mount_options") or "")
 
     has_flush_var = "innodb_flush_method" in variables and variables.get("innodb_flush_method") is not None
-    raw_flush = str(variables.get("innodb_flush_method") or "")
+    raw_flush = str(variables.get("innodb_flush_method") or "").strip()
+    raw_upper = raw_flush.upper()
     data_buf = variables.get("innodb_data_file_buffering")
     log_buf = variables.get("innodb_log_file_buffering")
-    is_mariadb11_plus = engine == "mariadb" and any(vt) and vt >= (11, 0, 1)
-    is_mysql57 = engine == "mysql" and any(vt) and vt < (8, 0, 0)
+    data_wt_raw = variables.get("innodb_data_file_write_through")
+    log_wt_raw = variables.get("innodb_log_file_write_through")
+    trx_commit = str(variables.get("innodb_flush_log_at_trx_commit") or "").strip()
+    dedicated = _f2_bool(variables.get("innodb_dedicated_server"))
+    is_mysql57 = engine == "mysql" and vt < (8, 0, 0)
+    is_mysql80_83 = engine == "mysql" and (8, 0, 0) <= vt < (8, 4, 0)
+
+    unsafe_no_fsync = False
+    o_direct_no_fsync = False
+    verdict_note = ""
 
     if is_mariadb11_plus:
-        if data_buf is None and not has_flush_var:
+        data_buf_bool = _f2_bool(data_buf)
+        if data_buf_bool is None:
             return _unknown_diag(
-                key, host, ("mountinfo",),
-                "Neither innodb_data_file_buffering nor innodb_flush_method was reported for MariaDB.",
+                key, host, (),
+                "innodb_data_file_buffering was not reported for MariaDB 11.0.1+ "
+                "(innodb_flush_method is deprecated and read-only).",
                 sources, settings=settings
             )
-        # In MariaDB 11.0.1+, innodb_flush_method is deprecated; buffering=OFF implies O_DIRECT unless flush_method=fsync/nosync.
-        raw_upper = raw_flush.upper()
+        data_wt = _f2_bool(data_wt_raw)
+        log_wt = _f2_bool(log_wt_raw)
+        uses_o_direct = not data_buf_bool
+        if uses_o_direct and data_wt:
+            effective_mode = "O_DIRECT + write-through (innodb_data_file_buffering=OFF, innodb_data_file_write_through=ON)"
+        elif uses_o_direct:
+            effective_mode = "O_DIRECT (innodb_data_file_buffering=OFF)"
+        elif data_wt:
+            effective_mode = "buffered + write-through (innodb_data_file_buffering=ON, innodb_data_file_write_through=ON)"
+        else:
+            effective_mode = "buffered (innodb_data_file_buffering=ON)"
+        if has_flush_var and raw_upper in ("NOSYNC", "LITTLESYNC"):
+            verdict_note = (
+                " (on MariaDB 11.0.1+, deprecated innodb_flush_method=%s maps to buffered fsync at startup and does "
+                "not skip fsync(); live data I/O follows innodb_data_file_buffering=%s)"
+                % (_safe_text(raw_flush), "ON" if data_buf_bool else "OFF")
+            )
+        elif has_flush_var and (
+            (raw_upper in ("FSYNC", "NORMAL") and uses_o_direct)
+            or (raw_upper in ("O_DIRECT", "O_DIRECT_NO_FSYNC", "O_DSYNC") and not uses_o_direct)
+        ):
+            verdict_note = (
+                " (deprecated read-only innodb_flush_method=%s does not override live innodb_data_file_buffering=%s)"
+                % (_safe_text(raw_flush), "ON" if data_buf_bool else "OFF")
+            )
+        if log_wt:
+            verdict_note += " (redo write-through ON)"
+    elif engine == "mariadb":
+        if not has_flush_var or not raw_flush:
+            return _unknown_diag(
+                key, host, (),
+                "innodb_flush_method was not reported for MariaDB.",
+                sources, settings=settings
+            )
         if raw_upper in ("NOSYNC", "LITTLESYNC"):
             effective_mode = raw_flush
             uses_o_direct = False
-        elif raw_upper == "FSYNC" or str(data_buf or "").upper() in ("ON", "1", "TRUE"):
-            effective_mode = "buffered (innodb_data_file_buffering=ON)" if str(data_buf or "").upper() in ("ON", "1", "TRUE") else "fsync"
-            uses_o_direct = False
+            unsafe_no_fsync = True
         elif raw_upper == "O_DSYNC":
-            effective_mode = "O_DSYNC"
-            uses_o_direct = False
-        else:
-            effective_mode = "O_DIRECT (innodb_data_file_buffering=OFF)"
+            effective_mode = "O_DSYNC (O_DIRECT data, O_DSYNC redo)"
             uses_o_direct = True
+            verdict_note = " (MariaDB O_DSYNC opens data files with O_DIRECT, avoiding page-cache double buffering)"
+        elif raw_upper == "O_DIRECT":
+            effective_mode = raw_flush
+            uses_o_direct = True
+        elif raw_upper == "O_DIRECT_NO_FSYNC":
+            effective_mode = raw_flush
+            uses_o_direct = True
+            o_direct_no_fsync = True
+        elif raw_upper in ("FSYNC", "NORMAL"):
+            effective_mode = raw_flush
+            uses_o_direct = False
+        elif raw_upper in ("UNBUFFERED", "ASYNC_UNBUFFERED"):
+            effective_mode = raw_flush
+            uses_o_direct = True
+        else:
+            return _unknown_diag(
+                key, host, (),
+                "Unrecognized MariaDB innodb_flush_method=%s." % _safe_text(raw_flush),
+                sources, settings=settings
+            )
     else:
         if not has_flush_var:
             return _unknown_diag(
-                key, host, ("mountinfo",),
+                key, host, (),
                 "innodb_flush_method was not reported.",
                 sources, settings=settings
             )
         if raw_flush == "" and is_mysql57:
             effective_mode = "fsync (MySQL 5.7 unset default)"
             uses_o_direct = False
+        elif raw_flush == "" and is_mysql80_83:
+            if dedicated is False:
+                effective_mode = "fsync (MySQL 8.0-8.3 default)"
+                uses_o_direct = False
+            else:
+                return _unknown_diag(
+                    key, host, (),
+                    "innodb_flush_method was empty on MySQL 8.0-8.3; cannot determine startup flush method "
+                    "(defaults to fsync, or O_DIRECT_NO_FSYNC when innodb_dedicated_server=ON and supported).",
+                    sources, settings=settings
+                )
         elif raw_flush == "":
-            effective_mode = "fsync"
-            uses_o_direct = False
-        else:
+            return _unknown_diag(
+                key, host, (),
+                "innodb_flush_method was empty on MySQL 8.4+; cannot tell whether startup probe picked O_DIRECT or fsync.",
+                sources, settings=settings
+            )
+        elif raw_upper in ("NOSYNC", "LITTLESYNC"):
             effective_mode = raw_flush
-            uses_o_direct = raw_flush.upper() in ("O_DIRECT", "O_DIRECT_NO_FSYNC")
+            uses_o_direct = False
+            unsafe_no_fsync = True
+        elif raw_upper == "O_DIRECT":
+            effective_mode = raw_flush
+            uses_o_direct = True
+        elif raw_upper == "O_DIRECT_NO_FSYNC":
+            effective_mode = raw_flush
+            uses_o_direct = True
+            o_direct_no_fsync = True
+        elif raw_upper in ("FSYNC", "O_DSYNC", "NORMAL"):
+            effective_mode = raw_flush
+            uses_o_direct = False
+        elif raw_upper in ("UNBUFFERED", "ASYNC_UNBUFFERED"):
+            effective_mode = raw_flush
+            uses_o_direct = True
+        else:
+            return _unknown_diag(
+                key, host, (),
+                "Unrecognized MySQL innodb_flush_method=%s." % _safe_text(raw_flush),
+                sources, settings=settings
+            )
 
     numbers = [
         health._number_item("effective_mode", "Effective InnoDB data flush mode", None, "", effective_mode),
@@ -2496,14 +2844,24 @@ def _check_flush_method_vs_filesystem(host, sql):
     ]
     if mount_opts:
         numbers.append(health._number_item("mount_options", "Mount options", None, "", mount_opts))
+    if is_mariadb11_plus:
+        if data_wt_raw is not None:
+            numbers.append(health._number_item("data_file_write_through", "innodb_data_file_write_through", None, "", _safe_text(data_wt_raw)))
+        if log_wt_raw is not None:
+            numbers.append(health._number_item("log_file_write_through", "innodb_log_file_write_through", None, "", _safe_text(log_wt_raw)))
     if log_buf is not None:
-        numbers.append(health._number_item("log_file_buffering", "innodb_log_file_buffering", None, "", _safe_text(log_buf)))
+        log_buf_note = _safe_text(log_buf)
+        if engine == "mariadb" and _f2_bool(log_buf) is True and trx_commit == "2":
+            log_buf_note = "%s (buffered under innodb_flush_log_at_trx_commit=2)" % log_buf_note
+        numbers.append(health._number_item("log_file_buffering", "innodb_log_file_buffering", None, "", log_buf_note))
+    if engine == "mariadb" and _f2_bool(log_buf) is True and trx_commit == "2":
+        verdict_note += "; MariaDB redo log stays buffered with innodb_flush_log_at_trx_commit=2"
 
     local_direct_fs = ("ext4", "xfs", "btrfs", "ext3", "f2fs")
     mem_fs = ("tmpfs", "ramfs")
     remote_or_cow_fs = ("nfs", "nfs4", "cifs", "smb3", "zfs", "vboxsf", "fuse", "fuseblk", "9p", "overlay")
 
-    if raw_flush.upper() in ("NOSYNC", "LITTLESYNC"):
+    if unsafe_no_fsync:
         status = "problem"
         headline = "%s on %s (unsafe)" % (effective_mode, fs_type)
         verdict = "innodb_flush_method=%s skips fsync() durability on %s, risking data loss on crash or power loss." % (
@@ -2511,11 +2869,8 @@ def _check_flush_method_vs_filesystem(host, sql):
             fs_type,
         )
         rec = {
-            "text": "Use %s instead of %s." % (
-                "innodb_data_file_buffering=OFF" if is_mariadb11_plus else "O_DIRECT",
-                effective_mode,
-            ),
-            "caveat": "On MySQL and MariaDB <11.0, changing innodb_flush_method requires a server restart.",
+            "text": "Use O_DIRECT instead of %s." % effective_mode,
+            "caveat": "On MySQL and MariaDB <11.0.1, changing innodb_flush_method requires a server restart.",
         }
     elif fs_type in mem_fs:
         status = "problem"
@@ -2534,14 +2889,15 @@ def _check_flush_method_vs_filesystem(host, sql):
         status = "watch"
         headline = "%s on %s (double buffering)" % (effective_mode, fs_type)
         verdict = (
-            "%s uses the OS page cache on %s, double-buffering data pages already cached in the InnoDB buffer pool." % (
+            "%s uses the OS page cache on %s, double-buffering data pages already cached in the InnoDB buffer pool%s." % (
                 effective_mode,
                 fs_type,
+                verdict_note,
             )
         )
         rec = {
             "text": (
-                "Set innodb_data_file_buffering=OFF (dynamic in MariaDB 11.0+)."
+                "Set innodb_data_file_buffering=OFF (dynamic in MariaDB 11.0.1+)."
                 if is_mariadb11_plus else
                 "Set innodb_flush_method=O_DIRECT on %s (requires a restart)." % fs_type
             ),
@@ -2553,27 +2909,33 @@ def _check_flush_method_vs_filesystem(host, sql):
         status = "watch"
         headline = "%s on %s" % (effective_mode, fs_type)
         verdict = (
-            "datadir uses %s on %s: check O_DIRECT behavior (%s)." % (
+            "datadir uses %s on %s: check O_DIRECT behavior (%s)%s." % (
                 effective_mode,
                 fs_type,
                 "NFS server still buffers unless localio_O_DIRECT_semantics is enabled"
                 if fs_type.startswith("nfs") else
                 "some COW/virtual/FUSE filesystems fall back to buffered I/O or need alignment tuning",
+                verdict_note,
             )
         )
         rec = {
             "text": "Verify O_DIRECT support and block alignment on %s, or place datadir on local ext4 or xfs." % fs_type,
-            "caveat": "MariaDB silently falls back to buffered I/O if open(..., O_DIRECT) returns EINVAL.",
+            "caveat": (
+                "MariaDB silently falls back to buffered I/O if open(..., O_DIRECT) returns EINVAL."
+                if engine == "mariadb" else
+                "On Linux, MySQL logs an EINVAL warning and continues buffered when O_DIRECT is unsupported."
+            ),
         }
     elif fs_type in remote_or_cow_fs:
         status = "watch" if fs_type.startswith("nfs") else "ok"
         headline = "%s on %s" % (effective_mode, fs_type)
         verdict = (
-            "datadir uses %s (buffered I/O) on %s%s." % (
+            "datadir uses %s (buffered I/O) on %s%s%s." % (
                 effective_mode,
                 fs_type,
                 "; client page cache double-buffers InnoDB pages" if fs_type.startswith("nfs") else
                 "; buffered I/O avoids O_DIRECT EINVAL on filesystems without direct I/O",
+                verdict_note,
             )
         )
         rec = (
@@ -2586,11 +2948,12 @@ def _check_flush_method_vs_filesystem(host, sql):
     else:
         status = "ok"
         headline = "%s on %s" % (effective_mode, fs_type)
-        verdict = "%s matches datadir filesystem %s%s." % (
+        verdict = "%s matches datadir filesystem %s%s%s." % (
             effective_mode,
             fs_type,
             " (caveat: O_DIRECT_NO_FSYNC skips fsync after flushing data; verify filesystem metadata guarantees)"
-            if raw_flush.upper() == "O_DIRECT_NO_FSYNC" else "",
+            if o_direct_no_fsync else "",
+            verdict_note,
         )
         rec = None
     return _diag_from_rule(
