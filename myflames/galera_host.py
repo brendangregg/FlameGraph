@@ -22,6 +22,7 @@ import time
 
 from . import dbops, sftp, ssh_tunnel
 from .connector import terminal_text
+from .text_format import _TERMINAL_CONTROLS
 
 # zsh expands a leading =word before executing the remote command.
 RUNNABLE = re.compile(r'(?![=])[A-Za-z0-9_./=:,@+-]{1,4096}')
@@ -274,6 +275,50 @@ def parse_text(result):
     return output if isinstance(output, str) else ''
 
 
+_TERMINAL_TRANS = {
+    cp: '\\u%04x' % cp
+    for cp in (
+        tuple(range(0x00, 0x09))
+        + tuple(range(0x0B, 0x20))
+        + tuple(range(0x7F, 0xA0))
+        + (0x061C, 0x200E, 0x200F)
+        + tuple(range(0x202A, 0x202F))
+        + tuple(range(0x2066, 0x206A))
+    )
+}
+
+
+def _bounded_terminal_text(text, cap):
+    """Escape terminal controls up to *cap* output characters without building 6x."""
+    if not text:
+        return text, False
+    if cap <= 0:
+        return '', True
+    if _TERMINAL_CONTROLS.search(text) is None:
+        if len(text) > cap:
+            return text[:cap], True
+        return text, False
+    out = []
+    total = 0
+    idx = 0
+    length = len(text)
+    over = False
+    while idx < length:
+        chunk = text[idx:idx + 65536]
+        idx += len(chunk)
+        if _TERMINAL_CONTROLS.search(chunk) is not None:
+            chunk = chunk.translate(_TERMINAL_TRANS)
+        if total + len(chunk) > cap:
+            need = cap - total
+            if need > 0:
+                out.append(chunk[:need])
+            over = True
+            break
+        out.append(chunk)
+        total += len(chunk)
+    return ''.join(out), over
+
+
 def _safe_output(data, secret, incomplete=False):
     # A cap or interruption can split the final password in the middle,
     # including within a UTF-8 character. Remove that suffix before decoding.
@@ -288,7 +333,7 @@ def _safe_output(data, secret, incomplete=False):
 
 def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=_DEFAULT_CAP,
         host_key_alias=None, on_spawn=None, read_only=False, before_login=None,
-        remote_action=False, trace=False, stdin_bytes=None):
+        remote_action=False, trace=False, stdin_bytes=None, parse_only=False):
     """Run once and return exit_code, output, truncated, outcome and reason.
 
     ``ssh_record`` comes from ssh_connections.get and includes its private
@@ -306,6 +351,10 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=_DEFAULT_CAP,
     expands to its six-character escape), so the result never exceeds it.
     """
     command = _command(argv, read_only=read_only, remote_action=remote_action, trace=trace)
+    if type(parse_only) is not bool:
+        raise ValueError('The parse-only flag must be a boolean.')
+    if parse_only and not trace:
+        raise ValueError('Only trace mode supports parse-only output.')
     if stdin_bytes is not None and (not trace or type(stdin_bytes) is not bytes
                                     or len(stdin_bytes) > TRACE_STDIN_CAP):
         raise ValueError('Only trace mode accepts program bytes, at most 64 KiB.')
@@ -500,22 +549,41 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=_DEFAULT_CAP,
         result['truncated'] = result['truncated'] or overflow.is_set()
         if result['truncated'] or failed:
             result['outcome'] = 'unknown'
-        data = bytes(output)
-        # Typed facts are parsed from the text before the secret is replaced
-        # (parse_text); only the display text below carries the replacement.
-        text = terminal_text(data.decode('utf-8', 'replace'))
-        output = _safe_output(data, secret, result['outcome'] == 'unknown')
+        raw_text = output.decode('utf-8', 'replace')
+        if parse_only:
+            # Trace callers parse _parse_text directly and never display output,
+            # so skip the full redacted copy and release the bytearray early.
+            output.clear()
+            text, text_over = _bounded_terminal_text(raw_text, cap)
+            del raw_text
+            out_text = ''
+            out_over = False
+        else:
+            # Typed facts are parsed from the text before the secret is replaced
+            # (parse_text); only the display text below carries the replacement.
+            safe_raw = raw_text
+            if result['outcome'] == 'unknown' and secret:
+                encoded = secret.encode('utf-8')
+                for length in range(min(len(output), len(encoded) - 1), 0, -1):
+                    if output.endswith(encoded[:length]):
+                        safe_raw = (bytes(output[:-length]) + b'[redacted]').decode('utf-8', 'replace')
+                        break
+            output.clear()
+            text, text_over = _bounded_terminal_text(raw_text, cap)
+            del raw_text
+            redacted = dbops.redact(safe_raw, secret)
+            del safe_raw
+            out_text, out_over = _bounded_terminal_text(redacted, cap)
+            del redacted
         # terminal_text expands every control character to a six-character
         # escape, so the byte-capped read can still return far more than the
         # cap in characters. Apply the same budget to the sanitized text.
-        if len(output) > cap or len(text) > cap:
-            output = output[:cap]
-            text = text[:cap]
+        if out_over or text_over:
             result['truncated'] = True
             result['outcome'] = 'unknown'
             if result['reason'] is None:
                 result['reason'] = ('The command output exceeded the %d-byte limit after terminal '
                                     'sanitization; it may have run.' % cap)
-        result['output'] = output
+        result['output'] = out_text
         result._parse_text = text
     return result

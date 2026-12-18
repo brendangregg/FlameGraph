@@ -142,6 +142,22 @@ def _redact_text(text, secrets=(), truncated=False):
     return remote_actions._redact_text(text, *_secrets_tuple(secrets), truncated=truncated)
 
 
+def _utf8_exceeds(text, limit):
+    """Return True when *text*'s UTF-8 encoding exceeds *limit* bytes, without copying all of it."""
+    if not text:
+        return limit < 0
+    if len(text) > limit:
+        return True
+    if len(text) * 4 <= limit or text.isascii():
+        return False
+    total = 0
+    for start in range(0, len(text), 65536):
+        total += len(text[start:start + 65536].encode('utf-8'))
+        if total > limit:
+            return True
+    return False
+
+
 def _redact_value(value, secrets=(), depth=0, strict=False, truncated_caps=None, parent_key=None):
     """Keep typed facts intact while redacting every free-text field."""
     if depth > 64:
@@ -378,17 +394,103 @@ def _readiness_dict(target, proof, ebpf, checked_at):
             'checked_at': checked_at}
 
 
+_READINESS_STATES = frozenset(('ready', 'unavailable', 'busy'))
+_EBPF_ARCHES = frozenset(('x86_64', 'aarch64'))
+_LOCKDOWN_MODES = frozenset(('none', 'integrity', 'confidentiality'))
+_SUDO_STATUSES = frozenset(('allowed', 'not_allowed', 'password_required', 'unknown'))
+_SUDO_ENV_KEEP = frozenset(('present', 'missing', 'unknown', 'not_needed'))
+_CATALOG_KINDS = frozenset(('stacks', 'histogram', 'events', 'table'))
+_CATALOG_OVERHEADS = frozenset(('low', 'medium', 'high'))
+_PROOF_STATUSES = frozenset(('proved',))
+_PROOF_PID_SOURCES = frozenset(('performance_schema', 'pid_file'))
+_FAMILY_STATUSES = frozenset(('ok', 'watch', 'problem', 'info', 'unknown'))
+
+
 def _restore_bpftrace_facts(redacted, original):
     """Restore only validated capability facts after redacting display text."""
     from . import host_metrics
+    if not isinstance(redacted, dict) or not isinstance(original, dict):
+        return
     raw = original.get('bpftrace') or {}
     view = redacted.get('bpftrace') or {}
-    version = raw.get('version')
-    path = raw.get('path')
-    if isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version):
-        view['version'] = version
-    if isinstance(path, str) and path in getattr(host_metrics, 'BPFTRACE_PATHS', ()):
-        view['path'] = path
+    if isinstance(raw, dict) and isinstance(view, dict):
+        version = raw.get('version')
+        path = raw.get('path')
+        if isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version):
+            view['version'] = version
+        if isinstance(path, str) and path in getattr(host_metrics, 'BPFTRACE_PATHS', ()):
+            view['path'] = path
+    arch = original.get('arch')
+    if isinstance(arch, str) and arch in _EBPF_ARCHES:
+        redacted['arch'] = arch
+    lockdown = original.get('lockdown')
+    if isinstance(lockdown, str) and lockdown in _LOCKDOWN_MODES:
+        redacted['lockdown'] = lockdown
+    raw_sudo = original.get('sudo')
+    view_sudo = redacted.get('sudo')
+    if isinstance(raw_sudo, dict) and isinstance(view_sudo, dict):
+        status = raw_sudo.get('status')
+        if isinstance(status, str) and status in _SUDO_STATUSES:
+            view_sudo['status'] = status
+        env_keep = raw_sudo.get('env_keep')
+        if isinstance(env_keep, str) and env_keep in _SUDO_ENV_KEEP:
+            view_sudo['env_keep'] = env_keep
+
+
+def _restore_readiness_facts(redacted, original):
+    """Restore validated readiness states, eBPF facts, and catalog codes after redacting."""
+    if not isinstance(redacted, dict) or not isinstance(original, dict):
+        return
+    state = original.get('state')
+    if isinstance(state, str) and state in _READINESS_STATES:
+        redacted['state'] = state
+    if isinstance(redacted.get('ebpf'), dict) and isinstance(original.get('ebpf'), dict):
+        _restore_bpftrace_facts(redacted['ebpf'], original['ebpf'])
+    raw_proof = original.get('proof')
+    view_proof = redacted.get('proof')
+    if isinstance(raw_proof, dict) and isinstance(view_proof, dict):
+        if raw_proof.get('status') in _PROOF_STATUSES:
+            view_proof['status'] = raw_proof['status']
+        if raw_proof.get('pid_source') in _PROOF_PID_SOURCES:
+            view_proof['pid_source'] = raw_proof['pid_source']
+        digest = raw_proof.get('sql_identity')
+        if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
+            view_proof['sql_identity'] = digest
+    raw_catalog = original.get('catalog')
+    view_catalog = redacted.get('catalog')
+    if (isinstance(raw_catalog, list) and isinstance(view_catalog, list)
+            and len(raw_catalog) == len(view_catalog)):
+        from . import ebpf_catalog
+        known_ids = frozenset(
+            e.id for e in getattr(ebpf_catalog, 'CATALOG', ())
+            if isinstance(getattr(e, 'id', None), str)
+        )
+        for red_item, raw_item in zip(view_catalog, raw_catalog):
+            if not isinstance(red_item, dict) or not isinstance(raw_item, dict):
+                continue
+            if raw_item.get('id') in known_ids:
+                red_item['id'] = raw_item['id']
+            if raw_item.get('kind') in _CATALOG_KINDS:
+                red_item['kind'] = raw_item['kind']
+            if raw_item.get('overhead') in _CATALOG_OVERHEADS:
+                red_item['overhead'] = raw_item['overhead']
+
+
+def _restore_host_family_facts(redacted, original):
+    """Restore fixed host-family enum codes after redacting display text."""
+    if not isinstance(redacted, dict) or not isinstance(original, dict):
+        return
+    if original.get('family') == 'host':
+        redacted['family'] = 'host'
+    if original.get('status') in _FAMILY_STATUSES:
+        redacted['status'] = original['status']
+    raw_diags = original.get('diagnostics')
+    view_diags = redacted.get('diagnostics')
+    if isinstance(raw_diags, list) and isinstance(view_diags, list) and len(raw_diags) == len(view_diags):
+        for red_diag, raw_diag in zip(view_diags, raw_diags):
+            if isinstance(red_diag, dict) and isinstance(raw_diag, dict):
+                if raw_diag.get('status') in _FAMILY_STATUSES:
+                    red_diag['status'] = raw_diag['status']
 
 
 def _redacted_proof(raw, secrets):
@@ -433,8 +535,9 @@ def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
             'proof': copy.deepcopy(proof), 'link_core': copy.deepcopy(target['link_core']),
             'trust': copy.deepcopy(target['trust']), 'identity': target['identity'],
             'ebpf': copy.deepcopy(ebpf), 'checked_at': checked_at}
-    ready = _redact_value(_readiness_dict(target, proof, ebpf, checked_at), all_secrets)
-    _restore_bpftrace_facts(ready['ebpf'], raw_ebpf)
+    raw_ready = _readiness_dict(target, proof, ebpf, checked_at)
+    ready = _redact_value(raw_ready, all_secrets)
+    _restore_readiness_facts(ready, raw_ready)
     return ready
 
 
@@ -455,15 +558,10 @@ def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
             or not isinstance(cached.get('checked_at'), str)
             or not cached['checked_at']):
         _refuse('Read host to check this host again.', 'needs_check')
-    pid = _sql_pid(conn)
-    if (pid is None and cached['proof'].get('pid_source') == 'pid_file'
-            and _sql_still_proved(conn, cached['proof'])):
-        # Performance Schema was off when the click proved this host from the
-        # server's pid file. A refresh never reads that server-chosen path
-        # again: SQL still reports the proved hostname and start, and the
-        # proved PID keeps its /proc start time (checked below), so it is the
-        # same mysqld process the click proved.
-        pid = cached['proof']['pid']
+    # With Performance Schema off the click proved the PID from the server's
+    # pid file; a refresh never reads that server-chosen path again (see
+    # _refresh_pid), and the /proc start time below still pins the process.
+    pid = _refresh_pid(conn, cached['proof'])
     if pid is None or pid != cached['proof']['pid']:
         _refuse('Read host to check this host again.', 'needs_check')
     try:
@@ -474,9 +572,10 @@ def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
         raise
     if start_time != cached['proof']['start_time']:
         _refuse('Read host to check this host again.', 'needs_check')
-    return _redact_value(
-        _readiness_dict(target, cached['proof'], cached['ebpf'], cached['checked_at']),
-        extra_secrets)
+    raw_ready = _readiness_dict(target, cached['proof'], cached['ebpf'], cached['checked_at'])
+    ready = _redact_value(raw_ready, extra_secrets)
+    _restore_readiness_facts(ready, raw_ready)
+    return ready
 
 
 def readiness(payload, workspace):
@@ -500,9 +599,7 @@ def readiness(payload, workspace):
             with _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
                 ready = _readiness(workspace, target, remote, conn, secret, known)
             shown = _redact_value(ready, known)
-            if isinstance(shown.get('ebpf'), dict) and isinstance(ready.get('ebpf'), dict):
-                # The version and path _readiness restored were validated there.
-                _restore_bpftrace_facts(shown['ebpf'], ready['ebpf'])
+            _restore_readiness_facts(shown, ready)
             return shown
     except remote_actions.RemoteActionRefusal as exc:
         return {'state': exc.code, 'reason': _redact_text(str(exc), known), 'proof': None, 'ssh': None,
@@ -570,7 +667,12 @@ def host(payload, workspace):
         sql = {'variables': variables, 'status': sql_second['status'],
                'status_rates': _status_rates(sql_first, sql_second)}
         family = host_rules.host_family(report, sql)
-        return _redact_value({'host': report, 'family': family, 'readiness': ready}, known)
+        shown = _redact_value({'host': report, 'family': family, 'readiness': ready}, known)
+        if isinstance(shown.get('host'), dict) and isinstance(shown['host'].get('ebpf'), dict):
+            _restore_bpftrace_facts(shown['host']['ebpf'], report['ebpf'])
+        _restore_host_family_facts(shown.get('family'), family)
+        _restore_readiness_facts(shown.get('readiness'), ready)
+        return shown
     except (remote_actions.RemoteActionRefusal, ValueError, ConnectorError) as exc:
         _reraise_redacted(exc, known)
 
@@ -957,44 +1059,57 @@ def _execute(workspace, job, audit):
                 timer.start()
 
             result = galera_host.run(details['argv'], target['ssh'], secret, details['kill_budget_s'],
-                                     trace=True, stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
+                                     trace=True, parse_only=True,
+                                     stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
                                      cancel=event, host_key_alias=remote_service._host_key_alias(target['ssh']),
                                      before_login=before_spawn, on_spawn=spawned)
             # Popen failure returns without on_spawn. Release its transaction
             # before audit completion opens another SQLite writer.
             release_spawn_claim()
+            outcome = result.get('outcome')
+            truncated = bool(result.get('truncated'))
+            reason = result.get('reason')
+            display_output = result.get('output') or ''
             raw_output = galera_host.parse_text(result)
+            del result
             # Successful transport exit is conclusive even if parsing fails.
             # An SSH error without bpftrace output remains uncertain.
-            confirmed_exit = (result.get('outcome') == 'ok'
-                              or (result.get('outcome') == 'error' and bool(raw_output or result.get('output'))))
+            confirmed_exit = (outcome == 'ok'
+                              or (outcome == 'error' and bool(raw_output or display_output)))
             if event.is_set():
                 state, message, parsed = 'cancelled', CANCEL_MESSAGE, None
-            elif (result.get('truncated')
-                  or len((result.get('output') or '').encode('utf-8')) > OUTPUT_CAP
-                  or len(raw_output.encode('utf-8')) > OUTPUT_CAP):
+            elif (truncated
+                  or _utf8_exceeds(raw_output, OUTPUT_CAP)
+                  or (display_output and display_output is not raw_output
+                      and _utf8_exceeds(display_output, OUTPUT_CAP))):
                 state, message, parsed = 'failed', ('Recording output exceeded the %d MiB limit. Record for fewer '
                                                     'seconds.' % (OUTPUT_CAP >> 20)), None
-            elif result.get('outcome') != 'ok':
-                state, message, parsed = 'failed', _redact_text(result.get('reason') or 'Recording failed.', known), None
-                if result.get('outcome') == 'error' and raw_output:
+            elif outcome != 'ok':
+                state, message, parsed = 'failed', _redact_text(reason or 'Recording failed.', known), None
+                if outcome == 'error' and raw_output:
                     # bpftrace exited non-zero: its own compile or attach
                     # error (stderr, merged by the transport) says why.
                     # Parse the unredacted transport text so JSON is decoded
                     # before secrets are redacted longest-first; _safe_result
                     # remains a second pass over every parsed field.
                     confirmed_exit = True
-                    detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], raw_output,
-                                                             details['version'],
-                                                             arch=details.get('arch'),
-                                                             hide=known), known)
+                    del display_output
+                    detail = ebpf_catalog.parse(details['catalog_id'], raw_output,
+                                                details['version'],
+                                                arch=details.get('arch'),
+                                                hide=known)
+                    del raw_output
+                    detail = _safe_result(detail, known)
                     if isinstance(detail, dict) and isinstance(detail.get('error'), str) and detail['error']:
                         message = detail['error']
             else:
-                parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], raw_output,
-                                                        details['version'],
-                                                        arch=details.get('arch'),
-                                                        hide=known), known)
+                del display_output
+                parsed = ebpf_catalog.parse(details['catalog_id'], raw_output,
+                                            details['version'],
+                                            arch=details.get('arch'),
+                                            hide=known)
+                del raw_output
+                parsed = _safe_result(parsed, known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
                 if state == 'done':
