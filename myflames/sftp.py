@@ -983,7 +983,13 @@ class SftpSession(object):
                 raise SftpError(message, code=exc.code, reason=reason) from None
 
     def read_head(self, path, size):
-        """Read up to ``size`` (1..64) leading bytes of a regular remote file without following symlinks."""
+        """Read up to ``size`` (1..64) leading bytes of one regular remote file.
+
+        Same checks as read_small: LSTAT refuses links and special files before
+        OPEN, and FSTAT checks the opened handle before the one READ, which the
+        packet timeout bounds. SFTP v3 has no no-follow OPEN, so a link swapped
+        in between can still reach another regular file.
+        """
         if (not isinstance(path, str) or not path.startswith('/') or '..' in path
                 or re.fullmatch(r'[A-Za-z0-9_./-]{1,4096}', path) is None):
             raise SftpError('Use an absolute remote path without parent traversal or special characters.', reason='io')
@@ -997,6 +1003,11 @@ class SftpSession(object):
                     raise SftpError('The remote path must be a regular file.', reason='not_regular')
                 handle = self._handle(OPEN, _string(remote_path(path)) + _u32(1) + _u32(0))
                 try:
+                    packet = self._request(FSTAT, _string(handle), ATTRS)
+                    opened = packet.attrs()
+                    packet.end()
+                    if opened['mode'] is None or not statmod.S_ISREG(opened['mode']):
+                        raise SftpError('The remote path must be a regular file.', reason='not_regular')
                     read_cancel.check()
                     try:
                         packet = self._request(READ, _string(handle) + struct.pack('>QI', 0, size), DATA)

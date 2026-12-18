@@ -37,7 +37,7 @@ class TestReadHead(Isolated):
                 head = session.read_head(self.PATH, size)
                 self.assertIsInstance(head, bytes)
                 self.assertEqual(head, data[:size])
-                self.assertEqual([kind for kind, _ in server.calls], [7, 3, 5, 4])
+                self.assertEqual([kind for kind, _ in server.calls], [7, 3, 8, 5, 4])
                 self.assertEqual(server.open_flags, [(self.PATH, 1)])
                 self.assertEqual(seen_reads, [(0, size)])
                 self.assertEqual(server.handles, {})
@@ -45,13 +45,26 @@ class TestReadHead(Isolated):
     def test_reads_short_file_and_empty_file(self):
         session, server = self.session(files={self.PATH: b'short'})
         self.assertEqual(session.read_head(self.PATH, 20), b'short')
-        self.assertEqual([kind for kind, _ in server.calls], [7, 3, 5, 4])
+        self.assertEqual([kind for kind, _ in server.calls], [7, 3, 8, 5, 4])
         self.assertEqual(server.handles, {})
 
         empty_session, empty_server = self.session(files={self.PATH: b''})
         self.assertEqual(empty_session.read_head(self.PATH, 20), b'')
-        self.assertEqual([kind for kind, _ in empty_server.calls], [7, 3, 5, 4])
+        self.assertEqual([kind for kind, _ in empty_server.calls], [7, 3, 8, 5, 4])
         self.assertEqual(empty_server.handles, {})
+
+    def test_fstat_refuses_a_nonregular_file_swapped_in_after_lstat_and_closes(self):
+        for mode in (stat.S_IFIFO, stat.S_IFCHR, stat.S_IFBLK, stat.S_IFDIR):
+            def replace(server, kind, rid, packet):
+                if kind == 8:
+                    server.modes[self.PATH] = mode | 0o640
+                return False
+
+            with self.subTest(mode=mode):
+                session, server = self.session(files={self.PATH: b'x' * 32}, request_hook=replace)
+                self.assert_reason(session, 'not_regular')
+                self.assertEqual([kind for kind, _ in server.calls], [7, 3, 8, 4])
+                self.assertEqual(server.handles, {})
 
     def test_refuses_symlink_directory_and_nonregular_without_open(self):
         for mode in (stat.S_IFLNK, stat.S_IFDIR, stat.S_IFIFO, stat.S_IFCHR,
@@ -126,7 +139,7 @@ class TestReadHead(Isolated):
         session, server = self.session(files={self.PATH: b'x' * 32}, request_hook=deny_read_and_close)
         err = self.assert_reason(session, 'permission')
         self.assertEqual(err.code, 3)
-        self.assertEqual([kind for kind, _ in server.calls], [7, 3, 5, 4])
+        self.assertEqual([kind for kind, _ in server.calls], [7, 3, 8, 5, 4])
 
         def oversized(server, kind, rid, packet):
             if kind == 5:
