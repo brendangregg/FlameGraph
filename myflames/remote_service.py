@@ -59,7 +59,13 @@ def _positive_pid(value):
     return pid if pid is not None and pid > 0 else None
 
 
-_TIMESTAMP_FLAG_ERROR = re.compile(r'timestamp|invalid value: unix\b', re.I)
+_SHOW_PROPERTY_LINE = re.compile(r'^[A-Za-z][A-Za-z0-9_]*=', re.M)
+_TIMESTAMP_VALUE_ERROR = re.compile(r'\binvalid value:\s*unix\.', re.I)
+_TIMESTAMP_FLAG_ERROR = re.compile(
+    r'(?:unrecognized|unknown|invalid|unsupported|not supported)[^\n]*--timestamp\b'
+    r'|--timestamp\b[^\n]*(?:unrecognized|unknown|invalid|unsupported|not supported)',
+    re.I,
+)
 
 
 def read_systemd_show(run_read, units):
@@ -74,19 +80,28 @@ def read_systemd_show(run_read, units):
     output = galera_host.parse_text(result)
     # Unix formatting was added in v251 (NEWS, "systemctl's --timestamp="):
     # https://github.com/systemd/systemd/blob/v251/NEWS
-    # v249 already reports "Invalid value: %s." without naming timestamp:
-    # https://github.com/systemd/systemd/blob/v249/src/systemctl/systemctl.c#L837-L845
-    # Older systemd names the option ("unrecognized option '--timestamp=unix'");
-    # v249 prints only "Invalid value: unix.". systemctl's own errors are not
-    # translated. A host without systemd (exit 127, "not been booted with
-    # systemd", "Failed to connect to bus") is not retried. Only a completed
-    # command error with a short, complete reply is eligible; SSH 255/signals
-    # are not exits proving command completion. The retry keeps the guarded reader.
+    # v247-v250 accept --timestamp=utc (v249 prints "Invalid value: unix." for
+    # unix, without naming timestamp); falling back to --timestamp=utc preserves
+    # UTC timestamps in every host timezone. Older systemd (< v247) reports an
+    # unknown/unrecognized option naming --timestamp, where the flag is dropped.
+    # Output that already includes Name=value property lines (for example
+    # ExecMainStartTimestamp=@... on a failed/not-found unit) is never retried.
+    # A host without systemd (exit 127, "not been booted with systemd",
+    # "Failed to connect to bus") is not retried. Only a completed command error
+    # with a short, complete reply is eligible; SSH 255/signals are not exits
+    # proving command completion. The retry keeps the guarded reader.
     if (result.get('outcome') == 'error' and type(code) is int and 0 < code < 255 and code != 127
             and not result.get('truncated') and isinstance(output, str)
             and len(output.encode('utf-8')) <= 4096
-            and _TIMESTAMP_FLAG_ERROR.search(output)):
-        result = run_read([arg for arg in argv if arg != '--timestamp=unix'])
+            and not _SHOW_PROPERTY_LINE.search(output)):
+        retry_argv = None
+        if _TIMESTAMP_VALUE_ERROR.search(output):
+            retry_argv = ['--timestamp=utc' if arg == '--timestamp=unix' else arg for arg in argv]
+        elif _TIMESTAMP_FLAG_ERROR.search(output):
+            retry_argv = [arg for arg in argv if arg != '--timestamp=unix']
+        if retry_argv is not None:
+            galera_host._command(retry_argv, read_only=True)
+            result = run_read(retry_argv)
     return result
 
 

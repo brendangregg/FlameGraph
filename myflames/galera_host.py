@@ -207,7 +207,7 @@ def _command(argv, read_only=False, remote_action=False, trace=False):
             pass
         elif args[:3] == ('systemctl', 'show', '--property=' + SERVICE_PROPERTIES):
             tail = args[3:]
-            if tail and tail[0] == '--timestamp=unix':
+            if tail and tail[0] in ('--timestamp=unix', '--timestamp=utc'):
                 tail = tail[1:]
             if not tail or tail[0] != '--' or not tail[1:]:
                 raise ValueError('Expected fixed service status arguments.')

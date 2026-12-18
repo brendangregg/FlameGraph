@@ -2,7 +2,9 @@
 
 SQL/SSH/SFTP are fake transports; argv validation and service proof stay real.
 """
+import os
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -29,7 +31,7 @@ class Systemd249Callers(action_tests.RemoteActionsHarness):
             identity=self.default_sql['identity'], uptime=self.default_sql['uptime'],
             main_pid=self.default_sql['main_pid'])
 
-    def exercise(self, caller, first):
+    def exercise(self, caller, first, fallback=None):
         # Obtain real saved-link, SSH and policy context before fault injection.
         pre = None
         if caller in ('verify', 'cluster'):
@@ -45,6 +47,8 @@ class Systemd249Callers(action_tests.RemoteActionsHarness):
             calls.append(list(argv))
             if '--timestamp=unix' in argv:
                 return dict(first)
+            if fallback is not None:
+                return dict(fallback(argv))
             return reply(0, self.show_text)
 
         result = None
@@ -77,7 +81,7 @@ class Systemd249Callers(action_tests.RemoteActionsHarness):
     def check_caller(self, caller):
         calls, result = self.exercise(caller, reply())
         self.assertEqual(len(calls), 2, (caller, result, calls))
-        self.assertEqual(calls[1], [arg for arg in calls[0] if arg != '--timestamp=unix'])
+        self.assertEqual(calls[1], ['--timestamp=utc' if arg == '--timestamp=unix' else arg for arg in calls[0]])
         if caller == 'service':
             self.assertEqual(result['proof']['status'], 'proved')
             self.assertEqual(result['service']['started_at'], ISO_TIME)
@@ -88,6 +92,50 @@ class Systemd249Callers(action_tests.RemoteActionsHarness):
         else:
             self.assertEqual(result['proof_status'], 'proved')
             self.assertEqual(result['started_at'], ISO_TIME)
+
+    def test_systemd249_uses_timestamp_utc_in_america_new_york(self):
+        est_block = action_tests._show_block(pid=104, started='Tue 2023-11-14 17:13:20 EST')
+        utc_block = action_tests._show_block(pid=104, started=TEXT_TIME)
+
+        def ny_host(argv):
+            if '--timestamp=utc' in argv:
+                return reply(0, utc_block)
+            return reply(0, est_block)
+
+        prev_tz = os.environ.get('TZ')
+        os.environ['TZ'] = 'America/New_York'
+        if hasattr(time, 'tzset'):
+            time.tzset()
+        try:
+            calls, result = self.exercise('service', reply(), fallback=ny_host)
+        finally:
+            if prev_tz is None:
+                os.environ.pop('TZ', None)
+            else:
+                os.environ['TZ'] = prev_tz
+            if hasattr(time, 'tzset'):
+                time.tzset()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], ['--timestamp=utc' if arg == '--timestamp=unix' else arg for arg in calls[0]])
+        self.assertEqual(result['proof']['status'], 'proved')
+        self.assertEqual(result['service']['started_at'], ISO_TIME)
+
+    def test_unknown_option_timestamp_drops_flag(self):
+        for output in ('unknown option --timestamp\n', "systemctl: unrecognized option '--timestamp=unix'\n"):
+            with self.subTest(output=output):
+                calls, result = self.exercise('service', reply(output=output))
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[1], [arg for arg in calls[0] if arg != '--timestamp=unix'])
+                self.assertEqual(result['proof']['status'], 'proved')
+                self.assertEqual(result['service']['started_at'], ISO_TIME)
+
+    def test_systemd251_failed_read_with_property_lines_is_used_as_is(self):
+        unix_block = action_tests._show_block(pid=104, started='@1700000000')
+        est_block = action_tests._show_block(pid=104, started='Tue 2023-11-14 17:13:20 EST')
+        calls, result = self.exercise('service', reply(1, unix_block), fallback=lambda _argv: reply(0, est_block))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result['proof']['status'], 'proved')
+        self.assertEqual(result['service']['started_at'], ISO_TIME)
 
     def test_service_read(self):
         self.check_caller('service')
@@ -138,14 +186,62 @@ class SystemdShowRetryBounds(unittest.TestCase):
 
     def test_fallback_is_once_even_when_it_fails(self):
         padded = 'Invalid value: unix.' + 'x' * (4096 - len('Invalid value: unix.'))
-        for output in ('Invalid value: unix.', "systemctl: unrecognized option '--timestamp=unix'", padded):
+        utc_cases = (
+            ('Invalid value: unix.', ['--timestamp=utc']),
+            (padded, ['--timestamp=utc']),
+            ("systemctl: unrecognized option '--timestamp=unix'", []),
+            ('unknown option --timestamp', []),
+        )
+        for output, expected_flag in utc_cases:
             with self.subTest(output=output):
                 first, second = reply(output=output), reply(output='still failed')
                 reader = mock.Mock(side_effect=[first, second])
                 self.assertIs(remote_service.read_systemd_show(reader, galera_host.SERVICE_CANDIDATES), second)
                 self.assertEqual(reader.call_count, 2)
+                self.assertEqual(
+                    reader.call_args_list[1].args[0],
+                    ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES,
+                     *expected_flag, '--', *galera_host.SERVICE_CANDIDATES],
+                )
                 for call in reader.call_args_list:
                     galera_host._command(call.args[0], read_only=True)
+
+    def test_property_lines_and_non_option_timestamp_text_never_retry(self):
+        cases = (
+            'ExecMainStartTimestamp=@1700000000\n',
+            'Id=mysql.service\nExecMainStartTimestamp=@1700000000\n',
+            'Id=mysql.service\nMainPID=0\nExecMainStartTimestamp=\nInvalid value: unix.\n',
+            'ExecMainStartTimestamp=@1700000000\nunknown option --timestamp\n',
+            'Failed to parse ExecMainStartTimestamp\n',
+            'timestamp mismatch while reading unit\n',
+        )
+        for output in cases:
+            with self.subTest(output=output):
+                first = reply(1, output)
+                reader = mock.Mock(return_value=first)
+                self.assertIs(remote_service.read_systemd_show(reader, ('mysql.service',)), first)
+                reader.assert_called_once()
+
+    def test_galera_host_allows_only_unix_or_utc_timestamp_flag(self):
+        props = '--property=' + galera_host.SERVICE_PROPERTIES
+        self.assertEqual(
+            galera_host._command(['systemctl', 'show', props, '--timestamp=utc', '--', 'mysql.service'], read_only=True),
+            f'systemctl show {props} --timestamp=utc -- mysql.service',
+        )
+        self.assertEqual(
+            galera_host._command(['systemctl', 'show', props, '--timestamp=utc', '--', *galera_host.SERVICE_CANDIDATES],
+                                 read_only=True),
+            f'systemctl show {props} --timestamp=utc -- ' + ' '.join(galera_host.SERVICE_CANDIDATES),
+        )
+        for bad_flag in ('--timestamp=pretty', '--timestamp=us', '--timestamp=us+utc', '--timestamp=UTC',
+                         '--timestamp=unix2', '--timestamp=', '--timestamp', '--timestamp=unix,utc'):
+            with self.subTest(bad_flag=bad_flag):
+                with self.assertRaises(ValueError):
+                    galera_host._command(['systemctl', 'show', props, bad_flag, '--', 'mysql.service'], read_only=True)
+        with self.assertRaises(ValueError):
+            galera_host._command(['systemctl', 'show', props, '--', '--timestamp=utc', 'mysql.service'], read_only=True)
+        with self.assertRaises(ValueError):
+            galera_host._command(['systemctl', 'show', '--timestamp=utc', props, '--', 'mysql.service'], read_only=True)
 
     def test_other_failures_are_read_once(self):
         # A host without systemd, or any error that is not the timestamp flag,
