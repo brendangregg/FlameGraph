@@ -21,15 +21,12 @@ class TestCat2Programs(unittest.TestCase):
                 args = "args." if version >= "0.20.0" else "args->"
                 self.assertIn("%sprev_state & 255" % args, program)
                 self.assertNotIn("prev_state & 127", program)
-                self.assertIn("(uint64)(nsecs - $qt) / 1000", program)
-                self.assertIn("hist($pend - 1)", program)
-                self.assertIn("@pending[$next_t] = $us + 1;", program)
+                self.assertIn("$now > $qt", program)
+                self.assertNotIn("@pending", program)
                 self.assertIn("interval:s:15 {", program)
                 self.assertIn("clear(@qtime);", program)
-                self.assertIn("clear(@pending);", program)
                 self.assertIn("sched_process_exit", program)
                 self.assertIn("@qtime[$tid]", program)
-                self.assertIn("@pending[$tid]", program)
                 if version >= "0.20.0":
                     self.assertIn("max_map_keys=4096", program)
                 else:
@@ -44,7 +41,7 @@ class TestCat2Programs(unittest.TestCase):
                 args = "args." if version >= "0.20.0" else "args->"
                 self.assertIn("@owned[%sskaddr] > 0" % args, program)
                 self.assertIn("@duration_count", program)
-                self.assertIn("(uint64)(nsecs - $st) / 1000000", program)
+                self.assertIn("$now > $st", program)
                 self.assertIn("delete(@conn_ts", program)
                 self.assertIn("delete(@owned", program)
                 self.assertIn("%ssport == 3307" % args, program)

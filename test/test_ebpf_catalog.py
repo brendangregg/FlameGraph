@@ -304,15 +304,14 @@ class TestEbpfProgramGeneration(unittest.TestCase):
         self.assertIn("args.sport == 3307", t_020)
         self.assertIn("@owned[args.skaddr] > 0", t_020)
         self.assertIn("@duration_count", t_020)
-        self.assertIn("(uint64)(nsecs - $st)", t_020)
+        self.assertIn("$now > $st", t_020)
 
         # run_queue_latency excludes non-runnable state bits and does not save zero-us pending rows.
         rq_026 = ebpf_catalog.program("run_queue_latency", None, "0.26.0", 77)
         self.assertIn("config = {\n  max_map_keys=4096", rq_026)
         self.assertIn("args.prev_state & 255", rq_026)
-        self.assertIn("(uint64)(nsecs - $qt)", rq_026)
-        self.assertIn("@pending[$next_t] = $us + 1;", rq_026)
-        self.assertIn("hist($pend - 1)", rq_026)
+        self.assertIn("$now > $qt", rq_026)
+        self.assertNotIn("@pending", rq_026)
 
         # TCP retransmits track server-owned sockets and avoid optional kfree_skb fields.
         tr_014 = ebpf_catalog.program("tcp_retransmits_drops", None, "0.14.0", 77)
@@ -578,7 +577,7 @@ class TestEbpfParse(unittest.TestCase):
         self.assertEqual(len(res_ret["rows"]), 2)
         self.assertEqual(res_ret["rows"][0]["event"], "retransmit")
         self.assertEqual(res_ret["rows"][1]["reason"], "NO_SOCKET")
-        self.assertIn("Drop reason labels are unavailable", res_ret["notes"][0])
+        self.assertEqual(res_ret["notes"], [])
 
         sys_events = [
             {"type": "map", "name": "@calls", "data": {"101,connection,74": 5}},
@@ -632,9 +631,9 @@ class TestEbpfParse(unittest.TestCase):
         ]
         with mock.patch.object(ebpf_catalog, "ebpf_output", _make_mock_output(oom_events)):
             res_oom = ebpf_catalog.parse("page_faults_oom", "dummy", "0.14.0")
-        self.assertEqual(len(res_oom["events"]), 2)
+        self.assertEqual(len(res_oom["events"]), 1)
         self.assertEqual(res_oom["events"][0]["fields"], {"event": "oom_kill", "victim_pid": 1234})
-        self.assertEqual(res_oom["events"][1]["fields"]["count"], 3)
+        self.assertEqual(res_oom["fault_summary"][0]["count"], 3)
 
     def test_parse_retryable_stack_id_error_and_malformed_failures(self):
         # Retryable error from EbpfOutputError.

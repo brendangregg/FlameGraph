@@ -76,7 +76,7 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="run_queue_latency",
         title="Run queue latency",
-        question="Do MySQL and MariaDB threads wait for a CPU?",
+        question="Do MySQL and MariaDB threads wait for a CPU? The first wakeup before a thread has run is missed.",
         kind="histogram",
         overhead="medium",
         options={"seconds": (5, 120, 30)},
@@ -153,7 +153,7 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="page_faults_oom",
         title="Page faults and OOM",
-        question="Is mysqld hitting major page faults (counted per thread) or OOM kills (victim PID)?",
+        question="Is mysqld hitting major page faults or OOM kills? Victims not observed running as mysqld are reported as unclassified host victims.",
         kind="events",
         overhead="low",
         options={"seconds": (5, 120, 30)},
@@ -911,7 +911,8 @@ def _prog_off_cpu(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "  $t = (uint64)%snext_pid;" % a,
             "  $st = @off_ts[$t];",
             "  if ($st > 0) {",
-            "    $us = (nsecs - $st) / 1000;",
+            "    $now = nsecs;",
+            "    $us = $now > $st ? (uint64)((int64)$now - (int64)$st) / (uint64)1000 : (uint64)0;",
             "    @offcpu[$t, @off_comm[$t], @off_u[$t], @off_k[$t]] = sum($us);",
             "    " + del_st,
             "    " + del_cm,
@@ -942,77 +943,50 @@ def _prog_off_cpu(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
 def _prog_run_queue_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     seconds = opts["seconds"]
     a = syn.args
-    del_pending_tid = syn.delete("@pending", "$tid")
     del_qtime_next = syn.delete("@qtime", "$next_t")
     del_qtime_tid = syn.delete("@qtime", "$tid")
     del_mysqld_tid = syn.delete("@mysqld", "$tid")
-    del_exiting_tid = syn.delete("@exiting", "$tid")
     lines = [
-            "tracepoint:sched:sched_wakeup, tracepoint:sched:sched_wakeup_new {",
-            "  $wp = (uint64)%spid;" % a,
-            "  if ($wp > 0 && @qtime[$wp] == 0) {",
-            "    @qtime[$wp] = nsecs;",
-            "  }",
-            "}",
-            "tracepoint:sched:sched_switch {",
-            "  $tid = (uint64)tid;",
-            "  if (pid == %d) {" % pid,
-            "    if (@exiting[$tid] > 0) {",
-            "      " + del_exiting_tid,
-            "    } else {",
-            "      @mysqld[$tid] = 1;",
-            "      $pend = @pending[$tid];",
-            "      if ($pend > 0) {",
-            "        @runq_us[$tid, comm] = hist($pend - 1);",
-            "        " + del_pending_tid,
-            "      }",
-            # include/trace/events/sched.h:253-265 masks with
-            # TASK_REPORT_MAX - 1 (255), excluding TASK_DEAD and TASK_IDLE.
-            "      if ((%sprev_state & 255) == 0) {" % a,
-            "        @qtime[$tid] = nsecs;",
-            "      }",
-            "    }",
-            "  } else if (@pending[$tid] > 0) {",
-            "    " + del_pending_tid,
-            "  }",
-            "  $next_t = (uint64)%snext_pid;" % a,
-            "  $qt = @qtime[$next_t];",
-            "  if ($qt > 0) {",
-            "    $us = (uint64)(nsecs - $qt) / 1000;",
-            "    " + del_qtime_next,
-            "    if (@mysqld[$next_t] > 0) {",
-            "      @runq_us[$next_t, %snext_comm] = hist($us);" % a,
-            "    } else {",
-            # Store latency plus one because a missing map lookup is zero.
-            "      @pending[$next_t] = $us + 1;",
-            "    }",
-            "  }",
-            "}",
-            "tracepoint:sched:sched_process_exit {",
-            "  $tid = (uint64)tid;",
-            "  if (pid == %d) {" % pid,
-            "    @exiting[$tid] = 1;",
-            "  }",
-            "  if (@qtime[$tid] > 0) {",
-            "    " + del_qtime_tid,
-            "  }",
-            "  if (@pending[$tid] > 0) {",
-            "    " + del_pending_tid,
-            "  }",
-            "  if (@mysqld[$tid] > 0) {",
-            "    " + del_mysqld_tid,
-            "  }",
-            "}",
-            "interval:s:%d {" % seconds,
-            "  clear(@qtime);",
-            "  clear(@pending);",
-            "  clear(@mysqld);",
-            "  clear(@exiting);",
-            "  exit();",
-            "}",
-        ]
-    # Config blocks were added in bpftrace 0.20. Older supported releases cap
-    # maps with BPFTRACE_MAP_KEYS_MAX, whose default is 4096.
+        "tracepoint:sched:sched_wakeup, tracepoint:sched:sched_wakeup_new {",
+        "  $wp = (uint64)%spid;" % a,
+        "  if (@mysqld[$wp] > 0 && @qtime[$wp] == 0) {",
+        "    @qtime[$wp] = nsecs;",
+        "  }",
+        "}",
+        "tracepoint:sched:sched_switch {",
+        "  $tid = (uint64)tid;",
+        # include/trace/events/sched.h:190-213 reports EXIT_DEAD/ZOMBIE.
+        "  if (pid == %d && (%sprev_state & 48) == 0) {" % (pid, a),
+        "    @mysqld[$tid] = 1;",
+        "    if ((%sprev_state & 255) == 0) {" % a,
+        "      @qtime[$tid] = nsecs;",
+        "    }",
+        "  } else if (pid == %d) {" % pid,
+        "    if (@qtime[$tid] > 0) { " + del_qtime_tid + " }",
+        "    if (@mysqld[$tid] > 0) { " + del_mysqld_tid + " }",
+        "  }",
+        "  $next_t = (uint64)%snext_pid;" % a,
+        "  $qt = @qtime[$next_t];",
+        "  if ($qt > 0) {",
+        "    $now = nsecs;",
+        "    $us = $now > $qt ? (uint64)((int64)$now - (int64)$qt) / (uint64)1000 : (uint64)0;",
+        "    " + del_qtime_next,
+        "    if (@mysqld[$next_t] > 0) {",
+        "      @runq_us[$next_t, %snext_comm] = hist($us);" % a,
+        "    }",
+        "  }",
+        "}",
+        "tracepoint:sched:sched_process_exit /pid == %d/ {" % pid,
+        "  $tid = (uint64)tid;",
+        "  if (@qtime[$tid] > 0) { " + del_qtime_tid + " }",
+        "  if (@mysqld[$tid] > 0) { " + del_mysqld_tid + " }",
+        "}",
+        "interval:s:%d {" % seconds,
+        "  clear(@qtime);",
+        "  clear(@mysqld);",
+        "  exit();",
+        "}",
+    ]
     if a == "args.":
         return "config = {\n  max_map_keys=4096\n}\n" + "\n".join(lines)
     return "\n".join(lines)
@@ -1226,9 +1200,9 @@ def _prog_tcp_sessions(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     del_owned = syn.delete("@owned", "%sskaddr" % a)
     # include/net/tcp_states.h: TCP_ESTABLISHED=1, TCP_CLOSE=7; IPPROTO_TCP=6; AF_INET=2, AF_INET6=10.
     lines = [
-            "tracepoint:sock:inet_sock_set_state /((pid == %d && %ssport != %d) || %ssport == %d || @owned[%sskaddr] > 0) && %sprotocol == 6/ {"
-            % (pid, a, port, a, port, a, a),
-            "  if (pid == %d && %ssport != %d) {" % (pid, a, port),
+            "tracepoint:sock:inet_sock_set_state /((pid == %d && %ssport != %d && %soldstate == 7 && %snewstate == 2) || %ssport == %d || @owned[%sskaddr] > 0) && %sprotocol == 6/ {"
+            % (pid, a, port, a, a, a, port, a, a),
+            "  if (pid == %d && %ssport != %d && %soldstate == 7 && %snewstate == 2) {" % (pid, a, port, a, a),
             "    @owned[%sskaddr] = 1;" % a,
             "  }",
             "  if (%snewstate == 1) {" % a,
@@ -1243,7 +1217,8 @@ def _prog_tcp_sessions(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "  } else if (%snewstate == 7) {" % a,
             "    $st = @conn_ts[%sskaddr];" % a,
             "    if ($st > 0) {",
-            "      $ms = (uint64)(nsecs - $st) / 1000000;",
+            "      $now = nsecs;",
+            "      $ms = $now > $st ? (uint64)((int64)$now - (int64)$st) / (uint64)1000000 : (uint64)0;",
             "      if (%sfamily == 2) {" % a,
             '        @closes[ntop(2, %sdaddr), %ssport == %d ? "inbound" : "outbound"] = count();'
             % (a, a, port),
@@ -1259,7 +1234,11 @@ def _prog_tcp_sessions(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             '        @duration_count[ntop(10, %sdaddr_v6), %ssport == %d ? "inbound" : "outbound"] = count();'
             % (a, a, port),
             "      }",
-            "    } else {",
+            "      " + del_conn,
+            # A session open before the recording started has no start time:
+            # count its close without a duration. Failed connects (SYN_SENT=2),
+            # SYN_RECV=3 and listener closes (LISTEN=10) were never sessions.
+            "    } else if (%soldstate != 2 && %soldstate != 3 && %soldstate != 10) {" % (a, a, a),
             "      if (%sfamily == 2) {" % a,
             '        @closes[ntop(2, %sdaddr), %ssport == %d ? "inbound" : "outbound"] = count();'
             % (a, a, port),
@@ -1268,8 +1247,9 @@ def _prog_tcp_sessions(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             % (a, a, port),
             "      }",
             "    }",
-            "    " + del_conn,
-            "    " + del_owned,
+            "    if (@owned[%sskaddr] > 0) {" % a,
+            "      " + del_owned,
+            "    }",
             "  }",
             "}",
             "interval:s:%d {" % seconds,
@@ -1292,12 +1272,14 @@ def _prog_tcp_retransmits_drops(opts: Dict[str, Any], pid: int, syn: _Syntax) ->
     # and retransmits remain attributable after pid and ephemeral port change.
     # Avoid optional kfree_skb fields because stable kernels backport them.
     lines = [
-            "tracepoint:sock:inet_sock_set_state /((pid == %d && %ssport != %d) || %ssport == %d || @mysock[%sskaddr] > 0) && %sprotocol == 6/ {"
-            % (pid, a, port, a, port, a, a),
+            "tracepoint:sock:inet_sock_set_state /((pid == %d && %ssport != %d && %soldstate == 7 && %snewstate == 2) || %ssport == %d || @mysock[%sskaddr] > 0) && %sprotocol == 6/ {"
+            % (pid, a, port, a, a, a, port, a, a),
             "  if (%snewstate == 7) {" % a,
-            "    " + del_mysock,
+            "    if (@mysock[%sskaddr] > 0) {" % a,
+            "      " + del_mysock,
+            "    }",
             "  } else {",
-            "    if (pid == %d || %ssport == %d) {" % (pid, a, port),
+            "    if (%ssport == %d || (pid == %d && %ssport != %d && %soldstate == 7 && %snewstate == 2)) {" % (a, port, pid, a, port, a, a),
             "      @mysock[%sskaddr] = 1;" % a,
             "    }",
             "  }",
@@ -1363,11 +1345,29 @@ def _prog_page_faults_oom(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "software:major-faults:1 /pid == %d/ {" % pid,
             "  @major_faults[tid, comm] = count();",
             "}",
-            "tracepoint:oom:mark_victim /%spid == %d || pid == %d/ {" % (a, pid, pid),
-            '  printf("oom_kill\\t%%llu\\t%%d\\n", elapsed / (uint64)1000000, %spid);'
-            % a,
+            # The tracepoint exposes a TID, not its TGID. Only threads seen
+            # switching out under the proved process can be identified.
+            "tracepoint:sched:sched_switch /pid == %d/ {" % pid,
+            "  $tid = (uint64)tid;",
+            "  if ((%sprev_state & 48) == 0) {" % a,
+            "    @target_threads[$tid] = 1;",
+            "  } else if (@target_threads[$tid] > 0) {",
+            "    " + syn.delete("@target_threads", "$tid"),
+            "  }",
+            "}",
+            "tracepoint:sched:sched_process_exit /pid == %d/ {" % pid,
+            "  $tid = (uint64)tid;",
+            "  if (@target_threads[$tid] > 0) { " + syn.delete("@target_threads", "$tid") + " }",
+            "}",
+            "tracepoint:oom:mark_victim {",
+            "  if (%spid == %d || @target_threads[(uint64)%spid] > 0) {" % (a, pid, a),
+            '    printf("oom_kill\\t%%llu\\t%%d\\n", elapsed / (uint64)1000000, %spid);' % a,
+            "  } else {",
+            '    printf("oom_unclassified\\t%llu\\n", elapsed / (uint64)1000000);',
+            "  }",
             "}",
             "interval:s:%d {" % seconds,
+            "  clear(@target_threads);",
             "  exit();",
             "}",
         ]
@@ -1960,6 +1960,7 @@ def _parse_tcp_sessions_table(events: List[Dict[str, Any]]) -> Dict[str, Any]:
 def _parse_tcp_retransmits_table(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     retrans: Dict[Tuple[str, str], int] = {}
     drops: Dict[Tuple[str, str], int] = {}
+    saw_reason = False
 
     for ev in events:
         if ev.get("type") != "map":
@@ -1980,6 +1981,7 @@ def _parse_tcp_retransmits_table(events: List[Dict[str, Any]]) -> Dict[str, Any]
                 retrans[(peer, port)] = retrans.get((peer, port), 0) + cnt
             elif name == "@drops":
                 if len(parts) > 1:
+                    saw_reason = True
                     reason = _drop_reason_label(parts[0])
                     loc = _clean_text(parts[1], 128)
                 else:
@@ -2011,7 +2013,7 @@ def _parse_tcp_retransmits_table(events: List[Dict[str, Any]]) -> Dict[str, Any]
     rows.sort(key=lambda r: (-int(r["count"]), r["event"], str(r["peer"])))
     return {
         "kind": "table",
-        "notes": [
+        "notes": [] if saw_reason else [
             "Drop reason labels are unavailable; packet drops are grouped by kernel location."
         ],
         "columns": [
@@ -2166,6 +2168,13 @@ def _parse_fault_oom_line(line: str, threads: Optional[Any]) -> Optional[Dict[st
                 "tid": tid,
             },
         }
+    if parts[0] == "oom_unclassified" and len(parts) >= 2:
+        try:
+            ms = int(parts[1])
+        except ValueError:
+            return None
+        return {"at_s": round(ms / 1000.0, 3),
+                "fields": {"event": "oom_unclassified"}}
     if parts[0] == "oom_kill" and len(parts) >= 3:
         try:
             ms = int(parts[1])
@@ -2188,6 +2197,7 @@ def _parse_events(
     parsed_events: List[Dict[str, Any]] = []
     dropped = 0
     saw_major_fault_printf = False
+    fault_summary: List[Dict[str, Any]] = []
 
     for ev in events:
         ev_type = ev.get("type")
@@ -2216,8 +2226,7 @@ def _parse_events(
                 if item is not None:
                     parsed_events.append(item)
 
-    # If @major_faults map has counts without printf lines (e.g. map-only output),
-    # expose them as summary events so counts are never dropped.
+    # Map counts span the recording window and have no event timestamp.
     if entry.id == "page_faults_oom" and not saw_major_fault_printf:
         for ev in events:
             if ev.get("type") != "map" or ev.get("name") != "@major_faults":
@@ -2236,16 +2245,13 @@ def _parse_events(
                 tid = int(parts[0]) if len(parts) == 2 and parts[0].strip().isdigit() else None
                 comm = _clean_text(parts[1] if len(parts) == 2 else parts[0], 64)
                 kind = thread_kind(comm=comm, tid=tid, threads=threads)
-                parsed_events.append(
+                fault_summary.append(
                     {
-                        "at_s": 0.0,
-                        "fields": {
                             "event": "major_fault",
                             "thread": kind,
                             "comm": comm,
                             "tid": tid,
                             "count": cnt,
-                        },
                     }
                 )
 
@@ -2253,11 +2259,11 @@ def _parse_events(
         dropped += len(parsed_events) - _MAX_EVENT_ROWS
         parsed_events = parsed_events[:_MAX_EVENT_ROWS]
 
-    return {
-        "kind": "events",
-        "events": parsed_events,
-        "dropped": dropped,
-    }
+    result = {"kind": "events", "events": parsed_events, "dropped": dropped}
+    if entry.id == "page_faults_oom":
+        result["fault_summary"] = fault_summary[:_MAX_EVENT_ROWS]
+        result["dropped"] += max(0, len(fault_summary) - _MAX_EVENT_ROWS)
+    return result
 
 
 def _extract_error_message(event: Dict[str, Any]) -> str:
@@ -2275,6 +2281,7 @@ def parse(
     version: str,
     threads: Optional[Any] = None,
     arch: Optional[str] = None,
+    hide: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Parse bpftrace -f json output for entry_id into a SPEC result dict."""
     entry = get_entry(entry_id)
@@ -2289,7 +2296,10 @@ def parse(
     output_err_cls = getattr(output_mod, "EbpfOutputError", ValueError)
 
     try:
-        events = output_mod.read_events(output_text, version)
+        if hide:
+            events = output_mod.read_events(output_text, version, hide=hide)
+        else:
+            events = output_mod.read_events(output_text, version)
     except output_err_cls as exc:
         return {
             "error": _clean_text(str(exc), 400) or "Failed to parse bpftrace output.",
@@ -2360,13 +2370,11 @@ def parse(
             result = _parse_histogram(entry, events, threads, output_mod)
         elif entry.kind == "table":
             result = _parse_table(entry, events, threads, arch=arch)
-            if isinstance(result, dict) and result.get("notes") and (warning_msgs or text_msgs):
-                warning_msgs = list(warning_msgs) + list(result["notes"])
         elif entry.kind == "events":
             result = _parse_events(entry, events, threads)
         if result is not None:
             if warning_msgs or text_msgs:
-                result["notes"] = (warning_msgs + text_msgs)[:_MAX_TEXT_NOTES]
+                result["notes"] = (list(result.get("notes", [])) + warning_msgs + text_msgs)[:_MAX_TEXT_NOTES]
             return result
     except output_err_cls as exc:
         return {

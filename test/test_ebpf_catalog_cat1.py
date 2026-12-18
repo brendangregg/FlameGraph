@@ -158,7 +158,7 @@ class TestCat1PageFaultsOom(unittest.TestCase):
                 # B1 / L5: no Linux 6.9-only mark_victim fields.
                 for field in ("total_vm", "anon_rss", "file_rss", "oom_score_adj"):
                     self.assertNotIn(field, prog)
-                self.assertIn("tracepoint:oom:mark_victim /%spid == 555 || pid == 555/" % arg_prefix, prog)
+                self.assertIn("if (%spid == 555 || @target_threads[(uint64)%spid] > 0)" % (arg_prefix, arg_prefix), prog)
                 self.assertIn(
                     'printf("oom_kill\\t%%llu\\t%%d\\n", elapsed / (uint64)1000000, %spid);' % arg_prefix,
                     prog,
@@ -203,14 +203,14 @@ class TestCat1PageFaultsOom(unittest.TestCase):
         res = ebpf_catalog.parse("page_faults_oom", raw, "0.26.0")
         self.assertEqual(res["kind"], "events")
         self.assertEqual(res["dropped"], 0)
-        self.assertEqual(len(res["events"]), 3)
+        self.assertEqual(len(res["events"]), 1)
         self.assertEqual(
             res["events"][0],
             {"at_s": 4.25, "fields": {"event": "oom_kill", "victim_pid": 555}},
         )
         fault_by_tid = {
-            ev["fields"]["tid"]: ev["fields"]
-            for ev in res["events"][1:]
+            row["tid"]: row
+            for row in res["fault_summary"]
         }
         self.assertEqual(fault_by_tid[401]["event"], "major_fault")
         self.assertEqual(fault_by_tid[401]["thread"], "connection")

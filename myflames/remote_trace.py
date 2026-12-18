@@ -835,7 +835,8 @@ def _execute(workspace, job, audit):
                                                truncated=bool(result.get('truncated')))
                     detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
                                                              details['version'],
-                                                             arch=details.get('arch')), known)
+                                                             arch=details.get('arch'),
+                                                             hide=known), known)
                     if isinstance(detail, dict) and isinstance(detail.get('error'), str) and detail['error']:
                         message = detail['error']
             else:
@@ -843,7 +844,8 @@ def _execute(workspace, job, audit):
                                            truncated=bool(result.get('truncated')))
                 parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
                                                         details['version'],
-                                                        arch=details.get('arch')), known)
+                                                        arch=details.get('arch'),
+                                                        hide=known), known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
                 if state == 'done':

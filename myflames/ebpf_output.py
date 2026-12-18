@@ -73,18 +73,45 @@ def _event_lines(text):
         raise EbpfOutputError("bpftrace output contains a malformed or truncated event.", lost_stack)
 
 
-def _map_value(value):
+def _normalize_hide(hide):
+    if not hide:
+        return ()
+    if isinstance(hide, str):
+        return (hide,)
+    seen = []
+    for item in hide:
+        if isinstance(item, str) and item and item not in seen:
+            seen.append(item)
+    return tuple(seen)
+
+
+def _redact_decoded(value, redact, depth=0):
+    """Redact every decoded string while keeping typed numbers and None intact."""
+    if depth > 64:
+        raise ValueError()
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {redact(str(k)): _redact_decoded(v, redact, depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_decoded(item, redact, depth + 1) for item in value]
+    return value
+
+
+def _map_value(value, redact=None):
     # clear() is asynchronous. Helper maps of comm/path/stack strings can be
     # populated again before detach and appear in the final automatic dump.
     if isinstance(value, str) and not re.fullmatch(r"-?[0-9]+", value):
-        return value
+        return redact(value) if redact is not None else value
     return _int(value)
 
 
-def _stats(value, depth=0):
+def _stats(value, depth=0, redact=None):
     """Stats may be a scalar record or a keyed map of records."""
     if isinstance(value, dict) and depth < 2:
-        return {key: _stats(item, depth + 1) for key, item in value.items()}
+        return {(redact(str(key)) if redact is not None else key): _stats(item, depth + 1, redact)
+                for key, item in value.items()}
     if isinstance(value, float):
         return value
     return _int(value)
@@ -118,7 +145,7 @@ def _hist_bucket_list(value):
     return result
 
 
-def read_events(text, version, cap=8 << 20):
+def read_events(text, version, cap=8 << 20, hide=()):
     """Parse events, enforcing an encoded-byte cap and complete JSON lines."""
     del version  # versions share normalized event shapes; emitter quirks handled below
     if not isinstance(text, str):
@@ -129,6 +156,12 @@ def read_events(text, version, cap=8 << 20):
         raise EbpfOutputError("bpftrace output is not valid UTF-8 text.")
     if size > cap:
         raise EbpfOutputError("bpftrace output exceeds the size limit.")
+    from . import remote_actions
+    secrets = _normalize_hide(hide)
+
+    def redact(value):
+        return remote_actions._redact_text(value, *secrets)
+
     events = []
     text_lines = 0
     diagnostics = {"stack": 0, "files": 0}
@@ -142,7 +175,8 @@ def read_events(text, version, cap=8 << 20):
             warning_context = False
             continue
         if not line.lstrip().startswith("{"):
-            severity = _SEVERITY.search(line)
+            redacted_line = redact(line)
+            severity = _SEVERITY.search(redacted_line)
             if severity:
                 warning_context = severity.group(1) == "WARNING"
             # Compiler source/caret lines belong to the preceding warning.
@@ -151,7 +185,7 @@ def read_events(text, version, cap=8 << 20):
             text_lines += 1
             if text_lines <= _TEXT_LINES_MAX or (is_error and not kept_plain_error):
                 event = {"type": "warning" if warning_context else "stderr", "name": None,
-                         "data": line.strip()[:_TEXT_LINE_CAP]}
+                         "data": redacted_line.strip()[:_TEXT_LINE_CAP]}
                 if is_error:
                     event["severity"] = "error"
                 events.append(event)
@@ -166,12 +200,18 @@ def read_events(text, version, cap=8 << 20):
                     diagnostics["stack"] += 1
                     continue
                 message = item.get("msg")
-                if not isinstance(message, str):
-                    message = "bpftrace reported %s." % str(item.get("helper") or item["type"])[:80]
+                if isinstance(message, str):
+                    message = redact(message)
+                else:
+                    helper_label = redact(str(item.get("helper") or item["type"]))
+                    message = "bpftrace reported %s." % helper_label[:80]
                 event = {"type": _MESSAGE_TYPES[item["type"]], "name": None,
                          "data": message[:_TEXT_LINE_CAP]}
                 if item["type"] == "helper_error":
-                    event.update(helper=item.get("helper"), retcode=item.get("retcode"))
+                    event.update(
+                        helper=_redact_decoded(item.get("helper"), redact),
+                        retcode=_redact_decoded(item.get("retcode"), redact),
+                    )
                 events.append(event)
                 continue
             if not isinstance(item, dict) or item.get("type") not in _TYPES or "data" not in item:
@@ -186,23 +226,25 @@ def read_events(text, version, cap=8 << 20):
                 name, raw = next(iter(data.items()))
                 if not isinstance(name, str):
                     raise ValueError()
+                name = redact(name)
                 if typ == "map":
                     if isinstance(raw, dict):
-                        data = {str(k): _map_value(v) for k, v in raw.items()}
+                        data = {redact(str(k)): _map_value(v, redact) for k, v in raw.items()}
                     else:
-                        data = {"": _map_value(raw)}
+                        data = {"": _map_value(raw, redact)}
                 elif typ == "hist":
                     if isinstance(raw, dict):
-                        data = {str(k): _hist_bucket_list(v) for k, v in raw.items()}
+                        data = {redact(str(k)): _hist_bucket_list(v) for k, v in raw.items()}
                     else:
                         data = _hist_bucket_list(raw)
                 else:
-                    data = _stats(raw)
+                    data = _stats(raw, redact=redact)
             elif typ in ("attached_probes", "lost_events"):
                 if isinstance(data, dict):
                     if len(data) != 1:
                         raise ValueError()
                     name, data = next(iter(data.items()))
+                name = _redact_decoded(name, redact)
                 data = _int(data)
             elif typ in ("printf", "error", "time"):
                 if not isinstance(data, (str, int, float, dict, list)):
@@ -212,6 +254,8 @@ def read_events(text, version, cap=8 << 20):
                     if diagnostic:
                         diagnostics["stack" if diagnostic.group("stack") else "files"] += 1
                         continue
+                name = _redact_decoded(name, redact)
+                data = _redact_decoded(data, redact)
             events.append({"type": typ, "name": name, "data": data})
         except EbpfOutputError:
             raise
@@ -277,7 +321,7 @@ def stack_frames(stack_text):
         # Source locations are optional with the newer symbolizer.
         sym = sym.split("@/", 1)[0]
         sym, module = _frame_module(sym)
-        if re.fullmatch(r"0x[0-9a-fA-F]+", sym):
+        if sym == "0" or re.fullmatch(r"0x[0-9a-fA-F]+", sym):
             frames.append("[unknown]")
             continue
         sym = re.sub(r"\+(?:0x[0-9a-fA-F]+|[0-9]+)$", "", sym)
