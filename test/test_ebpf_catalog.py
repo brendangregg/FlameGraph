@@ -302,6 +302,26 @@ class TestEbpfProgramGeneration(unittest.TestCase):
         # tcp_sessions embeds validated port.
         t_020 = ebpf_catalog.program("tcp_sessions", {"port": 3307}, "0.20.2", 77)
         self.assertIn("args.sport == 3307", t_020)
+        self.assertIn("@owned[args.skaddr] > 0", t_020)
+        self.assertIn("@duration_count", t_020)
+        self.assertIn("(uint64)(nsecs - $st)", t_020)
+
+        # run_queue_latency excludes non-runnable state bits and does not save zero-us pending rows.
+        rq_026 = ebpf_catalog.program("run_queue_latency", None, "0.26.0", 77)
+        self.assertIn("config = {\n  max_map_keys=4096", rq_026)
+        self.assertIn("args.prev_state & 255", rq_026)
+        self.assertIn("(uint64)(nsecs - $qt)", rq_026)
+        self.assertIn("@pending[$next_t] = $us + 1;", rq_026)
+        self.assertIn("hist($pend - 1)", rq_026)
+
+        # TCP retransmits track server-owned sockets and avoid optional kfree_skb fields.
+        tr_014 = ebpf_catalog.program("tcp_retransmits_drops", None, "0.14.0", 77)
+        tr_026 = ebpf_catalog.program("tcp_retransmits_drops", None, "0.26.0", 77)
+        self.assertIn("delete(@mysock[args->skaddr]);", tr_014)
+        self.assertIn("delete(@mysock, args.skaddr);", tr_026)
+        self.assertIn("@mysock[args.skaddr] > 0", tr_026)
+        self.assertNotIn("reason", tr_014)
+        self.assertNotIn("reason", tr_026)
 
     def test_validation_refuses_bad_options_non_integers_and_unacked_syscalls(self):
         # Out-of-range integer options refused.
@@ -540,6 +560,7 @@ class TestEbpfParse(unittest.TestCase):
             {"type": "map", "name": "@opens", "data": {"10.0.0.5,inbound": 12}},
             {"type": "map", "name": "@closes", "data": {"10.0.0.5,inbound": 10}},
             {"type": "map", "name": "@duration_ms", "data": {"10.0.0.5,inbound": 250}},
+            {"type": "map", "name": "@duration_count", "data": {"10.0.0.5,inbound": 10}},
         ]
         with mock.patch.object(ebpf_catalog, "ebpf_output", _make_mock_output(sess_events)):
             res_sess = ebpf_catalog.parse("tcp_sessions", "dummy", "0.20.2")
@@ -557,6 +578,7 @@ class TestEbpfParse(unittest.TestCase):
         self.assertEqual(len(res_ret["rows"]), 2)
         self.assertEqual(res_ret["rows"][0]["event"], "retransmit")
         self.assertEqual(res_ret["rows"][1]["reason"], "NO_SOCKET")
+        self.assertIn("Drop reason labels are unavailable", res_ret["notes"][0])
 
         sys_events = [
             {"type": "map", "name": "@calls", "data": {"101,connection,74": 5}},

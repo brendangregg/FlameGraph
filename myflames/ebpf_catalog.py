@@ -76,7 +76,7 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="run_queue_latency",
         title="Run queue latency",
-        question="Do threads wait for a CPU?",
+        question="Do MySQL and MariaDB threads wait for a CPU?",
         kind="histogram",
         overhead="medium",
         options={"seconds": (5, 120, 30)},
@@ -123,7 +123,7 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="tcp_sessions",
         title="TCP sessions on the MySQL port",
-        question="How much connection churn occurs per client?",
+        question="How much inbound and outbound connection churn occurs per client?",
         kind="table",
         overhead="low",
         options={"seconds": (5, 120, 30), "port": (1, 65535, 3306)},
@@ -133,7 +133,7 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="tcp_retransmits_drops",
         title="TCP retransmits and drops",
-        question="Is there packet loss to clients, replicas, or cluster peers?",
+        question="Are there TCP retransmits or server-context packet drops? Drop reason labels are unavailable.",
         kind="table",
         overhead="low",
         options={"seconds": (5, 120, 30), "port": (1, 65535, 3306)},
@@ -947,8 +947,7 @@ def _prog_run_queue_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str
     del_qtime_tid = syn.delete("@qtime", "$tid")
     del_mysqld_tid = syn.delete("@mysqld", "$tid")
     del_exiting_tid = syn.delete("@exiting", "$tid")
-    return "\n".join(
-        [
+    lines = [
             "tracepoint:sched:sched_wakeup, tracepoint:sched:sched_wakeup_new {",
             "  $wp = (uint64)%spid;" % a,
             "  if ($wp > 0 && @qtime[$wp] == 0) {",
@@ -964,10 +963,12 @@ def _prog_run_queue_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str
             "      @mysqld[$tid] = 1;",
             "      $pend = @pending[$tid];",
             "      if ($pend > 0) {",
-            "        @runq_us[$tid, comm] = hist($pend);",
+            "        @runq_us[$tid, comm] = hist($pend - 1);",
             "        " + del_pending_tid,
             "      }",
-            "      if ((%sprev_state & 127) == 0) {" % a,
+            # include/trace/events/sched.h:253-265 masks with
+            # TASK_REPORT_MAX - 1 (255), excluding TASK_DEAD and TASK_IDLE.
+            "      if ((%sprev_state & 255) == 0) {" % a,
             "        @qtime[$tid] = nsecs;",
             "      }",
             "    }",
@@ -977,12 +978,13 @@ def _prog_run_queue_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str
             "  $next_t = (uint64)%snext_pid;" % a,
             "  $qt = @qtime[$next_t];",
             "  if ($qt > 0) {",
-            "    $us = (nsecs - $qt) / 1000;",
+            "    $us = (uint64)(nsecs - $qt) / 1000;",
             "    " + del_qtime_next,
             "    if (@mysqld[$next_t] > 0) {",
             "      @runq_us[$next_t, %snext_comm] = hist($us);" % a,
             "    } else {",
-            "      @pending[$next_t] = $us;",
+            # Store latency plus one because a missing map lookup is zero.
+            "      @pending[$next_t] = $us + 1;",
             "    }",
             "  }",
             "}",
@@ -1009,7 +1011,11 @@ def _prog_run_queue_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str
             "  exit();",
             "}",
         ]
-    )
+    # Config blocks were added in bpftrace 0.20. Older supported releases cap
+    # maps with BPFTRACE_MAP_KEYS_MAX, whose default is 4096.
+    if a == "args.":
+        return "config = {\n  max_map_keys=4096\n}\n" + "\n".join(lines)
+    return "\n".join(lines)
 
 
 def _prog_block_io_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
@@ -1217,11 +1223,14 @@ def _prog_tcp_sessions(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     port = opts["port"]
     a = syn.args
     del_conn = syn.delete("@conn_ts", "%sskaddr" % a)
+    del_owned = syn.delete("@owned", "%sskaddr" % a)
     # include/net/tcp_states.h: TCP_ESTABLISHED=1, TCP_CLOSE=7; IPPROTO_TCP=6; AF_INET=2, AF_INET6=10.
-    return "\n".join(
-        [
-            "tracepoint:sock:inet_sock_set_state /(pid == %d || %ssport == %d) && %sprotocol == 6/ {"
-            % (pid, a, port, a),
+    lines = [
+            "tracepoint:sock:inet_sock_set_state /((pid == %d && %ssport != %d) || %ssport == %d || @owned[%sskaddr] > 0) && %sprotocol == 6/ {"
+            % (pid, a, port, a, port, a, a),
+            "  if (pid == %d && %ssport != %d) {" % (pid, a, port),
+            "    @owned[%sskaddr] = 1;" % a,
+            "  }",
             "  if (%snewstate == 1) {" % a,
             "    @conn_ts[%sskaddr] = nsecs;" % a,
             "    if (%sfamily == 2) {" % a,
@@ -1234,19 +1243,22 @@ def _prog_tcp_sessions(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "  } else if (%snewstate == 7) {" % a,
             "    $st = @conn_ts[%sskaddr];" % a,
             "    if ($st > 0) {",
-            "      $ms = (nsecs - $st) / 1000000;",
+            "      $ms = (uint64)(nsecs - $st) / 1000000;",
             "      if (%sfamily == 2) {" % a,
             '        @closes[ntop(2, %sdaddr), %ssport == %d ? "inbound" : "outbound"] = count();'
             % (a, a, port),
             '        @duration_ms[ntop(2, %sdaddr), %ssport == %d ? "inbound" : "outbound"] = sum($ms);'
+            % (a, a, port),
+            '        @duration_count[ntop(2, %sdaddr), %ssport == %d ? "inbound" : "outbound"] = count();'
             % (a, a, port),
             "      } else if (%sfamily == 10) {" % a,
             '        @closes[ntop(10, %sdaddr_v6), %ssport == %d ? "inbound" : "outbound"] = count();'
             % (a, a, port),
             '        @duration_ms[ntop(10, %sdaddr_v6), %ssport == %d ? "inbound" : "outbound"] = sum($ms);'
             % (a, a, port),
+            '        @duration_count[ntop(10, %sdaddr_v6), %ssport == %d ? "inbound" : "outbound"] = count();'
+            % (a, a, port),
             "      }",
-            "      " + del_conn,
             "    } else {",
             "      if (%sfamily == 2) {" % a,
             '        @closes[ntop(2, %sdaddr), %ssport == %d ? "inbound" : "outbound"] = count();'
@@ -1256,14 +1268,19 @@ def _prog_tcp_sessions(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             % (a, a, port),
             "      }",
             "    }",
+            "    " + del_conn,
+            "    " + del_owned,
             "  }",
             "}",
             "interval:s:%d {" % seconds,
+            "  clear(@owned);",
             "  clear(@conn_ts);",
             "  exit();",
             "}",
         ]
-    )
+    if a == "args.":
+        return "config = {\n  max_map_keys=4096\n}\n" + "\n".join(lines)
+    return "\n".join(lines)
 
 
 def _prog_tcp_retransmits_drops(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
@@ -1271,19 +1288,18 @@ def _prog_tcp_retransmits_drops(opts: Dict[str, Any], pid: int, syn: _Syntax) ->
     port = opts["port"]
     a = syn.args
     del_mysock = syn.delete("@mysock", "%sskaddr" % a)
-    # tcp_retransmit_skb runs mostly in softirq timer context, so @mysock tracks sockets
-    # seen on the proved PID alongside port matching for pre-existing sockets.
-    # kfree_skb does not access args->rx_sk (added in Linux 6.3, absent on 5.14/5.15).
-    return "\n".join(
-        [
-            "tracepoint:sock:inet_sock_set_state /(pid == %d || %ssport == %d) && %sprotocol == 6/ {"
-            % (pid, a, port, a),
+    # Keep sockets seen by the proved process so their softirq transitions
+    # and retransmits remain attributable after pid and ephemeral port change.
+    # Avoid optional kfree_skb fields because stable kernels backport them.
+    lines = [
+            "tracepoint:sock:inet_sock_set_state /((pid == %d && %ssport != %d) || %ssport == %d || @mysock[%sskaddr] > 0) && %sprotocol == 6/ {"
+            % (pid, a, port, a, port, a, a),
             "  if (%snewstate == 7) {" % a,
-            "    if (@mysock[%sskaddr] > 0) {" % a,
-            "      " + del_mysock,
-            "    }",
+            "    " + del_mysock,
             "  } else {",
-            "    @mysock[%sskaddr] = 1;" % a,
+            "    if (pid == %d || %ssport == %d) {" % (pid, a, port),
+            "      @mysock[%sskaddr] = 1;" % a,
+            "    }",
             "  }",
             "}",
             "tracepoint:tcp:tcp_retransmit_skb /@mysock[%sskaddr] > 0 || pid == %d || %ssport == %d || %sdport == %d/ {"
@@ -1294,16 +1310,18 @@ def _prog_tcp_retransmits_drops(opts: Dict[str, Any], pid: int, syn: _Syntax) ->
             "    @retransmits[ntop(10, %sdaddr_v6), %sdport] = count();" % (a, a),
             "  }",
             "}",
-            "tracepoint:skb:kfree_skb /(pid == %d || %sprotocol == 2048 || %sprotocol == 34525) && %sreason >= 2/ {"
-            % (pid, a, a, a),
-            "  @drops[%sreason, ksym(%slocation)] = count();" % (a, a),
+            "tracepoint:skb:kfree_skb /pid == %d && (%sprotocol == 2048 || %sprotocol == 34525)/ {"
+            % (pid, a, a),
+            "  @drops[ksym(%slocation)] = count();" % a,
             "}",
             "interval:s:%d {" % seconds,
             "  clear(@mysock);",
             "  exit();",
             "}",
         ]
-    )
+    if a == "args.":
+        return "config = {\n  max_map_keys=4096\n}\n" + "\n".join(lines)
+    return "\n".join(lines)
 
 
 def _prog_syscalls(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
@@ -1865,7 +1883,10 @@ def _drop_reason_label(raw_reason: str) -> str:
     try:
         num = int(raw_reason)
     except (TypeError, ValueError):
-        return _clean_text(raw_reason, 64)
+        label = _clean_text(raw_reason, 64)
+        if label.startswith("SKB_DROP_REASON_"):
+            return label[len("SKB_DROP_REASON_") :]
+        return label or "unavailable"
     return _SKB_DROP_REASONS.get(num, "reason_%d" % num)
 
 
@@ -1873,6 +1894,7 @@ def _parse_tcp_sessions_table(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     opens: Dict[Tuple[str, str], int] = {}
     closes: Dict[Tuple[str, str], int] = {}
     duration_ms: Dict[Tuple[str, str], int] = {}
+    duration_count: Dict[Tuple[str, str], int] = {}
 
     for ev in events:
         if ev.get("type") != "map":
@@ -1896,14 +1918,22 @@ def _parse_tcp_sessions_table(events: List[Dict[str, Any]]) -> Dict[str, Any]:
                 closes[key] = closes.get(key, 0) + val
             elif name == "@duration_ms":
                 duration_ms[key] = duration_ms.get(key, 0) + val
+            elif name == "@duration_count":
+                duration_count[key] = duration_count.get(key, 0) + val
 
-    all_keys = set(opens.keys()) | set(closes.keys()) | set(duration_ms.keys())
+    all_keys = (
+        set(opens.keys())
+        | set(closes.keys())
+        | set(duration_ms.keys())
+        | set(duration_count.keys())
+    )
     rows: List[Dict[str, Any]] = []
     for peer, direction in all_keys:
         op_n = opens.get((peer, direction), 0)
         cl_n = closes.get((peer, direction), 0)
         dur = duration_ms.get((peer, direction), 0)
-        avg_ms = round(dur / cl_n, 2) if cl_n > 0 else None
+        measured = duration_count.get((peer, direction), 0)
+        avg_ms = round(dur / measured, 2) if measured > 0 else None
         rows.append(
             {
                 "peer": peer,
@@ -1949,8 +1979,12 @@ def _parse_tcp_retransmits_table(events: List[Dict[str, Any]]) -> Dict[str, Any]
                 port = _clean_text(parts[1], 16) if len(parts) > 1 else ""
                 retrans[(peer, port)] = retrans.get((peer, port), 0) + cnt
             elif name == "@drops":
-                reason = _drop_reason_label(parts[0])
-                loc = _clean_text(parts[1], 128) if len(parts) > 1 else ""
+                if len(parts) > 1:
+                    reason = _drop_reason_label(parts[0])
+                    loc = _clean_text(parts[1], 128)
+                else:
+                    reason = _drop_reason_label("unavailable")
+                    loc = _clean_text(parts[0], 128)
                 drops[(loc, reason)] = drops.get((loc, reason), 0) + cnt
 
     rows: List[Dict[str, Any]] = []
@@ -1977,6 +2011,9 @@ def _parse_tcp_retransmits_table(events: List[Dict[str, Any]]) -> Dict[str, Any]
     rows.sort(key=lambda r: (-int(r["count"]), r["event"], str(r["peer"])))
     return {
         "kind": "table",
+        "notes": [
+            "Drop reason labels are unavailable; packet drops are grouped by kernel location."
+        ],
         "columns": [
             {"key": "event", "label": "Event", "unit": ""},
             {"key": "peer", "label": "Peer / Location", "unit": ""},
