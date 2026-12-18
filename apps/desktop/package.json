@@ -23,7 +23,8 @@
     "package:mac:release": "sh scripts/package-mac-release.sh",
     "release:mac": "sh scripts/release-mac.sh",
     "package:win": "electron-builder --win --x64 --publish never --config electron-builder.json",
-    "package:win:store": "electron-builder --win appx --x64 --publish never --config electron-builder.json"
+    "package:win:store": "electron-builder --win appx --x64 --publish never --config electron-builder.json",
+    "package:linux": "python3 scripts/fetch-mysql-client.py --platform linux-x64 && mkdir -p build && install -m 0755 build-resources/linux/AppRun build/AppRun && electron-builder --linux --x64 --publish never --config electron-builder.json --config.extraMetadata.homepage=https://myflames.io"
   },
   "devDependencies": {
     "electron": "45.5.0",

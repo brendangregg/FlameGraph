@@ -4,7 +4,8 @@
     "The MySQL command-line client the desktop app bundles: mysql and mysqldump with the shared libraries they load, taken unmodified from Oracle's MySQL Community Server archives by scripts/fetch-mysql-client.py.",
     "Verified on 2026-11-09 before the SHA-256 values were recorded: each archive's size matched cdn.mysql.com's Content-Length; its MD5 matched Oracle's published <archive>.md5 file on cdn.mysql.com; and gpg --verify accepted Oracle's detached <archive>.asc signature (VALIDSIG BCA43417C3B485DD128EC6D4B7B3B788A8D3785C, made 2026-10-01) with the MySQL Release Engineering key <mysql-build@oss.oracle.com> imported from the MySQL 8.4 manual (Signature Checking Using GnuPG), whose fingerprint matches the same key on keyserver.ubuntu.com. The SHA-256 values were computed only after those checks passed.",
     "8.4.13 was the newest MySQL 8.4 LTS release on cdn.mysql.com for both archives on that date (HEAD requests: 8.4.12 and 8.4.14 return 404). To move to another release, repeat every check above and replace version, url, size, md5 and sha256 together.",
-    "Verified on 2026-12-09 before source.size and source.sha256 were recorded: the source archive mysql-8.4.13.tar.gz downloaded from cdn.mysql.com was 479316148 bytes, matching cdn.mysql.com's Content-Length; its MD5 (a6edcc422fcdfca29f6d48a5116acbdf) matched Oracle's published mysql-8.4.13.tar.gz.md5 on cdn.mysql.com; and gpg --verify accepted Oracle's detached mysql-8.4.13.tar.gz.asc signature (VALIDSIG BCA43417C3B485DD128EC6D4B7B3B788A8D3785C, made 2026-10-01) with the key imported by that full fingerprint from keyserver.ubuntu.com. Its SHA-256, computed only after those checks passed, equals the digest GitHub reports for the mysql-8.4.13.tar.gz asset already attached to the v3.7.0 release (same size). scripts/release_source_archive.py attaches the archive to a release only when its bytes match source.size and source.sha256; replace them with version and source.archive when the client moves to another release."
+    "Verified on 2026-12-09 before source.size and source.sha256 were recorded: the source archive mysql-8.4.13.tar.gz downloaded from cdn.mysql.com was 479316148 bytes, matching cdn.mysql.com's Content-Length; its MD5 (a6edcc422fcdfca29f6d48a5116acbdf) matched Oracle's published mysql-8.4.13.tar.gz.md5 on cdn.mysql.com; and gpg --verify accepted Oracle's detached mysql-8.4.13.tar.gz.asc signature (VALIDSIG BCA43417C3B485DD128EC6D4B7B3B788A8D3785C, made 2026-10-01) with the key imported by that full fingerprint from keyserver.ubuntu.com. Its SHA-256, computed only after those checks passed, equals the digest GitHub reports for the mysql-8.4.13.tar.gz asset already attached to the v3.7.0 release (same size). scripts/release_source_archive.py attaches the archive to a release only when its bytes match source.size and source.sha256; replace them with version and source.archive when the client moves to another release.",
+    "Verified on 2026-12-18 before the linux-x64 SHA-256 was recorded: mysql-8.4.13-linux-glibc2.28-x86_64-minimal.tar.xz downloaded from cdn.mysql.com was 79753532 bytes, matching Content-Length; its MD5 (fb536f5d26e3e43e933aec34679c0740) matched Oracle's published .md5 file; and gpg --verify accepted Oracle's detached .asc signature (VALIDSIG BCA43417C3B485DD128EC6D4B7B3B788A8D3785C, made 2026-10-01) with the MySQL Release Engineering key imported from keyserver.ubuntu.com."
   ],
   "product": "MySQL Community Server",
   "version": "8.4.13",
@@ -25,6 +26,13 @@
       "md5": "73926da59774274b5cdfe78cd2150840",
       "sha256": "f324f8950e24d4147470bbc6a6ef0b90ef93b91d3fc74154b3d2ba085b44912a",
       "root": "mysql-8.4.13-macos15-arm64"
+    },
+    "linux-x64": {
+      "url": "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13-linux-glibc2.28-x86_64-minimal.tar.xz",
+      "size": 79753532,
+      "md5": "fb536f5d26e3e43e933aec34679c0740",
+      "sha256": "5dfbb764f731df40ef9e4f5d69aed32bdac8ba1af20bd96b7d40a942d83d4ed2",
+      "root": "mysql-8.4.13-linux-glibc2.28-x86_64-minimal"
     },
     "win32-x64": {
       "url": "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13-winx64.zip",

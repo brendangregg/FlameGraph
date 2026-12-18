@@ -10,6 +10,8 @@ const updater = require('./updater.cjs');
 const { guardWebContents, allowSessionRequest, allowFullscreen } = require('./web-contents-guard.cjs');
 
 app.setName('myflames');
+// Match the installed desktop entry on both X11 and Wayland, before ready.
+if (process.platform === 'linux') app.setDesktopName('myflames.desktop');
 process.on('SIGTERM', () => app.quit());
 process.on('SIGINT', () => app.quit());
 app.enableSandbox();
@@ -24,6 +26,10 @@ app.commandLine.appendSwitch('disable-blink-features', 'WebTransport');
 // Windows would change existing files there in place but put new ones (a
 // SQLite journal, the vault's temporary file) in the package's LocalCache.
 const windowsStore = process.platform === 'win32' && process.windowsStore === true;
+// Linux only: 'appimage' updates in place, 'package' (.deb or .rpm) shows the
+// release page, 'dev' does neither (install-kind.cjs).
+const linuxInstall = process.platform === 'linux'
+  ? require('./install-kind.cjs').installKind({ platform: process.platform, env: process.env, isPackaged: app.isPackaged, fs, execPath: process.execPath }) : null;
 const dataFolderName = !app.isPackaged ? 'myflames-desktop-development' : windowsStore ? 'myflames-desktop-store' : 'myflames-desktop';
 const customDataFolder = !!process.env.MYFLAMES_DESKTOP_DATA;
 // createDataFolder returns the folder's real path: a Microsoft Store copy's
@@ -35,7 +41,8 @@ app.setPath('sessionData', path.join(dataDirectory, 'chromium'));
 // On Windows the default data folder is the roaming AppData, which can be a
 // redirected share: the folders the app executes files from (updates, tools,
 // runtime) live under the machine-local folder instead (security audit
-// SA2-4). macOS and Linux keep one root, covered by the owner and mode
+// SA2-4). Linux puts them in the XDG data folder ($XDG_DATA_HOME, else
+// ~/.local/share); macOS keeps one root, covered by the owner and mode
 // checks. Electron's app.getPath has no machine-local name (asking for one
 // throws at startup), so Windows reads %LOCALAPPDATA%; machineDataRoot keeps
 // the roaming root unless it is a drive-absolute local path.
@@ -49,7 +56,7 @@ const updatesDirectory = path.join(machineDirectory, 'updates');
 fs.mkdirSync(updatesDirectory, { recursive: true, mode: 0o700 });
 // mkdir leaves an existing folder's mode alone; updater.checkFolder refuses
 // one that is shared, owned by someone else or a link.
-try { if (!fs.lstatSync(updatesDirectory).isSymbolicLink()) fs.chmodSync(updatesDirectory, 0o700); } catch { /* checked before use */ }
+try { if (process.platform !== 'linux' && !fs.lstatSync(updatesDirectory).isSymbolicLink()) fs.chmodSync(updatesDirectory, 0o700); } catch { /* checked before use */ }
 // Managed tools are optional: storage problems must not prevent app startup.
 // Never follow a tools link or chmod a folder owned by another user. The
 // backend checks the path again and reports the reason before any download.
@@ -57,7 +64,7 @@ function prepareToolsDirectory(dataDirectory) {
   const directory = path.join(dataDirectory, 'tools');
   try {
     const info = fs.lstatSync(directory);
-    if (!info.isSymbolicLink() && info.isDirectory() && process.platform !== 'win32' && info.uid === process.geteuid()) {
+    if (!info.isSymbolicLink() && info.isDirectory() && process.platform !== 'win32' && process.platform !== 'linux' && info.uid === process.geteuid()) {
       fs.chmodSync(directory, 0o700);
     }
   } catch (error) {
@@ -89,9 +96,24 @@ function refuseRemoteDebugging(application, env) {
   return application.commandLine.hasSwitch('remote-debugging-port') ||
     application.commandLine.hasSwitch('remote-debugging-pipe');
 }
+// Linux only: myflames runs only with the Chromium sandbox. The AppImage
+// launcher and the .deb and .rpm packages never pass --no-sandbox, so a launch
+// that does is refused before any window or backend starts. macOS and Windows
+// are not affected.
+function refuseNoSandbox(application, platform) {
+  return platform === 'linux' && ['no-sandbox', 'disable-gpu-sandbox', 'disable-seccomp-filter-sandbox',
+    'disable-namespace-sandbox', 'disable-setuid-sandbox', 'no-zygote-sandbox', 'no-zygote']
+    .some(switchName => application.commandLine.hasSwitch(switchName));
+}
+const NO_SANDBOX_MESSAGE = 'myflames runs only with the Chromium sandbox; start it without switches that disable it.';
 if (refuseRemoteDebugging(app, process.env)) {
   process.stderr.write('Refusing to start: the packaged myflames app does not accept remote debugging switches.\n');
   app.quit();
+} else if (refuseNoSandbox(app, process.platform)) {
+  process.stderr.write(NO_SANDBOX_MESSAGE + '\n');
+  // Before ready, showErrorBox only writes to stderr on Linux: show the dialog once ready.
+  app.whenReady().then(() => dialog.showErrorBox('Could not open myflames', NO_SANDBOX_MESSAGE))
+    .catch(() => {}).finally(() => app.exit(1));
 } else if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // After the lock: a second launch must not remove an update being staged.
@@ -146,8 +168,15 @@ function updateSupport() {
   const reason = updater.unsupportedReason({ platform: process.platform, packaged: app.isPackaged,
     inApplications: process.platform === 'darwin' && app.isInApplicationsFolder(), bundleWritable: bundleWritable(),
     customDataFolder: !!process.env.MYFLAMES_DESKTOP_DATA,
-    machineLocal: updater.machineFolderLocal({ platform: process.platform, machineDirectory, dataDirectory }), windowsStore });
+    machineLocal: updater.machineFolderLocal({ platform: process.platform, machineDirectory, dataDirectory }), windowsStore,
+    ...(process.platform === 'linux' ? { installKind: linuxInstall, appImageProblem: appImageProblem() } : {}) });
   return { ok: true, supported: !reason, reason, ready: preparedUpdate ? preparedUpdate.version : null, store: windowsStore };
+}
+// Linux AppImage: why it cannot be replaced (updater.appImageTarget), or null.
+function appImageProblem() {
+  if (linuxInstall !== 'appimage') return null;
+  try { updater.appImageTarget(process.env, fs, process.execPath); return null; }
+  catch (error) { return error instanceof Error ? error.message : 'myflames cannot replace its AppImage.'; }
 }
 // Check the staged update again and give it to the platform installer. The
 // page passes nothing: the file and its checksum come from the updates folder.
@@ -167,6 +196,16 @@ async function restartToUpdate() {
   if (!preparedUpdate) return { ok: false, reason: 'No update is ready to install.' };
   if (quitting) return { ok: false, reason: 'myflames is already quitting.' };
   if (process.platform === 'win32') { preparedUpdate.relaunch = true; app.quit(); return { ok: true }; }
+  if (process.platform === 'linux') {
+    // The AppImage is replaced first, so a refusal is reported and nothing
+    // changes; the new copy starts after the backend stopped (installOnQuit).
+    if (linuxInstall !== 'appimage') return { ok: false, reason: updateSupport().reason || 'This copy of myflames cannot update itself.' };
+    try { preparedUpdate.replaced = updater.replaceAppImage({ folder: updatesDirectory, currentVersion: app.getVersion(), version: preparedUpdate.version, execPath: process.execPath }); }
+    catch (error) { return { ok: false, reason: error instanceof Error ? error.message : 'The update could not be installed.' }; }
+    preparedUpdate.relaunch = true;
+    app.quit();
+    return { ok: true };
+  }
   // macOS: stop the backend and its tools first, then Squirrel.Mac closes the
   // windows, quits, replaces the app and opens the new version.
   quitting = true; restartingForUpdate = true;
@@ -181,11 +220,34 @@ async function restartToUpdate() {
 // Windows installs a prepared update when the app quits, after the backend
 // stopped: silently, and starting the new version after Restart to update.
 function installOnQuit() {
+  if (process.platform === 'linux') { replaceAppImageOnQuit(); return; }
   if (process.platform !== 'win32' || !preparedUpdate || fatal) return;
   try {
     const staged = updater.verifyStaged(updatesDirectory, app.getVersion());
     if (staged.version === preparedUpdate.version) updater.launchWindowsInstaller(staged.file, preparedUpdate.relaunch);
   } catch { /* offered again at the next start */ }
+}
+// Linux AppImage: a prepared update replaces the AppImage when the app quits
+// (already done by Restart to update), and Restart to update starts it.
+function replaceAppImageOnQuit() {
+  if (linuxInstall !== 'appimage' || !preparedUpdate || fatal) return;
+  try {
+    if (!preparedUpdate.replaced) {
+      preparedUpdate.replaced = updater.replaceAppImage({ folder: updatesDirectory, currentVersion: app.getVersion(), version: preparedUpdate.version, execPath: process.execPath });
+    }
+    if (preparedUpdate.relaunch) {
+      // Released first: the new copy would otherwise find this one and quit.
+      app.releaseSingleInstanceLock();
+      const target = updater.appImageTarget(process.env, fs, process.execPath);
+      const written = preparedUpdate.replaced;
+      if (target.file !== written.file || target.dev !== written.dev || target.ino !== written.ino) {
+        throw new Error('The AppImage changed after the update, so it will not be relaunched.');
+      }
+      updater.launchAppImage(target.file);
+    }
+  } catch (error) {
+    dialog.showErrorBox('Could not update myflames', error instanceof Error ? error.message : 'The AppImage update could not be installed or relaunched.');
+  }
 }
 function fail(error) {
   starting.close();
@@ -198,7 +260,7 @@ function fail(error) {
   app.quit();
 }
 async function start() {
-  // A packaged app adds its bundled MySQL client as the last PATH entry.
+  // Every packaged platform searches its bundled client last, after PATH.
   const env = backendEnvironment(dataDirectory, process.env, process.platform, fs, app.isPackaged ? process.resourcesPath : null);
   env.HOME = isolatedBackendHome(dataDirectory, os.homedir());
   env.USERPROFILE = env.HOME;

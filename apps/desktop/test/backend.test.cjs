@@ -277,14 +277,42 @@ test('the bundled client is added only for a packaged app with an absolute resou
     assert.ok(!env.PATH.includes('Resources'));
     assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, undefined);
   }
-  // Linux is not a packaged target: its PATH stays exactly as inherited.
-  const linux = backendEnvironment('/desktop', { PATH: '/custom' }, 'linux', fs, '/opt/myflames/resources');
-  assert.equal(linux.PATH, '/custom');
-  assert.equal(linux.MYFLAMES_BUNDLED_CLIENT_DIR, undefined);
   // A folder name holding the PATH separator cannot go on PATH; the backend still gets it by name.
   const colon = backendEnvironment('/desktop', { PATH: '/usr/bin' }, 'darwin', fs, '/Users/jane/a:b/myflames.app/Contents/Resources');
   assert.ok(!colon.PATH.includes('a:b'));
   assert.equal(colon.MYFLAMES_BUNDLED_CLIENT_DIR, '/Users/jane/a:b/myflames.app/Contents/Resources/mysql-client/bin');
+});
+test('Linux: the bundled MySQL client is searched last, after PATH, with POSIX paths and no duplicate aliases', () => {
+  for (const resources of ['/opt/myflames/resources', '/tmp/.mount_myflames/usr/lib/myflames/resources', '/home/jane/My Apps/resources']) {
+    const bundled = resources + '/mysql-client/bin';
+    for (const alias of [bundled, bundled + '/', bundled + '//', resources + '/mysql-client/./bin']) {
+      const inherited = { PATH: '/custom/bin:' + alias + ':/usr/bin:/custom/bin:' };
+      const env = backendEnvironment('/desktop', inherited, 'linux', fs, resources);
+      assert.equal(env.PATH, '/custom/bin:/usr/bin:' + bundled);
+      assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, bundled);
+      assert.equal(inherited.PATH, '/custom/bin:' + alias + ':/usr/bin:/custom/bin:', 'inherited environment is not mutated');
+    }
+  }
+});
+test('Linux: a packaged client gets a system PATH fallback without inherited PATH', () => {
+  for (const inherited of [{}, { PATH: '' }]) {
+    const env = backendEnvironment('/desktop', inherited, 'linux', fs, '/opt/myflames/resources');
+    assert.equal(env.PATH, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/myflames/resources/mysql-client/bin');
+  }
+});
+test('Linux: development and invalid resources keep PATH unchanged', () => {
+  for (const resources of [undefined, null, '', 'relative/resources', 'C:\\myflames\\resources', 42]) {
+    const env = backendEnvironment('/desktop', { PATH: '/custom' }, 'linux', fs, resources);
+    assert.equal(env.PATH, '/custom');
+    assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, undefined);
+  }
+  assert.equal(backendEnvironment('/desktop', {}, 'linux').PATH, undefined);
+});
+test('Linux: resources containing a colon are discoverable without injecting PATH entries', () => {
+  const resources = '/home/jane/My:Apps/resources';
+  const env = backendEnvironment('/desktop', { PATH: '/usr/bin:/bin' }, 'linux', fs, resources);
+  assert.equal(env.PATH, '/usr/bin:/bin');
+  assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, resources + '/mysql-client/bin');
 });
 test('Windows: the bundled MySQL client is searched last, after PATH, the installer folders and Workbench', () => {
   const files = new Set(['c:\\program files\\mysql\\mysql workbench 8.0 ce\\mysql.exe']);

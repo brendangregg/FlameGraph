@@ -46,6 +46,7 @@ function load({ platform, windowsStore, packaged = true, env = {}, machineDirect
      const dataDirectory = ${JSON.stringify(platform === 'win32' ? ROAMING : '/Users/u/Library/Application Support/myflames-desktop')};
      const machineDirectory = ${JSON.stringify(platform === 'win32' ? machineDirectory : '/Users/u/Library/Application Support/myflames-desktop')};
      const windowsStore = ${JSON.stringify(windowsStoreValue)};
+     const linuxInstall = ${JSON.stringify(platform === 'linux' ? 'package' : null)}; // install-kind.cjs: a packaged copy without APPIMAGE
      async function stopBackend() {}
      ${main.slice(start, end)}
      ({ updateSupport, prepareUpdate, restartToUpdate, installOnQuit, prepared: () => preparedUpdate })`, context);
@@ -100,7 +101,8 @@ test('macOS and Linux ignore the Store flag', async () => {
   assert.deepEqual([mac.supported, mac.store, mac.reason, mac.installerRuns], [true, false, null, 0]);
   const linux = await scenario({ platform: 'linux', windowsStore: true });
   assert.equal(linux.store, false);
-  assert.match(linux.reason, /does not update in place/);
+  // A packaged Linux copy without APPIMAGE is a .deb or .rpm install: it points to the release page.
+  assert.match(linux.reason, /^Installed from a \.deb or \.rpm package: download the new version from /);
 });
 
 test('a Store copy keeps its own data folder name; the NSIS install and macOS keep theirs', () => {

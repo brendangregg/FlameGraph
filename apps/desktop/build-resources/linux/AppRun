@@ -1,0 +1,151 @@
+#!/bin/sh
+# myflames AppImage launcher. electron-builder copies the unpacked app over the
+# AppRun it generates, so this file (installed as build/AppRun by the
+# package:linux script, then packaged through linux.extraFiles) replaces it.
+# AppImageOptions has no extraFiles in electron-builder 26.18.0, so this also
+# ships in .deb and .rpm: root-owned and unused by their desktop entries.
+#
+# It starts the app with the user's arguments and never adds a sandbox-disabling
+# switch. The generated launcher adds one whenever `unshare -Ur true` fails;
+# myflames runs only with the Chromium sandbox.
+#
+# Sandbox preflight: an AppImage is mounted through FUSE with nosuid, so the
+# SUID chrome-sandbox helper cannot work and Chromium needs unprivileged user
+# namespaces. When `unshare -Ur true` fails they are restricted (Ubuntu 24.04
+# and later restrict them by default), so the app would fail to start: say why
+# and how to fix it instead. When unshare is missing, start the app anyway and
+# let Chromium report its own error.
+#
+# The AppArmor profile printed below follows electron-builder's
+# templates/linux/apparmor-profile.tpl (the one the .deb and .rpm packages
+# install), attached to this AppImage's path instead of /opt/myflames.
+# To confirm on Ubuntu 24.04 before release: that the profile attached to the
+# AppImage file also covers the app started from the mounted image, and that
+# `unshare -Ur true` then succeeds.
+
+here=$(dirname "$(readlink -f "$0")")
+
+# An administrator's path-based profile must not outlive our control of that
+# path. Check both spelling and ancestry; never offer shell text for a name
+# that needs escaping. Root-owned sticky directories follow the updater rule.
+# A group-writable element (never a world-writable one) is also accepted when
+# its group is the user's private group, as in the updater's trustedPosixPath:
+# gid equal to `id -g`; /etc/group names that gid after the user with no other
+# member; no other /etc/passwd user has it as primary gid. A gid missing from
+# /etc/group, or an account file over 4 MiB or unreadable, is not accepted.
+private_group() (
+  LC_ALL=C
+  export LC_ALL
+  group_id=$(stat -c '%g' "$1") || return 1
+  my_gid=$(id -g) || return 1
+  my_uid=$(id -u) || return 1
+  my_name=$(id -un) || return 1
+  case "$group_id" in ''|*[!0-9]*) return 1 ;; esac
+  case "$my_gid" in ''|*[!0-9]*) return 1 ;; esac
+  case "$my_uid" in ''|*[!0-9]*) return 1 ;; esac
+  case "$my_name" in ''|*\\*) return 1 ;; esac
+  [ "$group_id" = "$my_gid" ] || return 1
+  for account_file in /etc/group /etc/passwd; do
+    [ -f "$account_file" ] && [ -r "$account_file" ] || return 1
+    size=$(wc -c < "$account_file") || return 1
+    size=$(printf '%s' "$size" | tr -d ' ')
+    case "$size" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$size" -le 4194304 ] || return 1
+  done
+  awk -F: -v name="$my_name" -v gid="$my_gid" '
+    /^#/ || NF < 4 || $3 !~ /^[0-9]+$/ { next }
+    $3 + 0 != gid + 0 { next }
+    $1 != name { bad = 1 }
+    {
+      count = split($4, members, ",")
+      for (i = 1; i <= count; i++) if (members[i] != "" && members[i] != name) bad = 1
+      found = 1
+    }
+    END { exit (bad || !found) ? 1 : 0 }
+  ' /etc/group || return 1
+  awk -F: -v uid="$my_uid" -v gid="$my_gid" '
+    /^#/ || NF < 4 || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ { next }
+    $4 + 0 == gid + 0 && $3 + 0 != uid + 0 { bad = 1 }
+    END { exit bad ? 1 : 0 }
+  ' /etc/passwd || return 1
+)
+
+profile_allowed() (
+  LC_ALL=C
+  export LC_ALL
+  case "$appimage" in /*) ;; *) return 1 ;; esac
+  case "$appimage" in *[!A-Za-z0-9._/+-]*) return 1 ;; esac
+  [ "$(readlink -f "$appimage")" = "$appimage" ] || return 1
+  [ -f "$appimage" ] && [ -O "$appimage" ] || return 1
+  owner=$(id -u) || return 1
+  element=$appimage
+  while :; do
+    metadata=$(stat -c '%u %a' "$element") || return 1
+    uid=${metadata%% *}
+    permissions=${metadata#* }
+    case "$uid" in ''|*[!0-9]*) return 1 ;; esac
+    case "$permissions" in ''|*[!0-7]*) return 1 ;; esac
+    [ "$uid" = 0 ] || [ "$uid" = "$owner" ] || return 1
+    mode=$((0$permissions))
+    if [ "$((mode & 022))" -ne 0 ]; then
+      if [ -d "$element" ] && [ "$uid" = 0 ] && [ "$((mode & 01000))" -ne 0 ]; then
+        :
+      elif [ "$((mode & 002))" -eq 0 ] && private_group "$element"; then
+        :
+      else
+        return 1
+      fi
+    fi
+    [ "$element" = / ] && break
+    element=$(dirname "$element")
+  done
+)
+
+if command -v unshare >/dev/null 2>&1 && ! unshare -Ur true >/dev/null 2>&1; then
+  appimage=${APPIMAGE:-/path/to/myflames.AppImage}
+  name=myflames-appimage
+  # Display is separate from executable instructions, including embedded LF.
+  display=$(printf '%s' "$appimage" | LC_ALL=C tr -c '[:print:]' '?')
+  refusal() {
+    cat <<TEXT
+myflames runs only with the Chromium sandbox, and it cannot start here: this system restricts unprivileged user namespaces (Ubuntu 24.04 and later do by default), and an AppImage cannot use the setuid sandbox helper.
+
+Fix it in one of two ways.
+
+1. Install the .deb or .rpm package of myflames instead. It sets the sandbox up during installation.
+
+TEXT
+    if profile_allowed 2>/dev/null; then
+      cat <<TEXT
+2. Allow this AppImage with an AppArmor profile. Run these commands, then start myflames again:
+
+sudo tee /etc/apparmor.d/$name <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile $name "$appimage" flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/$name>
+}
+PROFILE
+sudo apparmor_parser -r /etc/apparmor.d/$name
+TEXT
+    else
+      printf '%s\n' '2. Move or rename the AppImage to a simple path in a private folder, such as ~/Applications/myflames.AppImage, and start it again to see the AppArmor instructions.'
+    fi
+    printf '\nAppImage: %s\n' "$display"
+  }
+  message=$(refusal)
+  if command -v zenity >/dev/null 2>&1 && zenity --error --no-markup --title=myflames --width=640 --text="$message" 2>/dev/null; then
+    :
+  elif command -v kdialog >/dev/null 2>&1 && kdialog --error "$message" 2>/dev/null; then
+    :
+  else
+    printf '%s\n' "$message" >&2
+  fi
+  exit 1
+fi
+
+exec "$here/myflames" "$@"

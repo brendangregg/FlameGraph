@@ -50,9 +50,12 @@ _WORKER = None  # (thread, outcome, deadline) of the latest check's read
 _STAGING = None  # app-update-stage-1.0, protected by _LOCK
 _STAGE_WORKER = None
 _VERSION_REGEX = r'^(?:v)?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(.+))?$'
+# The release files an install replaces itself with: the macOS zip, the
+# Windows installer and the Linux AppImage (myflames-X.Y.Z-linux-x64.AppImage).
+# A .deb or .rpm install never updates in place (desktop/updater.cjs).
 _UPDATE_ASSET_REGEX = re.compile(
-    r'myflames-([0-9]+\.[0-9]+\.[0-9]+)-(macos|windows)-'
-    r'(arm64|x64|universal)(-setup)?\.(zip|exe)', re.IGNORECASE)
+    r'myflames-([0-9]+\.[0-9]+\.[0-9]+)-(macos|windows|linux)-'
+    r'(arm64|x64|universal)(-setup)?\.(zip|exe|AppImage)', re.IGNORECASE)
 
 
 def parse_version_tuple(version_str):
@@ -83,7 +86,7 @@ def match_asset_for_platform(assets, platform, machine):
         extensions = (".dmg", ".zip", ".tar.gz")
     elif platform.startswith("linux"):
         systems = ("linux",)
-        extensions = (".tar.gz", ".zip")
+        extensions = (".appimage", ".tar.gz", ".zip")
     elif platform in ("win32", "cygwin"):
         systems = ("win", "windows")
         extensions = (".exe", ".zip")
@@ -121,7 +124,10 @@ def _valid_update_name(name, version, platform):
     system, extension = match.group(2).lower(), match.group(5).lower()
     return ((platform == "darwin" and system == "macos" and extension == "zip")
             or (platform == "win32" and system == "windows" and extension == "exe"
-                and match.group(4) is not None))
+                and match.group(4) is not None)
+            # Linux: only the x64 AppImage replaces itself; .deb and .rpm never match.
+            or (platform == "linux" and system == "linux" and extension == "appimage"
+                and match.group(3).lower() == "x64" and match.group(4) is None))
 
 
 def _update_asset(assets, platform, machine, version, tag=None):
@@ -225,7 +231,8 @@ def check_for_updates(force=False):
     if test_override:
         plat, _ = detect_system_target()
         update_name = ("myflames-%s-macos-arm64.zip" % test_override if plat == "darwin" else
-                       "myflames-%s-windows-x64-setup.exe" % test_override if plat == "win32" else None)
+                       "myflames-%s-windows-x64-setup.exe" % test_override if plat == "win32" else
+                       "myflames-%s-linux-x64.AppImage" % test_override if plat == "linux" else None)
         update_url = (GITHUB_RELEASES_URL + "/download/v%s/%s" % (test_override, update_name)
                       if update_name else None)
         simulated = {

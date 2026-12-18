@@ -21,15 +21,39 @@ test('every shell module the app requires is packaged', () => {
   // 3.7.0 shipped main.cjs requiring web-contents-guard.cjs without packaging
   // it, so the built app could not start. Every local require of a packaged
   // file must name a packaged file too.
-  const packaged = new Set(config.files);
+  const packaged = new Set([...config.files, ...(config.linux.files || [])]);
   const missing = [];
-  for (const file of config.files.filter((name) => name.endsWith('.cjs'))) {
+  for (const file of [...packaged].filter((name) => name.endsWith('.cjs'))) {
     const source = fs.readFileSync(path.join(desktop, file), 'utf8');
     for (const match of source.matchAll(/require\(\s*['"]\.\/([^'"]+)['"]\s*\)/g)) {
       if (!packaged.has(match[1])) missing.push(file + ' -> ' + match[1]);
     }
   }
   assert.deepEqual(missing, []);
+});
+
+// A top-level require sits at the start of a line (indented requires are inside functions,
+// which load lazily). The files list ships on every platform, so a file in it must never
+// load, at startup, a file only the Linux build packages (install-kind.cjs).
+function topLevelLocalRequires(source) {
+  const names = [];
+  for (const match of source.matchAll(/^[^\s/][^\n]*?require\(\s*['"]\.\/([^'"]+\.cjs)['"]\s*\)/gm)) names.push(match[1]);
+  return names;
+}
+
+test('files shipped on every platform load only files shipped on every platform at startup', () => {
+  const everywhere = new Set(config.files);
+  const offending = [];
+  for (const file of config.files.filter((name) => name.endsWith('.cjs'))) {
+    const source = fs.readFileSync(path.join(desktop, file), 'utf8');
+    for (const name of topLevelLocalRequires(source)) if (!everywhere.has(name)) offending.push(file + ' -> ' + name);
+  }
+  assert.deepEqual(offending, []);
+  // The detector sees a top-level require and ignores a lazy one inside a function.
+  assert.deepEqual(topLevelLocalRequires("const { installKind } = require('./install-kind.cjs');\n"), ['install-kind.cjs']);
+  assert.deepEqual(topLevelLocalRequires("function f() {\n  const { installKind } = require('./install-kind.cjs');\n}\n"), []);
+  assert.deepEqual(topLevelLocalRequires("// require('./install-kind.cjs')\nconst a = require('./b.cjs');\n"), ['b.cjs']);
+  assert.ok(topLevelLocalRequires(fs.readFileSync(path.join(desktop, 'main.cjs'), 'utf8')).includes('updater.cjs'));
 });
 
 test('every app.getPath name the shell asks for exists in the installed Electron', () => {
@@ -116,6 +140,144 @@ test('Windows builds an unsigned x64 NSIS installer the update check matches', (
   assert.doesNotMatch(name, label(['mac', 'macos', 'darwin', 'apple', 'linux']));
 });
 
+test('the Linux configuration uses options supported by the pinned electron-builder', async () => {
+  const { validateConfiguration } = require('app-builder-lib/out/util/config/config');
+  await validateConfiguration(structuredClone(config), { isEnabled: false });
+});
+
+test('Linux builds only x64 AppImage, deb and rpm with exact release asset names', () => {
+  assert.deepEqual(config.linux.target, [
+    { target: 'AppImage', arch: ['x64'] }, { target: 'deb', arch: ['x64'] }, { target: 'rpm', arch: ['x64'] },
+  ]);
+  for (const [target, extension] of [['appImage', 'AppImage'], ['deb', 'deb'], ['rpm', 'rpm']]) {
+    // Do not lowercase: AppImage's extension is part of the release contract.
+    const name = config[target].artifactName.replace('${version}', pkg.version);
+    assert.equal(name, `myflames-${pkg.version}-linux-x64.${extension}`);
+  }
+  assert.match(pkg.scripts['package:linux'], /^python3 scripts\/fetch-mysql-client\.py --platform linux-x64 && /);
+  assert.ok(pkg.scripts['package:linux'].endsWith(' && electron-builder --linux --x64 --publish never '
+    + '--config electron-builder.json --config.extraMetadata.homepage=https://myflames.io'));
+  assert.equal(config.extraMetadata, undefined, 'Linux metadata must not change macOS or Windows packages');
+  assert.equal(config.linux.maintainer, pkg.author, 'FPM has a maintainer without changing the shared author');
+});
+
+test('Linux desktop identity matches Electron and uses the existing PNG icon', () => {
+  assert.equal(config.linux.executableName, 'myflames');
+  assert.equal(config.linux.category, 'Development');
+  assert.deepEqual(config.linux.desktop.entry, {
+    Name: 'myflames', Comment: 'MySQL and MariaDB performance workspace', StartupWMClass: 'myflames',
+  });
+  // electron-builder sets Comment from description after merging desktop.entry.
+  assert.equal(config.linux.description, config.linux.desktop.entry.Comment);
+  const main = fs.readFileSync(path.join(desktop, 'main.cjs'), 'utf8');
+  assert.match(main, /if \(process\.platform === 'linux'\) app\.setDesktopName\('myflames\.desktop'\)/);
+  assert.equal(config.linux.icon, config.win.icon);
+  const icon = pngInfo(path.resolve(desktop, config.linux.icon));
+  assert.equal(icon.width, 1024);
+  assert.equal(icon.height, 1024);
+});
+
+test('Linux recommends native tools and preserves default dependencies and sandbox installer hooks', () => {
+  assert.deepEqual(config.deb.recommends, ['libsecret-tools', 'zenity']);
+  // FPM 1.17 supports arbitrary RPM tags, not --rpm-recommends.
+  assert.deepEqual(config.rpm.fpm, ['--rpm-tag', 'Recommends: libsecret, zenity']);
+  for (const options of [config, config.linux, config.deb, config.rpm, config.appImage]) {
+    assert.equal(options.afterInstall, undefined, 'retain the default SUID and AppArmor installation');
+    assert.equal(options.appArmorProfile, undefined);
+    assert.equal(options.depends, undefined, 'retain Electron runtime dependencies');
+    assert.ok(!(options.executableArgs || []).some(arg => arg.includes('--no-sandbox')));
+  }
+  const main = fs.readFileSync(path.join(desktop, 'main.cjs'), 'utf8');
+  assert.match(main, /app\.enableSandbox\(\)/);
+  // The only mention is the switch the shell refuses (hasSwitch), never one it sets.
+  // The only place main.cjs may name the switch is the refusal list itself.
+  const refusal = main.slice(main.indexOf('function refuseNoSandbox'), main.indexOf('const NO_SANDBOX_MESSAGE'));
+  assert.ok(refusal.length > 0 && refusal.includes("'no-sandbox'"));
+  assert.doesNotMatch(main.replace(refusal, ''), /['"](?:--)?no-sandbox['"]/);
+  assert.doesNotMatch(main, /appendSwitch\(\s*['"]no-sandbox/);
+});
+
+test('AppImage desktop launch keeps sandboxing with the installed electron-builder', async () => {
+  const AppImageTarget = require('app-builder-lib/out/targets/appimage/AppImageTarget').default;
+  const packager = { platformSpecificBuildOptions: config.linux, config, appInfo: { buildVersion: pkg.version } };
+  const helper = { computeDesktopEntry: (_options, exec) => exec };
+  const target = new AppImageTarget('appImage', packager, helper, '/unused');
+  // The legacy AppImage target defaults to --no-sandbox unless explicitly overridden.
+  assert.deepEqual(config.appImage.executableArgs, []);
+  assert.equal(await target.desktopEntry.value, 'AppRun %U');
+});
+
+test('Linux replaces AppRun with a checked-in launcher that never disables the sandbox', { skip: process.platform === 'win32' }, t => {
+  // electron-builder 26.18 writes AppRun, then copies the unpacked app over it.
+  // Its generated launcher falls back to --no-sandbox when unshare fails.
+  // A Linux-only extraFile replaces that launcher in the copied app directory.
+  assert.deepEqual(config.linux.extraFiles, [{ from: 'build/AppRun', to: 'AppRun' }]);
+  assert.equal(config.extraFiles, undefined);
+  const script = pkg.scripts['package:linux'];
+  const install = ' && install -m 0755 build-resources/linux/AppRun build/AppRun && ';
+  assert.ok(script.includes(install), 'the package script installs the checked-in AppRun as build/AppRun');
+  assert.ok(script.indexOf(install) < script.indexOf(' && electron-builder '), 'install AppRun before electron-builder runs');
+  assert.doesNotMatch(script, /printf|chmod/);
+  const source = path.join(desktop, 'build-resources', 'linux', 'AppRun');
+  assert.ok(fs.statSync(source).mode & 0o111, 'the checked-in AppRun is executable');
+  assert.match(fs.readFileSync(source, 'utf8'), /^#!\/bin\/sh\n/);
+  assert.doesNotMatch(fs.readFileSync(source, 'utf8'), /no-sandbox/);
+  const syntax = spawnSync('sh', ['-n', source], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+  // Run the install step of the package script in a scratch copy of the layout.
+  const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'myflames-linux-launcher-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(directory, 'build-resources', 'linux'), { recursive: true });
+  fs.copyFileSync(source, path.join(directory, 'build-resources', 'linux', 'AppRun'));
+  fs.chmodSync(path.join(directory, 'build-resources', 'linux', 'AppRun'), 0o644);
+  const step = script.slice(script.indexOf('mkdir -p build'), script.indexOf(' && electron-builder '));
+  const installed = spawnSync('sh', ['-c', step], { cwd: directory, encoding: 'utf8' });
+  assert.equal(installed.status, 0, installed.stderr);
+  const launcher = path.join(directory, 'build', 'AppRun');
+  assert.equal(fs.statSync(launcher).mode & 0o777, 0o755);
+  assert.equal(fs.readFileSync(launcher, 'utf8'), fs.readFileSync(source, 'utf8'));
+});
+
+test('AppImage uses the static runtime toolset, which affects only the AppImage target', () => {
+  // toolsets.appimage 1.0.3 is the static runtime: no libfuse2 on the host and no
+  // --no-sandbox in the desktop entry. In electron-builder 26.18 only
+  // targets/appimage reads it; winCodeSign and nsis are separate keys.
+  assert.deepEqual(config.toolsets, { appimage: '1.0.3' });
+  const { appimageChecksums } = require('app-builder-lib/out/toolsets/linux');
+  assert.ok(appimageChecksums['1.0.3'], 'the installed electron-builder knows toolset 1.0.3');
+  assert.deepEqual(config.appImage.executableArgs, []);
+  for (const platform of ['mac', 'win', 'nsis', 'appx', 'dmg']) assert.equal((config[platform] || {}).toolsets, undefined);
+});
+
+test('Linux refuses to start with --no-sandbox before any window or backend starts', () => {
+  const main = fs.readFileSync(path.join(desktop, 'main.cjs'), 'utf8');
+  const start = main.indexOf('function refuseNoSandbox(');
+  assert.ok(start > 0, 'main.cjs defines refuseNoSandbox');
+  const refuse = new Function(main.slice(start, main.indexOf('const NO_SANDBOX_MESSAGE')) + 'return refuseNoSandbox;')();
+  const application = switches => ({ commandLine: { hasSwitch: name => switches.includes(name) } });
+  assert.equal(refuse(application(['no-sandbox']), 'linux'), true);
+  assert.equal(refuse(application([]), 'linux'), false);
+  assert.equal(refuse(application(['disable-gpu']), 'linux'), false);
+  for (const platform of ['darwin', 'win32']) assert.equal(refuse(application(['no-sandbox']), platform), false);
+  const gateStart = main.indexOf('} else if (refuseNoSandbox(app, process.platform)) {');
+  const gateEnd = main.indexOf('} else if (!app.requestSingleInstanceLock())');
+  assert.ok(gateStart > 0 && gateEnd > gateStart, 'the refusal is a branch of the startup guard chain');
+  const body = main.slice(gateStart, gateEnd);
+  assert.match(body, /dialog\.showErrorBox\(/);
+  assert.match(body, /app\.exit\(1\)/);
+  assert.doesNotMatch(body, /BrowserWindow|startBackend/);
+  assert.match(main, /const NO_SANDBOX_MESSAGE = 'myflames runs only with the Chromium sandbox; start it without switches that disable it\.'/);
+  // The single-instance lock, the window and the backend come after the refusal.
+  assert.ok(gateStart < main.indexOf('app.whenReady().then(start)'));
+});
+
+test('Linux packages its install-kind helper without adding it to other platforms', () => {
+  assert.ok(config.linux.files.includes('install-kind.cjs'));
+  assert.ok(!config.files.includes('install-kind.cjs'));
+  for (const platform of ['mac', 'win']) assert.ok(!(config[platform].files || []).includes('install-kind.cjs'));
+  assert.ok(config.extraResources.some(({ from, to }) => from === 'build/backend/myflames-backend' && to === 'backend'));
+});
+
 test('the release script refuses to start without an identity and notary credentials', { skip: process.platform === 'win32' }, () => {
   assert.equal(pkg.scripts['package:mac:release'], 'sh scripts/package-mac-release.sh');
   const script = path.join(desktop, 'scripts', 'package-mac-release.sh');
@@ -150,11 +312,16 @@ test('the app bundles the MySQL client the lock pins, with its license', () => {
   assert.equal(lock.license, 'GPL-2.0-only WITH Universal-FOSS-exception-1.0');
   assert.equal(lock.source.tag, 'https://github.com/mysql/mysql-server/tree/mysql-' + lock.version);
   assert.match(lock.comment.join(' '), /gpg --verify/);
-  const names = { 'darwin-arm64': `mysql-${lock.version}-macos15-arm64.tar.gz`, 'win32-x64': `mysql-${lock.version}-winx64.zip` };
-  assert.deepEqual(Object.keys(lock.archives).sort(), Object.keys(names));
+  const names = {
+    'darwin-arm64': `mysql-${lock.version}-macos15-arm64.tar.gz`,
+    'linux-x64': `mysql-${lock.version}-linux-glibc2.28-x86_64-minimal.tar.xz`,
+    'win32-x64': `mysql-${lock.version}-winx64.zip`,
+  };
+  assert.deepEqual(Object.keys(lock.archives).sort(), Object.keys(names).sort());
   for (const [platform, entry] of Object.entries(lock.archives)) {
     assert.equal(entry.url, 'https://cdn.mysql.com/Downloads/MySQL-8.4/' + names[platform]);
-    assert.equal(entry.root + (platform === 'win32-x64' ? '.zip' : '.tar.gz'), names[platform]);
+    const ext = platform === 'win32-x64' ? '.zip' : platform === 'linux-x64' ? '.tar.xz' : '.tar.gz';
+    assert.equal(entry.root + ext, names[platform]);
     assert.ok(Number.isSafeInteger(entry.size) && entry.size > 0);
     assert.match(entry.sha256, /^[0-9a-f]{64}$/);
     assert.match(entry.md5, /^[0-9a-f]{32}$/);

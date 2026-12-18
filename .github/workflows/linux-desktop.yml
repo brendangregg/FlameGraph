@@ -1,0 +1,261 @@
+name: Linux desktop
+
+# Builds and smoke-tests the unsigned Linux x64 packages. Releases attach these
+# packages and their checksums; signing is handled by a later release lane.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - "apps/desktop/**"
+      - "myflames/**"
+      - "apps/workspace/**"
+      - "docs/brand/myflames-app-logo.png"
+      - "scripts/check_ui_assets.py"
+      - "test/test_linux_*.py"
+      - ".github/workflows/linux-desktop.yml"
+  pull_request:
+    branches: [master]
+    paths:
+      - "apps/desktop/**"
+      - "myflames/**"
+      - "apps/workspace/**"
+      - "docs/brand/myflames-app-logo.png"
+      - "scripts/check_ui_assets.py"
+      - "test/test_linux_*.py"
+      - ".github/workflows/linux-desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  packages:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/workspace/package-lock.json
+      - name: Build the workspace
+        working-directory: apps/workspace
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: |
+          npm ci
+          NODE_ENV=production npm run build:ui
+      - name: Check workspace build left a clean tree
+        run: |
+          status=$(git status --porcelain)
+          if [ -n "$status" ]; then
+            echo "::error::the workspace build changed tracked or unignored files"
+            printf '%s\n' "$status"
+            exit 1
+          fi
+      # Build and execute on the oldest supported glibc baseline. Use the same
+      # Python minor as macOS/Windows, from a pinned standalone shared build.
+      - name: Build backend in Rocky Linux 9
+        env:
+          PYTHON_URL: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz
+          PYTHON_SHA256: a4077fcbc4043af06bde0e6739bacc660dcbacb52d39d0f69287031f6113d018
+        run: |
+          docker run --rm -i -v "$PWD:/src" -w /src \
+            -e PYTHON_URL -e PYTHON_SHA256 \
+            -e BUILD_UID="$(id -u)" -e BUILD_GID="$(id -g)" \
+            rockylinux:9 bash -se <<'EOF'
+          test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
+          dnf install -y ca-certificates curl-minimal tar gzip gcc gcc-c++ make git binutils
+          curl --fail --location --retry 3 "$PYTHON_URL" -o /tmp/python.tar.gz
+          printf '%s  %s\n' "$PYTHON_SHA256" /tmp/python.tar.gz | sha256sum --check --strict
+          tar -xzf /tmp/python.tar.gz -C /opt
+          /opt/python/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
+          /opt/python/bin/python3 -m venv local/desktop-build-venv
+          local/desktop-build-venv/bin/python -m pip install --require-hashes -r apps/desktop/requirements-build.txt
+          git config --global --add safe.directory /src
+          local/desktop-build-venv/bin/python apps/desktop/scripts/build-backend.py
+          apps/desktop/build/backend/myflames-backend/myflames-backend --version
+          # Packaging runs as the runner, and must be able to write build/AppRun.
+          chown -R "$BUILD_UID:$BUILD_GID" apps/desktop/build local/desktop-build-venv
+          EOF
+          apps/desktop/build/backend/myflames-backend/myflames-backend --version
+      - name: Install launcher dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Launcher tests
+        working-directory: apps/desktop
+        run: npm test
+      - name: MySQL client archive digest
+        id: mysql-client
+        run: echo "sha256=$(node -p "require('./apps/desktop/mysql-client.lock.json').archives['linux-x64'].sha256")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: apps/desktop/build/mysql-client-cache
+          key: mysql-client-linux-x64-${{ steps.mysql-client.outputs.sha256 }}
+      - name: Fetch the MySQL client
+        run: python3 apps/desktop/scripts/fetch-mysql-client.py --platform linux-x64
+      - name: Install packaging and smoke dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb rpm binutils
+      - name: Build Linux packages
+        working-directory: apps/desktop
+        # The static type 2 runtime does not need the host's libfuse2.
+        run: npm run package:linux -- --config.toolsets.appimage=1.0.3
+      - name: Unpacked app smoke
+        id: unpacked-smoke
+        working-directory: apps/desktop
+        run: xvfb-run -a npm run smoke -- dist/linux-unpacked
+      - name: Install deb package
+        id: deb-install
+        run: sudo apt-get install -y ./apps/desktop/dist/myflames-*-linux-x64.deb
+      - name: Verify deb installation
+        id: deb-verify
+        run: |
+          test -x /opt/myflames/myflames
+          test -d /opt/myflames/resources
+          test -x /usr/bin/myflames
+          test -f /usr/share/applications/myflames.desktop
+      - name: Installed deb smoke
+        id: deb-smoke
+        working-directory: apps/desktop
+        # apt runs electron-builder's after-install hook, including sandbox setup.
+        run: xvfb-run -a node scripts/smoke.cjs /opt/myflames
+      - name: Remove deb and verify removal
+        id: deb-remove
+        run: |
+          sudo apt-get remove -y myflames
+          test ! -e /opt/myflames
+          test ! -e /usr/bin/myflames
+          test ! -L /usr/bin/myflames
+          test ! -e /usr/share/applications/myflames.desktop
+      - name: AppImage smoke
+        id: appimage-smoke
+        working-directory: apps/desktop
+        run: |
+          shopt -s nullglob
+          images=(dist/myflames-*-linux-x64.AppImage)
+          if [ "${#images[@]}" -ne 1 ]; then
+            echo "Expected one AppImage, found: ${images[*]}" >&2
+            exit 1
+          fi
+          chmod +x "${images[0]}"
+          # Check the ELF runtime, not just the configured toolset version.
+          python3 - "${images[0]}" <<'EOF'
+          import subprocess, sys
+          with open(sys.argv[1], "rb") as image:
+              header = image.read(11)
+          if header[:4] != b"\x7fELF" or header[8:11] != b"AI\x02":
+              raise SystemExit("Expected a type 2 AppImage")
+          program = subprocess.check_output(["readelf", "-lW", sys.argv[1]], text=True)
+          dynamic = subprocess.check_output(["readelf", "-dW", sys.argv[1]], text=True)
+          if "INTERP" in program or "(NEEDED)" in dynamic:
+              raise SystemExit("Expected a static AppImage runtime with no shared-library dependencies")
+          EOF
+          "${images[0]}" --appimage-extract
+          test -x squashfs-root/AppRun
+          desktops=(squashfs-root/*.desktop)
+          test "${#desktops[@]}" -eq 1
+          test -f "${desktops[0]}"
+          if grep -F -- '--no-sandbox' squashfs-root/AppRun "${desktops[0]}"; then
+            echo "AppImage launcher disables the sandbox" >&2
+            exit 1
+          fi
+          # An extracted image has no package install hook. Prepare its SUID
+          # helper while leaving Chromium's sandbox enabled for the smoke.
+          sudo chown root:root squashfs-root/chrome-sandbox
+          sudo chmod 4755 squashfs-root/chrome-sandbox
+          xvfb-run -a node scripts/smoke.cjs squashfs-root
+      - name: Validate rpm metadata and recommendations
+        id: rpm-verify
+        working-directory: apps/desktop
+        run: |
+          shopt -s nullglob
+          packages=(dist/myflames-*-linux-x64.rpm)
+          test "${#packages[@]}" -eq 1
+          rpm -qpi "${packages[0]}"
+          rpm -qpR "${packages[0]}"
+          rpm -qp --queryformat '[%{RECOMMENDNAME}\n]' "${packages[0]}" > "$RUNNER_TEMP/rpm-recommends.txt"
+          cat "$RUNNER_TEMP/rpm-recommends.txt"
+          grep -Fx libsecret "$RUNNER_TEMP/rpm-recommends.txt"
+          grep -Fx zenity "$RUNNER_TEMP/rpm-recommends.txt"
+      - name: Checksum packages
+        working-directory: apps/desktop/dist
+        run: |
+          for file in myflames-*-linux-x64.AppImage myflames-*-linux-x64.deb myflames-*-linux-x64.rpm; do
+            sha256sum "$file" > "$file.sha256"
+            cat "$file.sha256"
+          done
+      - name: Write install evidence
+        working-directory: apps/desktop/dist
+        env:
+          STEP_UNPACKED_SMOKE: ${{ steps.unpacked-smoke.outcome }}
+          STEP_DEB_INSTALL: ${{ steps.deb-install.outcome }}
+          STEP_DEB_VERIFY: ${{ steps.deb-verify.outcome }}
+          STEP_DEB_SMOKE: ${{ steps.deb-smoke.outcome }}
+          STEP_DEB_REMOVE: ${{ steps.deb-remove.outcome }}
+          STEP_APPIMAGE_SMOKE: ${{ steps.appimage-smoke.outcome }}
+          STEP_RPM_VERIFY: ${{ steps.rpm-verify.outcome }}
+        run: |
+          python3 - <<'EOF'
+          import glob, hashlib, json, os
+          packages = sorted(glob.glob("myflames-*-linux-x64.AppImage") +
+                            glob.glob("myflames-*-linux-x64.deb") +
+                            glob.glob("myflames-*-linux-x64.rpm"))
+          if len(packages) != 3:
+              raise SystemExit(f"Expected three Linux packages, found {packages!r}")
+          def status(outcome):
+              return "pass" if outcome == "success" else "fail"
+          evidence = {
+              "commit": os.environ["GITHUB_SHA"],
+              "packages": {name: hashlib.sha256(open(name, "rb").read()).hexdigest()
+                           for name in packages},
+              "steps": {
+                  "unpacked_smoke": status(os.environ.get("STEP_UNPACKED_SMOKE")),
+                  "deb_install": status(os.environ.get("STEP_DEB_INSTALL")),
+                  "deb_verify": status(os.environ.get("STEP_DEB_VERIFY")),
+                  "deb_smoke": status(os.environ.get("STEP_DEB_SMOKE")),
+                  "deb_remove": status(os.environ.get("STEP_DEB_REMOVE")),
+                  "appimage_smoke": status(os.environ.get("STEP_APPIMAGE_SMOKE")),
+                  "rpm_verify": status(os.environ.get("STEP_RPM_VERIFY")),
+              },
+          }
+          with open("linux-install-evidence.json", "w", encoding="utf-8") as fh:
+              json.dump(evidence, fh, indent=2)
+              fh.write("\n")
+          print(open("linux-install-evidence.json", encoding="utf-8").read(), end="")
+          if any(value != "pass" for value in evidence["steps"].values()):
+              raise SystemExit(1)
+          EOF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: myflames-linux-x64
+          path: |
+            apps/desktop/dist/myflames-*-linux-x64.AppImage
+            apps/desktop/dist/myflames-*-linux-x64.AppImage.sha256
+            apps/desktop/dist/myflames-*-linux-x64.deb
+            apps/desktop/dist/myflames-*-linux-x64.deb.sha256
+            apps/desktop/dist/myflames-*-linux-x64.rpm
+            apps/desktop/dist/myflames-*-linux-x64.rpm.sha256
+            apps/desktop/dist/linux-install-evidence.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-smoke-screenshot
+          path: apps/desktop/smoke-results/desktop.png
+          if-no-files-found: ignore

@@ -100,7 +100,8 @@ class TestAppUpdate(unittest.TestCase):
         failed = app_update._failed_result('offline')
         self.assertTrue(all(key in failed and failed[key] is None for key in keys))
         for platform, name in (('darwin', 'myflames-99.0.0-macos-arm64.zip'),
-                               ('win32', 'myflames-99.0.0-windows-x64-setup.exe'), ('linux', None)):
+                               ('win32', 'myflames-99.0.0-windows-x64-setup.exe'),
+                               ('linux', 'myflames-99.0.0-linux-x64.AppImage'), ('freebsd', None)):
             with patch.dict(app_update._CACHE, clear=True), \
                     patch.dict(os.environ, {'MYFLAMES_TEST_UPDATE': '99.0.0'}), \
                     patch.object(app_update, 'detect_system_target', return_value=(platform, 'arm64')):
@@ -111,6 +112,60 @@ class TestAppUpdate(unittest.TestCase):
                 url = 'https://github.com/vgrippa/myflames/releases/download/v99.0.0/' + name
                 self.assertEqual(result['update_asset_url'], url)
                 self.assertEqual(result['update_checksum_url'], url + '.sha256')
+
+    def test_linux_update_asset_is_the_x64_appimage_only(self):
+        names = ('myflames-99.0.0-linux-x64.deb', 'myflames-99.0.0-linux-x64.rpm',
+                 'myflames-99.0.0-linux-x64.AppImage', 'myflames-99.0.0-macos-arm64.zip',
+                 'myflames-99.0.0-windows-x64-setup.exe')
+        for machine in ('x86_64', 'amd64', 'x64', 'AMD64'):
+            with self.subTest(machine=machine):
+                assets = []
+                for name in names:
+                    url = app_update.GITHUB_RELEASES_URL + '/download/v99.0.0/' + name
+                    assets.extend([{'name': name, 'browser_download_url': url, 'size': 42},
+                                   {'name': name + '.sha256', 'browser_download_url': url + '.sha256'}])
+                with patch.object(app_update, '_read_release', return_value=json.dumps(
+                        {'tag_name': 'v99.0.0', 'assets': assets}).encode()), \
+                        patch.object(app_update, 'detect_system_target', return_value=('linux', machine)), \
+                        patch.dict(app_update._CACHE, clear=True), \
+                        patch.dict(os.environ, {'MYFLAMES_TEST_UPDATE': ''}):
+                    result = check_for_updates(force=True)
+                self.assertEqual(result['update_asset_name'], 'myflames-99.0.0-linux-x64.AppImage')
+                self.assertEqual(result['update_checksum_url'], result['update_asset_url'] + '.sha256')
+                self.assertEqual(result['asset_name'], 'myflames-99.0.0-linux-x64.AppImage')
+
+    def test_linux_update_asset_refuses_other_architectures_packages_and_versions(self):
+        appimage = 'myflames-99.0.0-linux-x64.AppImage'
+        self.assertTrue(app_update._valid_update_name(appimage, '99.0.0', 'linux'))
+        self.assertTrue(app_update._valid_update_name('MYFLAMES-99.0.0-LINUX-X64.APPIMAGE', '99.0.0', 'linux'))
+        for name, version, platform in (
+                ('myflames-99.0.0-linux-x64.deb', '99.0.0', 'linux'),
+                ('myflames-99.0.0-linux-x64.rpm', '99.0.0', 'linux'),
+                ('myflames-99.0.0-linux-arm64.AppImage', '99.0.0', 'linux'),
+                ('myflames-99.0.0-linux-universal.AppImage', '99.0.0', 'linux'),
+                ('myflames-99.0.0-linux-x64-setup.AppImage', '99.0.0', 'linux'),
+                ('myflames-99.0.0-linux-x64.zip', '99.0.0', 'linux'),
+                ('myflames-99.0.0-linux-x64.tar.gz', '99.0.0', 'linux'),
+                ('myflames-98.0.0-linux-x64.AppImage', '99.0.0', 'linux'),
+                ('myflames-linux-x64.AppImage', '99.0.0', 'linux'),
+                ('../myflames-99.0.0-linux-x64.AppImage', '99.0.0', 'linux'),
+                ('myflames-99.0.0-macos-arm64.zip', '99.0.0', 'linux'),
+                ('myflames-99.0.0-windows-x64-setup.exe', '99.0.0', 'linux'),
+                (appimage, '99.0.0', 'darwin'),
+                (appimage, '99.0.0', 'win32')):
+            with self.subTest(name=name, platform=platform):
+                self.assertFalse(app_update._valid_update_name(name, version, platform))
+        # An arm64 Linux machine gets no update file: only x64 ships.
+        self.assertIsNone(app_update._update_asset([{'name': appimage}], 'linux', 'arm64', '99.0.0'))
+        self.assertIsNone(app_update._update_asset([{'name': appimage}], 'linux', 'aarch64', '99.0.0'))
+        # A .deb or .rpm is never an in-place update file, and the name is bound to the version.
+        self.assertIsNone(app_update._update_asset(
+            [{'name': 'myflames-99.0.0-linux-x64.deb'}, {'name': 'myflames-99.0.0-linux-x64.rpm'}],
+            'linux', 'x86_64', '99.0.0'))
+        self.assertIsNone(app_update._update_asset([{'name': appimage}], 'linux', 'x86_64', '98.0.0'))
+        self.assertIsNotNone(app_update._update_asset([{'name': appimage}], 'linux', 'x86_64', '99.0.0'))
+        # The staged AppImage is a file the updater owns and cleans up.
+        self.assertTrue(app_update._owned_update_file(appimage))
 
     def test_checksum_line_formats_and_bounds(self):
         name, digest = 'myflames-99.0.0-macos-arm64.zip', 'aBcD' * 16

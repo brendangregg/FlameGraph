@@ -151,7 +151,7 @@ function homebrewVersionedClientDirectories(fileSystem = fs) {
 // scripts/fetch-mysql-client.py) in <resources>/mysql-client/bin. Only a
 // packaged app passes its resources folder; development builds bundle nothing.
 function bundledClientDirectory(resources, platform) {
-  if (typeof resources !== 'string' || (platform !== 'darwin' && platform !== 'win32')) return null;
+  if (typeof resources !== 'string' || !['darwin', 'win32', 'linux'].includes(platform)) return null;
   const paths = platform === 'win32' ? path.win32 : path.posix;
   return paths.isAbsolute(resources) ? paths.join(resources, 'mysql-client', 'bin') : null;
 }
@@ -188,7 +188,7 @@ function backendEnvironment(dataDirectory, inherited = process.env, platform = p
       if (typeof inherited[key] === 'string' && /^[A-Za-z0-9_]{1,16}$/.test(inherited[key])) env[key] = inherited[key];
     }
   }
-  // The bundled client is searched last, after PATH and every installed
+  // On macOS, Windows and packaged Linux the bundled client is searched last, after PATH and every installed
   // client folder below, so an installed client always wins. The backend also
   // gets the folder by name: it prefers an installed mariadb found anywhere on
   // PATH to the bundled mysql (connector.py), and it can still use the bundled
@@ -218,6 +218,14 @@ function backendEnvironment(dataDirectory, inherited = process.env, platform = p
     const key = value => path.win32.normalize(value + '\\').toLowerCase();
     env.PATH = uniqueWindowsPaths((env.PATH || '').split(';').filter(value => value && !(bundled && key(value) === key(bundled)))
       .concat(windowsClientDirectories(inherited, fileSystem), last)).join(';');
+  } else if (platform === 'linux' && last.length) {
+    // Packaged Linux, like macOS: the bundled client is searched last, after
+    // PATH, so an installed client always wins. Never split a resource folder
+    // containing ':' into separate PATH entries (last is empty then); the named
+    // variable above still lets the backend find that client. Development keeps PATH.
+    const inheritedPaths = (env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(':')
+      .filter(value => value && path.posix.normalize(value + '/') !== path.posix.normalize(bundled + '/'));
+    env.PATH = [...new Set([...inheritedPaths, ...last])].join(':');
   }
   env.HOME = path.join(dataDirectory, 'backend-home');
   env.USERPROFILE = env.HOME;

@@ -23,6 +23,14 @@
       "sha256": "bace0a655e9a4e932b5a29f181abbb3193a3fa362f7a63eb76531dadc0fbef8b",
       "root": "mysql-shell-9.7.0-macos15-x86-64bit"
     },
+    "linux-x64": {
+      "version": "9.7.0",
+      "url": "https://cdn.mysql.com/Downloads/MySQL-Shell/mysql-shell-9.7.0-linux-glibc2.28-x86-64bit.tar.gz",
+      "size": 241267855,
+      "md5": "cf8f80d298cb67ae9c4f4b0d38a7f8af",
+      "sha256": "296746e4ef8910423f6b13e33d183986d6022753a202d7a9770b5aeb307be124",
+      "root": "mysql-shell-9.7.0-linux-glibc2.28-x86-64bit"
+    },
     "win32-x64": {
       "version": "9.7.0",
       "url": "https://cdn.mysql.com/Downloads/MySQL-Shell/mysql-shell-9.7.0-windows-x86-64bit.zip",

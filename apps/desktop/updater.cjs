@@ -6,8 +6,11 @@
 // hashes the file again and hands it to the platform installer: on macOS
 // Electron's autoUpdater (Squirrel.Mac), which installs it only when its code
 // signature satisfies the running app's designated requirement; on Windows the
-// NSIS installer, run silently after the backend has stopped.
+// NSIS installer, run silently after the backend has stopped; on Linux the
+// AppImage the app runs from, replaced in place (a .deb or .rpm install only
+// shows the release page).
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const http = require('node:http');
@@ -18,10 +21,104 @@ const MANIFEST = 'staged-update.json';
 const MAX_MANIFEST_BYTES = 4096;
 const FEED_LIFETIME = 120000; // how long the page waits for Squirrel.Mac to stage the update
 const FEED_CAP = 300000;      // the loopback feed never outlives this, even for a late result
-const FILE_NAME = /^myflames-([0-9]+\.[0-9]+\.[0-9]+)-(macos|windows)-(arm64|x64|universal)(-setup)?\.(zip|exe)$/i;
+const FILE_NAME = /^myflames-([0-9]+\.[0-9]+\.[0-9]+)-(macos|windows|linux)-(arm64|x64|universal)(-setup)?\.(zip|exe|AppImage)$/i;
 // The backend's partial downloads (app_update.stage_update).
 const PART_NAME = /^\.myflames-stage-[^/\\]*\.part$/;
-const PLATFORM_FILE = { darwin: name => /-macos-[^-]+\.zip$/i.test(name), win32: name => /-windows-[^-]+-setup\.exe$/i.test(name) };
+const PLATFORM_FILE = { darwin: name => /-macos-[^-]+\.zip$/i.test(name), win32: name => /-windows-[^-]+-setup\.exe$/i.test(name),
+  linux: name => /-linux-x64\.AppImage$/i.test(name) };
+// Where a .deb or .rpm install gets a new version: there is no package repository.
+const RELEASES_PAGE = 'https://github.com/vgrippa/myflames/releases/latest';
+const UNTRUSTED_APPIMAGE = 'myflames does not replace its AppImage in a folder other users can change: move it to a private folder, such as ~/Applications, or download the new version from ' + RELEASES_PAGE;
+const UNTRUSTED_DATA = 'myflames does not update in place from a data folder other users can change: choose a private data folder or download the new version from ' + RELEASES_PAGE;
+
+// Linux executable storage follows connector._check_client_trust: inspect
+// both the supplied spelling and the resolved path, all the way to root.
+//
+// User-private group rule (Linux only, group-write bit only): a group-writable
+// element is still trusted when its gid is the user's primary gid and that group
+// is private to the user (/etc/group has the gid under the user's own name with
+// no other member, and no other /etc/passwd user has it as primary gid). A gid
+// missing from /etc/group, or an unreadable or oversized file, is not trusted.
+// World write is never excused by it.
+const MAX_ACCOUNT_FILE = 4 * 1024 * 1024;
+const DECIMAL = /^[0-9]+$/;
+
+function privateGroupVerdict(fileSystem, euid, identity) {
+  try {
+    const uid = identity && identity.uid !== undefined ? identity.uid : euid;
+    const gid = identity && identity.gid !== undefined ? identity.gid : process.getegid();
+    const name = identity && identity.name !== undefined ? identity.name : os.userInfo().username;
+    const readFile = identity && identity.readFile ? identity.readFile : file => fileSystem.readFileSync(file);
+    if (!Number.isInteger(uid) || !Number.isInteger(gid) || typeof name !== 'string' || !name) return false;
+    const lines = file => {
+      if (!(identity && identity.readFile) && fileSystem.statSync(file).size > MAX_ACCOUNT_FILE) throw new Error('too large');
+      const data = readFile(file);
+      if (Buffer.byteLength(data) > MAX_ACCOUNT_FILE) throw new Error('too large');
+      return String(data).split('\n');
+    };
+    let groups = 0;
+    for (const line of lines('/etc/group')) {
+      if (!line || line.startsWith('#')) continue;
+      const fields = line.split(':');
+      if (fields.length < 4 || !fields[0] || !DECIMAL.test(fields[2])) continue;
+      if (Number(fields[2]) !== gid) continue;
+      if (fields[0] !== name) return false;
+      if (fields[3].split(',').some(member => member !== '' && member !== name)) return false;
+      groups += 1;
+    }
+    if (groups === 0) return false;
+    for (const line of lines('/etc/passwd')) {
+      if (!line || line.startsWith('#')) continue;
+      const fields = line.split(':');
+      if (fields.length < 4 || !fields[0] || !DECIMAL.test(fields[2]) || !DECIMAL.test(fields[3])) continue;
+      if (Number(fields[3]) === gid && Number(fields[2]) !== uid) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
+function trustedPosixPath(file, fileSystem = fs, euid = process.geteuid(), identity, platform = process.platform) {
+  if (typeof file !== 'string' || !path.posix.isAbsolute(file)) return false;
+  let privateGroup; // computed at most once per call, only when a group-writable element needs it
+  const groupWritable = info => {
+    if (platform !== 'linux' || (info.mode & 0o002) || info.uid === undefined || info.gid === undefined) return false;
+    if (privateGroup === undefined) privateGroup = privateGroupVerdict(fileSystem, euid, identity);
+    return privateGroup && info.gid === (identity && identity.gid !== undefined ? identity.gid : process.getegid());
+  };
+  try {
+    for (let element of [file, fileSystem.realpathSync(file)]) {
+      while (true) {
+        const info = fileSystem.lstatSync(element);
+        if (info.uid !== 0 && info.uid !== euid) return false;
+        if (!info.isSymbolicLink() && (info.mode & 0o022) &&
+            !(info.isDirectory() && info.uid === 0 && (info.mode & 0o1000)) &&
+            !((info.mode & 0o022) === 0o020 && groupWritable(info))) return false;
+        const parent = path.posix.dirname(element);
+        if (parent === element) break;
+        element = parent;
+      }
+    }
+    return true;
+  } catch { return false; }
+}
+
+// A data folder may not exist yet. Only ENOENT permits climbing to its
+// nearest existing ancestor; dangling links and unreadable paths refuse.
+function trustedDataPath(file, fileSystem = fs) {
+  if (typeof file !== 'string' || !path.posix.isAbsolute(file)) return false;
+  let element = file;
+  while (true) {
+    try {
+      fileSystem.lstatSync(element);
+      return trustedPosixPath(element, fileSystem);
+    } catch (error) {
+      if (error.code !== 'ENOENT') return false;
+      const parent = path.posix.dirname(element);
+      if (parent === element) return false;
+      element = parent;
+    }
+  }
+}
 
 function versionParts(value) {
   const match = typeof value === 'string' && /^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-.+)?$/.exec(value.trim());
@@ -35,13 +132,13 @@ function isNewer(candidate, current) {
 }
 
 // Open a file in the updates folder without following a link at its name.
-function openPlain(file) {
-  const before = fs.lstatSync(file);
+function openPlain(file, fileSystem = fs) {
+  const before = fileSystem.lstatSync(file);
   if (!before.isFile()) throw new Error('The staged update is not a plain file.');
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-  const after = fs.fstatSync(fd);
+  const fd = fileSystem.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  const after = fileSystem.fstatSync(fd);
   if (!after.isFile() || after.ino !== before.ino || after.dev !== before.dev) {
-    fs.closeSync(fd); throw new Error('The staged update changed while it was read.');
+    fileSystem.closeSync(fd); throw new Error('The staged update changed while it was read.');
   }
   return { fd, size: after.size };
 }
@@ -173,14 +270,43 @@ function trustedLocalAppData(value) {
 // local on Windows: a folder of its own (not the roaming fallback) whose real
 // path is drive-absolute. A junction to a UNC share resolves to \\server\...
 // and fails, so in-place updates stay off. macOS and Linux keep one root.
-function machineFolderLocal({ platform, machineDirectory, dataDirectory }) {
+function machineFolderLocal({ platform, machineDirectory, dataDirectory, fileSystem = fs }) {
+  if (platform === 'linux') return trustedPosixPath(machineDirectory, fileSystem);
   if (platform !== 'win32') return true;
   return machineDirectory !== dataDirectory && !!trustedLocalAppData(machineDirectory);
 }
 
-function machineDataRoot({ platform, dataDirectory, localAppData, folder, customDataFolder = false }) {
+// The XDG data folder ($XDG_DATA_HOME, else ~/.local/share), or null. The
+// XDG Base Directory specification ignores a relative $XDG_DATA_HOME; one
+// with '..' segments is ignored too.
+function linuxDataHome(xdgDataHome, home) {
+  if (typeof xdgDataHome === 'string' && path.posix.isAbsolute(xdgDataHome) &&
+      !xdgDataHome.split('/').includes('..')) return xdgDataHome;
+  if (typeof home === 'string' && path.posix.isAbsolute(home) && !home.split('/').includes('..')) {
+    return path.posix.join(home, '.local', 'share');
+  }
+  return null;
+}
+
+// On Linux the default data folder is Electron's appData ($XDG_CONFIG_HOME,
+// else ~/.config); the folders the app executes files from (updates, tools,
+// runtime) live in the XDG data folder instead, as they move to the
+// machine-local folder on Windows. A custom MYFLAMES_DESKTOP_DATA root keeps
+// them under itself, covered by the owner and mode checks as on macOS.
+function machineDataRoot({ platform, dataDirectory, localAppData, folder, customDataFolder = false, xdgDataHome, home, fileSystem = fs }) {
   const local = trustedLocalAppData(localAppData);
   if (platform === 'win32' && !customDataFolder && local) return path.join(local, folder);
+  if (platform === 'linux' && !customDataFolder) {
+    const userHome = home === undefined ? os.homedir() : home;
+    const data = linuxDataHome(xdgDataHome === undefined ? process.env.XDG_DATA_HOME : xdgDataHome, userHome);
+    for (const candidate of [data, linuxDataHome(null, userHome)]) {
+      if (candidate) {
+        const root = path.posix.join(candidate, folder);
+        if (trustedDataPath(root, fileSystem)) return root;
+      }
+    }
+  }
+  // appData/custom roots are checked by machineFolderLocal before an update.
   return dataDirectory;
 }
 
@@ -189,8 +315,10 @@ function machineDataRoot({ platform, dataDirectory, localAppData, folder, custom
 // other users, and its owner cannot be checked here: no silent installs then.
 // A copy installed from the Microsoft Store (Electron's process.windowsStore)
 // is updated by the Store; the GitHub installer would add a second copy.
+// On Linux only an AppImage replaces itself (installKind from
+// install-kind.cjs; appImageProblem is appImageTarget's refusal, or null).
 function unsupportedReason({ platform, packaged, inApplications, bundleWritable, customDataFolder = false,
-  machineLocal = true, windowsStore = false }) {
+  machineLocal = true, windowsStore = false, installKind = null, appImageProblem = null }) {
   if (!packaged) return 'Development builds do not update in place.';
   if (platform === 'darwin') {
     if (!inApplications) return 'Move myflames to the Applications folder to update it in place.';
@@ -202,6 +330,12 @@ function unsupportedReason({ platform, packaged, inApplications, bundleWritable,
     if (customDataFolder) return 'myflames does not update in place when MYFLAMES_DESKTOP_DATA chooses its data folder.';
     if (!machineLocal) return 'myflames does not update in place without a local %LOCALAPPDATA% folder.';
     return null;
+  }
+  if (platform === 'linux') {
+    // No trailing period: the page shows the address as it is.
+    if (installKind === 'package') return 'Installed from a .deb or .rpm package: download the new version from ' + RELEASES_PAGE;
+    if (installKind === 'appimage') return !machineLocal ? UNTRUSTED_DATA : appImageProblem || null;
+    if (installKind === 'dev') return 'Development builds do not update in place.';
   }
   return 'This system does not update in place.';
 }
@@ -300,5 +434,110 @@ function launchWindowsInstaller(file, relaunch, run = spawn) {
   return child;
 }
 
-module.exports = { MANIFEST, FILE_NAME, isNewer, checkFolder, readManifest, verifyStaged, removeStale, purgeLegacy, machineDataRoot, trustedLocalAppData, machineFolderLocal,
-  unsupportedReason, isWorkspaceSender, serveOnce, prepareMac, windowsInstallerArgs, launchWindowsInstaller };
+// The AppImage this copy runs from, as the AppImage runtime names it in
+// APPIMAGE, when myflames may replace it: a plain *.AppImage file (never a
+// link, which would be replaced by a file instead of updating what it points
+// to) in a plain folder this user can write. Throws the reason otherwise.
+function appImageTarget(env = process.env, fileSystem = fs, execPath = process.execPath) {
+  const file = env && env.APPIMAGE;
+  const missing = 'myflames cannot find the AppImage it runs from.';
+  if (typeof file !== 'string' || !path.posix.isAbsolute(file) || !path.posix.basename(file).endsWith('.AppImage')) throw new Error(missing);
+  let info;
+  try { info = fileSystem.lstatSync(file); } catch { throw new Error(missing); }
+  if (info.isSymbolicLink()) {
+    throw new Error('myflames was started through a link to its AppImage, so it does not replace it: download the new version from ' + RELEASES_PAGE);
+  }
+  if (!info.isFile()) throw new Error(missing);
+  const dir = path.posix.dirname(file);
+  let folder;
+  try { folder = fileSystem.lstatSync(dir); } catch { throw new Error(missing); }
+  if (folder.isSymbolicLink() || !folder.isDirectory()) throw new Error('myflames cannot replace its AppImage in this folder.');
+  try { fileSystem.accessSync(dir, fs.constants.W_OK); }
+  catch { throw new Error('myflames cannot replace its AppImage: its folder is not writable. Download the new version from ' + RELEASES_PAGE); }
+  // Required here, not at the top: install-kind.cjs ships only in the Linux
+  // packages (electron-builder linux.files), and this runs only on Linux.
+  const { installKind } = require('./install-kind.cjs');
+  if (installKind({ platform: 'linux', env, isPackaged: true, fs: fileSystem, execPath }) !== 'appimage') {
+    throw new Error('myflames cannot find the AppImage it runs from: APPDIR does not contain this executable.');
+  }
+  if (!trustedPosixPath(file, fileSystem)) throw new Error(UNTRUSTED_APPIMAGE);
+  return { file, dir, ino: info.ino, dev: info.dev };
+}
+
+// Replace the running AppImage with the verified staged one: checked again
+// (record, platform, newer version, size and SHA-256), copied to a new file
+// in the AppImage's own folder (so the rename stays on one filesystem) while
+// the copied bytes are hashed once more, synced, made executable, then
+// renamed over APPIMAGE. Nothing is changed when any check fails. *version*
+// is the version the person chose to install.
+function replaceAppImage({ folder, currentVersion, version, env = process.env, fileSystem = fs, execPath = process.execPath }) {
+  const target = appImageTarget(env, fileSystem, execPath);
+  if (!trustedPosixPath(folder, fileSystem)) throw new Error(UNTRUSTED_DATA);
+  const staged = verifyStaged(folder, currentVersion, 'linux');
+  if (version !== undefined && staged.version !== version) throw new Error('The downloaded update changed. Check for updates again.');
+  const temporary = path.posix.join(target.dir, '.' + path.posix.basename(target.file) + '.' + crypto.randomBytes(8).toString('hex') + '.part');
+  const { fd: source, size } = openPlain(staged.file, fileSystem);
+  let output = null, created = false, installed;
+  try {
+    if (size !== staged.size) throw new Error('The downloaded update has the wrong size.');
+    output = fileSystem.openSync(temporary,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
+    created = true;
+    const hash = crypto.createHash('sha256');
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let position = 0, read;
+    while ((read = fileSystem.readSync(source, buffer, 0, buffer.length, position)) > 0) {
+      hash.update(buffer.subarray(0, read));
+      let offset = 0;
+      while (offset < read) offset += fileSystem.writeSync(output, buffer, offset, read - offset);
+      position += read;
+    }
+    if (position !== staged.size || hash.digest('hex') !== staged.sha256) throw new Error('The downloaded update does not match its checksum.');
+    fileSystem.fsyncSync(output);
+    fileSystem.fchmodSync(output, 0o755);
+    const written = fileSystem.fstatSync(output);
+    fileSystem.closeSync(output); output = null;
+    const now = appImageTarget(env, fileSystem, execPath);
+    if (now.file !== target.file || now.ino !== target.ino || now.dev !== target.dev) {
+      throw new Error('The AppImage changed while the update was written, so it was not replaced.');
+    }
+    const pending = fileSystem.lstatSync(temporary);
+    if (pending.isSymbolicLink() || !pending.isFile() || pending.ino !== written.ino || pending.dev !== written.dev) {
+      throw new Error('The AppImage update changed while it was written, so it was not installed.');
+    }
+    fileSystem.renameSync(temporary, target.file);
+    created = false;
+    installed = fileSystem.lstatSync(target.file);
+    if (installed.isSymbolicLink() || !installed.isFile() || installed.ino !== written.ino || installed.dev !== written.dev) {
+      throw new Error('The AppImage changed after it was replaced, so it will not be relaunched.');
+    }
+  } catch (error) {
+    if (output !== null) { try { fileSystem.closeSync(output); } catch { /* closing */ } }
+    if (created) { try { fileSystem.unlinkSync(temporary); } catch { /* already gone */ } }
+    if (error && typeof error.code === 'string') throw new Error('myflames could not replace its AppImage (' + error.code + ').');
+    throw error;
+  } finally {
+    fileSystem.closeSync(source);
+  }
+  // The rename itself is durable once the folder is synced; best effort.
+  try { const dirFd = fileSystem.openSync(target.dir, 'r'); try { fileSystem.fsyncSync(dirFd); } finally { fileSystem.closeSync(dirFd); } } catch { /* synced by the kernel later */ }
+  return { file: target.file, version: staged.version, dev: installed.dev, ino: installed.ino };
+}
+
+// The new AppImage starts with this copy's environment minus what the
+// AppImage runtime set for it; the new runtime sets those for itself.
+function appImageEnvironment(env = process.env) {
+  const copy = { ...env };
+  for (const key of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']) delete copy[key];
+  return copy;
+}
+// Start the replaced AppImage: argv only, no shell, no added Chromium switches.
+function launchAppImage(file, run = spawn, env = process.env) {
+  const child = run(file, [], { cwd: path.posix.dirname(file), detached: true, stdio: 'ignore', shell: false, env: appImageEnvironment(env) });
+  child.unref();
+  return child;
+}
+
+module.exports = { MANIFEST, FILE_NAME, RELEASES_PAGE, isNewer, checkFolder, readManifest, verifyStaged, removeStale, purgeLegacy, machineDataRoot, trustedLocalAppData, machineFolderLocal,
+  unsupportedReason, isWorkspaceSender, serveOnce, prepareMac, windowsInstallerArgs, launchWindowsInstaller,
+  trustedPosixPath, appImageTarget, replaceAppImage, appImageEnvironment, launchAppImage };

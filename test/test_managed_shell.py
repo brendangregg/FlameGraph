@@ -39,6 +39,7 @@ _REAL_CHECK_BINARY = shell._check_binary
 REAL_ARCHIVE_ROOTS = {
     'darwin-arm64': 'mysql-shell-9.7.0-macos15-arm64',
     'darwin-x64': 'mysql-shell-9.7.0-macos15-x86-64bit',
+    'linux-x64': 'mysql-shell-9.7.0-linux-glibc2.28-x86-64bit',
     'win32-x64': 'mysql-shell-9.7.0-windows-x86-64bit',
 }
 
@@ -302,6 +303,18 @@ class ManagedShellTests(unittest.TestCase):
         self.assertTrue(any(isinstance(h, shell._ShellRedirectHandler) for h in handlers))
         self.assertEqual(next(h for h in handlers if isinstance(h, urllib.request.ProxyHandler)).proxies, {})
 
+    def test_linux_tar_happy_path_and_sibling_symlink(self):
+        self.configure('linux-x64', extras=[('sym', 'lib/mysqlsh/libssl.so', 'libssl.so.3'),
+                                            ('file', 'lib/mysqlsh/libssl.so.3', b'linux-ssl')])
+        result = self.finish()
+        self.assertEqual(result['state'], 'done', result)
+        target = Path(shell.installed_bin_dir()).parent
+        self.assertEqual((target / 'lib/mysqlsh/libssl.so').read_bytes(), b'linux-ssl')
+        self.assertEqual((target / 'bin/mysqlsh').stat().st_mode & 0o777, 0o755)
+        self.assertEqual(json.loads((target / 'myflames-shell.json').read_text())['platform'], 'linux-x64')
+        self.probe.assert_called_once()
+        self.exec.assert_not_called()
+
     def test_zip_happy_path(self):
         self.configure('win32-x64')
         self.assertEqual(self.finish()['state'], 'done')
@@ -329,7 +342,7 @@ class ManagedShellTests(unittest.TestCase):
                                self.lock['archives']['win32-x64']['root'], True)
 
     def test_wrong_hash_before_archive_reader_or_staging(self):
-        for key in ('darwin-arm64', 'win32-x64'):
+        for key in ('darwin-arm64', 'linux-x64', 'win32-x64'):
             with self.subTest(key=key):
                 self.configure(key)
                 self.lock['archives'][key]['sha256'] = '0' * 64
@@ -340,7 +353,7 @@ class ManagedShellTests(unittest.TestCase):
                     stage.assert_not_called()
 
     def test_both_truncated_forms(self):
-        for key in ('darwin-arm64', 'win32-x64'):
+        for key in ('darwin-arm64', 'linux-x64', 'win32-x64'):
             for declared in ('exact', None):
                 with self.subTest(key=key, content_length=declared):
                     entry = self.configure(key, declared=declared)
@@ -362,7 +375,7 @@ class ManagedShellTests(unittest.TestCase):
                  '@C:evil.exe', '@other-root/bin/mysqlsh', 'bin/../evil', 'bin//evil',
                  'bin/CON.txt', 'bin/NUL', 'bin/evil.', 'bin/evil ', 'bin/COM1.log',
                  'bin/evil\x01', 'bin/evil\x7f', 'bin/x:stream', 'bin/./evil']
-        for key in ('darwin-arm64', 'win32-x64'):
+        for key in ('darwin-arm64', 'linux-x64', 'win32-x64'):
             for name in names:
                 with self.subTest(key=key, name=name):
                     self.configure(key, [('file', name, b'evil')])
@@ -385,10 +398,11 @@ class ManagedShellTests(unittest.TestCase):
                   [('sym', 'lib/mysqlsh/dangling', 'missing')],
                   [('sym', 'lib/mysqlsh/nul', '')],
                   [('fifo', 'lib/fifo', b'')] ]
-        for extras in cases:
-            with self.subTest(extras=extras):
-                self.configure(extras=extras)
-                self.assert_refused()
+        for key in ('darwin-arm64', 'linux-x64'):
+            for extras in cases:
+                with self.subTest(key=key, extras=extras):
+                    self.configure(key, extras=extras)
+                    self.assert_refused()
 
     def test_zip_symlink(self):
         self.configure('win32-x64', [('sym', 'bin/evil.dll', 'python313.dll')])
@@ -498,7 +512,7 @@ class ManagedShellTests(unittest.TestCase):
 
     def test_entry_and_expanded_byte_caps(self):
         for limit, value in (('MAX_EXTRACTED_FILES', 3), ('MAX_EXTRACTED_BYTES', 5)):
-            for key in ('darwin-arm64', 'win32-x64'):
+            for key in ('darwin-arm64', 'linux-x64', 'win32-x64'):
                 with self.subTest(limit=limit, key=key):
                     self.configure(key)
                     with patch.object(shell, limit, value):
@@ -511,7 +525,7 @@ class ManagedShellTests(unittest.TestCase):
         self.assertEqual(self.response.read_count, 0)
 
     def test_binary_gate_refuses_wrong_architecture_before_probe(self):
-        for key in ('darwin-arm64', 'win32-x64'):
+        for key in ('darwin-arm64', 'linux-x64', 'win32-x64'):
             with self.subTest(key=key):
                 self.configure(key)
                 self.binary_check.side_effect = _REAL_CHECK_BINARY
@@ -634,7 +648,7 @@ class ManagedShellTests(unittest.TestCase):
                 self.assert_refused()
 
     def test_implicit_ancestor_aliases_refuse_and_remove_stage(self):
-        for key in ('darwin-arm64', 'win32-x64'):
+        for key in ('darwin-arm64', 'linux-x64', 'win32-x64'):
             for first, alias in (('Foo', 'foo'), ('\u00e9', 'e\u0301')):
                 for explicit_directory in (False, True):
                     extras = [('file', 'lib/' + first + '/a', b'a')]
@@ -1514,6 +1528,8 @@ class ProbeTests(unittest.TestCase):
 class LockAndBinaryTests(unittest.TestCase):
     def test_shipped_lock_and_all_field_validation(self):
         original = shell.load_lock()
+        self.assertEqual(set(original['archives']), set(shell.PLATFORMS))
+        self.assertEqual(original['archives']['linux-x64']['root'], 'mysql-shell-9.7.0-linux-glibc2.28-x86-64bit')
         self.assertEqual(original['archives']['win32-x64']['size'], 200100890)
         changes = [('schema_version', 'wrong'), ('version', '../9.7.0'), ('product', 'evil'),
                    ('signing_key', 'A' * 40), ('license_url', 'https://evil.example/'),
@@ -1541,6 +1557,14 @@ class LockAndBinaryTests(unittest.TestCase):
                 lock['archives']['darwin-arm64'][field] = value
                 with self.assertRaises(shell.Refused):
                     shell.validate_lock(lock)
+        for field, value in (('root', 'mysql-shell-9.7.0-macos15-arm64'),
+                             ('root', 'mysql-shell-9.7.0-linux-glibc2.28-arm64'),
+                             ('url', original['archives']['linux-x64']['url'].replace('.tar.gz', '.zip'))):
+            with self.subTest(linux_field=field, value=value):
+                lock = copy.deepcopy(original)
+                lock['archives']['linux-x64'][field] = value
+                with self.assertRaises(shell.Refused):
+                    shell.validate_lock(lock)
 
     def test_license_and_download_links_must_stay_on_allowed_https_hosts(self):
         original = shell.load_lock()
@@ -1556,7 +1580,9 @@ class LockAndBinaryTests(unittest.TestCase):
 
     def test_host_mapping(self):
         for system, machine, expected in [('darwin', 'arm64', 'darwin-arm64'), ('darwin', 'x86_64', 'darwin-x64'),
-                ('win32', 'AMD64', 'win32-x64'), ('win32', 'ARM64', None), ('linux', 'x86_64', None)]:
+                ('win32', 'AMD64', 'win32-x64'), ('win32', 'ARM64', None),
+                ('linux', 'x86_64', 'linux-x64'), ('linux', 'amd64', 'linux-x64'),
+                ('linux', 'aarch64', None), ('linux', 'arm64', None)]:
             with self.subTest(system=system, machine=machine), patch.object(shell.sys, 'platform', system), patch.object(shell.platform, 'machine', return_value=machine):
                 self.assertEqual(shell.host_platform(), expected)
 
@@ -1568,6 +1594,28 @@ class LockAndBinaryTests(unittest.TestCase):
                 shell._check_binary(str(binary), key)
                 with self.assertRaises(shell.Refused):
                     shell._check_binary(str(binary), 'darwin-x64' if key.endswith('arm64') else 'darwin-arm64')
+                with self.assertRaises(shell.Refused):
+                    shell._check_binary(str(binary), 'linux-x64')
+            for e_type in (2, 3):
+                elf_header = bytearray(64)
+                elf_header[0:7] = b'\x7fELF\x02\x01\x01'
+                struct.pack_into('<HH', elf_header, 16, e_type, 0x3e)
+                binary.write_bytes(bytes(elf_header))
+                shell._check_binary(str(binary), 'linux-x64')
+                with self.assertRaises(shell.Refused):
+                    shell._check_binary(str(binary), 'darwin-x64')
+            for offset, value in ((4, 1), (5, 2), (16, 1), (18, 0xb7), (18, 0x03)):
+                broken = bytearray(elf_header)
+                if offset < 16:
+                    broken[offset] = value
+                else:
+                    struct.pack_into('<H', broken, offset, value)
+                binary.write_bytes(bytes(broken))
+                with self.assertRaises(shell.Refused):
+                    shell._check_binary(str(binary), 'linux-x64')
+            binary.write_bytes(b'\x7fELF\x02\x01\x01')
+            with self.assertRaises(shell.Refused):
+                shell._check_binary(str(binary), 'linux-x64')
             exe = Path(temp) / 'mysqlsh.exe'
             header = bytearray(128)
             header[:2] = b'MZ'

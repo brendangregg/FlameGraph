@@ -160,9 +160,26 @@ test('on Windows the updates and tools folders are machine-local, never the roam
   assert.equal(updater.machineDataRoot({ platform: 'win32', dataDirectory: roaming, localAppData: local, folder: 'myflames-desktop', customDataFolder: true }), roaming);
   // Without a machine-local folder the roaming root is the fallback, not a made-up path.
   assert.equal(updater.machineDataRoot({ platform: 'win32', dataDirectory: roaming, localAppData: '', folder: 'myflames-desktop' }), roaming);
-  for (const platform of ['darwin', 'linux']) {
+  for (const platform of ['darwin']) {
     assert.equal(updater.machineDataRoot({ platform, dataDirectory: '/data/myflames-desktop', localAppData: '/local', folder: 'myflames-desktop' }), '/data/myflames-desktop', platform);
   }
+});
+
+test('on Linux the updates and tools folders live in the XDG data folder', () => {
+  const config = '/home/dba/.config/myflames-desktop';
+  const fileSystem = { realpathSync: file => file,
+    lstatSync: () => ({ uid: 0, mode: 0o755, isSymbolicLink: () => false, isDirectory: () => true }) };
+  const base = { platform: 'linux', dataDirectory: config, localAppData: null, folder: 'myflames-desktop', home: '/home/dba', fileSystem };
+  assert.equal(updater.machineDataRoot({ ...base, xdgDataHome: '/srv/xdg' }), '/srv/xdg/myflames-desktop');
+  // Unset, empty, relative or '..' values fall back to ~/.local/share (XDG Base Directory).
+  for (const xdgDataHome of ['', 'relative/share', '/srv/../etc', null]) {
+    assert.equal(updater.machineDataRoot({ ...base, xdgDataHome }), '/home/dba/.local/share/myflames-desktop', String(xdgDataHome));
+  }
+  // A custom MYFLAMES_DESKTOP_DATA root keeps everything under itself, as on macOS.
+  assert.equal(updater.machineDataRoot({ ...base, xdgDataHome: '/srv/xdg', customDataFolder: true }), config);
+  // No usable home and no XDG folder: the one data root, never a made-up path.
+  assert.equal(updater.machineDataRoot({ ...base, xdgDataHome: '', home: '' }), config);
+  assert.equal(updater.machineFolderLocal({ platform: 'linux', machineDirectory: '/srv/xdg/myflames-desktop', dataDirectory: config, fileSystem }), true);
 });
 
 test('a staged installer left in the old roaming updates folder is deleted, never read or run', () => {
@@ -362,4 +379,157 @@ test('a result after the page stopped waiting is still followed (Codex review C3
   await assert.rejects(updater.prepareMac(failing, staged, { lifetime: 30, cap: 2000, onLate: () => { late += 1; } }), /too long/);
   assert.doesNotThrow(() => failing.emit('error', new Error('late failure')));
   assert.equal(late, 1, 'a late error never marks the update ready');
+});
+
+// Linux: only an AppImage install replaces itself; .deb and .rpm show the release page.
+const { installKind } = require('../install-kind.cjs');
+const newBytes = Buffer.from('new AppImage bytes');
+const newDigest = crypto.createHash('sha256').update(newBytes).digest('hex');
+const APPIMAGE_NAME = 'myflames-3.4.0-linux-x64.AppImage';
+function stageLinux(dir, overrides = {}, name = APPIMAGE_NAME, content = newBytes) {
+  const record = { schema_version: 'staged-update-1.0', version: '3.4.0', platform: 'linux', file: name,
+    size: content.length, sha256: crypto.createHash('sha256').update(content).digest('hex'), staged_at: '2026-12-18T12:00:00Z', ...overrides };
+  fs.writeFileSync(path.join(dir, name), content);
+  fs.writeFileSync(path.join(dir, updater.MANIFEST), JSON.stringify(record));
+  return path.join(dir, name);
+}
+// The running AppImage, in a folder of its own.
+function installedAppImage() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'myflames-appimage-'));
+  const file = path.join(dir, 'myflames.AppImage');
+  fs.writeFileSync(file, 'old AppImage bytes', { mode: 0o755 });
+  return { dir, file, env: { APPIMAGE: file, APPDIR: path.dirname(fs.realpathSync(process.execPath)), HOME: '/home/dba' } };
+}
+function untouched(target) {
+  assert.equal(fs.readFileSync(target.file, 'utf8'), 'old AppImage bytes');
+  assert.deepEqual(fs.readdirSync(target.dir), ['myflames.AppImage'], 'no temporary file is left behind');
+}
+
+test('a Linux AppImage record is accepted; packages, other architectures and other platforms are not', () => {
+  const dir = folder();
+  const file = stageLinux(dir);
+  assert.deepEqual(updater.verifyStaged(dir, '3.3.3', 'linux'), { version: '3.4.0', file, size: newBytes.length, sha256: newDigest });
+  assert.throws(() => updater.verifyStaged(dir, '3.3.3', 'darwin'), /not valid/);
+  assert.throws(() => updater.verifyStaged(dir, '3.3.3', 'win32'), /not valid/);
+  for (const name of ['myflames-3.4.0-linux-x64.deb', 'myflames-3.4.0-linux-x64.rpm', 'myflames-3.4.0-linux-arm64.AppImage',
+    'myflames-3.4.0-macos-arm64.zip', 'myflames-3.4.0-windows-x64-setup.exe']) {
+    const other = folder();
+    stageLinux(other, {}, name);
+    assert.throws(() => updater.readManifest(other, 'linux'), /not valid/, name);
+  }
+  const versionBound = folder();
+  stageLinux(versionBound, { version: '3.5.0' });
+  assert.throws(() => updater.readManifest(versionBound, 'linux'), /not valid/);
+  assert.match(APPIMAGE_NAME, updater.FILE_NAME);
+  // The macOS and Windows names keep matching.
+  assert.match('myflames-3.4.0-macos-arm64.zip', updater.FILE_NAME);
+  assert.match('myflames-3.4.0-windows-x64-setup.exe', updater.FILE_NAME);
+});
+
+test('an installed AppImage update is cleaned up at start like the other platforms', () => {
+  const dir = folder();
+  stageLinux(dir);
+  assert.equal(updater.removeStale(dir, '3.4.0', 'linux'), true);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('the install kind follows APPIMAGE, packaging and the platform', () => {
+  const target = installedAppImage();
+  assert.equal(installKind({ platform: 'linux', env: target.env, isPackaged: true, fs }), 'appimage');
+  assert.equal(installKind({ platform: 'linux', env: target.env, isPackaged: false, fs }), 'dev');
+  assert.equal(installKind({ platform: 'linux', env: {}, isPackaged: true, fs }), 'package');
+  assert.equal(installKind({ platform: 'linux', env: { APPIMAGE: 'myflames.AppImage' }, isPackaged: true, fs }), 'package');
+  assert.equal(installKind({ platform: 'linux', env: { APPIMAGE: path.join(target.dir, 'missing.AppImage') }, isPackaged: true, fs }), 'package');
+  assert.equal(installKind({ platform: 'linux', env: { APPIMAGE: target.dir + '.AppImage' }, isPackaged: true, fs }), 'package');
+  const renamed = path.join(target.dir, 'myflames.bin');
+  fs.writeFileSync(renamed, 'x');
+  assert.equal(installKind({ platform: 'linux', env: { APPIMAGE: renamed }, isPackaged: true, fs }), 'package');
+  // Off Linux there is no install kind (install-kind.cjs); main.cjs asks only on Linux.
+  assert.equal(installKind({ platform: 'darwin', env: target.env, isPackaged: true, fs }), null);
+});
+
+test('on Linux a .deb or .rpm install points to the release page; only an AppImage updates in place', () => {
+  const base = { platform: 'linux', packaged: true };
+  const pkg = updater.unsupportedReason({ ...base, installKind: 'package' });
+  assert.match(pkg, /^Installed from a \.deb or \.rpm package: download the new version from /);
+  assert.ok(pkg.endsWith(updater.RELEASES_PAGE));
+  assert.equal(updater.RELEASES_PAGE, 'https://github.com/vgrippa/myflames/releases/latest');
+  assert.equal(updater.unsupportedReason({ ...base, installKind: 'appimage' }), null);
+  assert.equal(updater.unsupportedReason({ ...base, installKind: 'appimage', appImageProblem: 'not writable' }), 'not writable');
+  assert.match(updater.unsupportedReason({ ...base, installKind: 'dev' }), /Development builds/);
+  assert.match(updater.unsupportedReason({ ...base, packaged: false, installKind: 'appimage' }), /Development builds/);
+  assert.match(updater.unsupportedReason(base), /does not update in place/);
+  // The install kind never changes macOS or Windows.
+  assert.equal(updater.unsupportedReason({ platform: 'win32', packaged: true, installKind: 'package' }), null);
+  assert.equal(updater.unsupportedReason({ platform: 'darwin', packaged: true, inApplications: true, bundleWritable: true, installKind: 'package' }), null);
+});
+
+test('the AppImage is replaced atomically by the verified update, executable, with nothing left over', { skip: process.platform === 'win32' }, () => {
+  const dir = folder();
+  stageLinux(dir);
+  const target = installedAppImage();
+  const before = fs.statSync(target.file).ino;
+  const installed = updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: target.env });
+  const identity = fs.lstatSync(target.file);
+  assert.deepEqual(installed, { file: target.file, version: '3.4.0', dev: identity.dev, ino: identity.ino });
+  assert.deepEqual(fs.readFileSync(target.file), newBytes);
+  assert.equal(fs.statSync(target.file).mode & 0o777, 0o755);
+  assert.notEqual(fs.statSync(target.file).ino, before, 'renamed over, not written in place');
+  assert.deepEqual(fs.readdirSync(target.dir), ['myflames.AppImage']);
+});
+
+test('the AppImage is never replaced from a folder it cannot write, through a link, or by a changed update', { skip: process.platform === 'win32' }, () => {
+  const dir = folder();
+  stageLinux(dir);
+  // A folder that is not writable (injected fs).
+  let target = installedAppImage();
+  const readOnly = { ...fs, accessSync(file, mode) { if (file === target.dir) { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; } return fs.accessSync(file, mode); } };
+  assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: target.env, fileSystem: readOnly }), /not writable/);
+  untouched(target);
+  assert.throws(() => updater.appImageTarget(target.env, readOnly), /not writable/);
+  // APPIMAGE names a link to the real file.
+  target = installedAppImage();
+  const link = path.join(target.dir, 'link.AppImage');
+  fs.symlinkSync(target.file, link);
+  assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: { ...target.env, APPIMAGE: link } }), /link/);
+  assert.equal(fs.readFileSync(target.file, 'utf8'), 'old AppImage bytes');
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  fs.unlinkSync(link);
+  untouched(target);
+  // APPIMAGE missing, relative or not an AppImage name.
+  for (const APPIMAGE of [undefined, 'myflames.AppImage', path.join(target.dir, 'gone.AppImage'), target.dir]) {
+    assert.throws(() => updater.appImageTarget({ APPIMAGE }), /cannot find/, String(APPIMAGE));
+  }
+  // A version other than the one chosen, an update that is not newer, a bad checksum.
+  assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.5.0', env: target.env }), /changed/);
+  assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.4.0', version: '3.4.0', env: target.env }), /not newer/);
+  const bad = folder();
+  stageLinux(bad, { sha256: 'f'.repeat(64) });
+  assert.throws(() => updater.replaceAppImage({ folder: bad, currentVersion: '3.3.3', version: '3.4.0', env: target.env }), /checksum/);
+  untouched(target);
+  // Bytes that change after verification fail the second hash (injected fs).
+  const tampered = { ...fs, readSync(fd, buffer, offset, length, position) {
+    const read = fs.readSync(fd, buffer, offset, length, position); if (read > 0) buffer[offset] ^= 0xff; return read; } };
+  assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: target.env, fileSystem: tampered }), /checksum/);
+  untouched(target);
+  // A failed rename (another filesystem, a full disk) leaves the old AppImage and no temporary file.
+  const noRename = { ...fs, renameSync() { const e = new Error('EXDEV'); e.code = 'EXDEV'; throw e; } };
+  assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: target.env, fileSystem: noRename }), /could not replace its AppImage \(EXDEV\)/);
+  untouched(target);
+  // The AppImage swapped for another file while the update was written.
+  const swapped = { ...fs, fchmodSync(fd, mode) { fs.fchmodSync(fd, mode); fs.renameSync(target.file, target.file + '.moved'); fs.writeFileSync(target.file, 'old AppImage bytes'); } };
+  assert.throws(() => updater.replaceAppImage({ folder: dir, currentVersion: '3.3.3', version: '3.4.0', env: target.env, fileSystem: swapped }), /changed while/);
+  fs.unlinkSync(target.file + '.moved');
+  untouched(target);
+});
+
+test('the new AppImage starts with argv only, no shell and no sandbox switches', () => {
+  const calls = [];
+  const env = { APPIMAGE: '/home/dba/Apps/myflames.AppImage', APPDIR: '/tmp/.mount_x', ARGV0: 'x', OWD: '/home/dba', HOME: '/home/dba', PATH: '/usr/bin' };
+  const child = updater.launchAppImage('/home/dba/Apps/myflames.AppImage', (...args) => { calls.push(args); return { unref() { calls.push('unref'); } }; }, env);
+  assert.ok(child);
+  assert.deepEqual(calls[0], ['/home/dba/Apps/myflames.AppImage', [],
+    { cwd: '/home/dba/Apps', detached: true, stdio: 'ignore', shell: false, env: { HOME: '/home/dba', PATH: '/usr/bin' } }]);
+  assert.equal(calls[1], 'unref');
+  assert.ok(!JSON.stringify(calls).includes('no-sandbox'));
 });
