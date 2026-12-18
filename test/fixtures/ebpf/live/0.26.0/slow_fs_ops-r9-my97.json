@@ -6,7 +6,7 @@
   "kill_budget_s": 25,
   "pid": 1644,
   "requested_seconds": 10,
-  "seconds": 12,
+  "seconds": 13,
   "server_version": "9.7.4",
   "vm": "r9-my97"
 }

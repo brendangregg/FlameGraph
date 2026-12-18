@@ -6,7 +6,7 @@
   "kill_budget_s": 25,
   "pid": 490,
   "requested_seconds": 10,
-  "seconds": 11,
+  "seconds": 15,
   "server_version": "8.4.13-13",
   "vm": "deb12-ps84"
 }

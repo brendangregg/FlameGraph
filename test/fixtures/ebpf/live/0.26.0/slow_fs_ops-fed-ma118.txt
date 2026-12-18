@@ -1,64 +1,10 @@
-stdin:7:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_r[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:21:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_w[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:35:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_f[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:7:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_r[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:21:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_w[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:35:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_f[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:7:10-15: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_r[tid]) / 1000;
-         ~~~~~
-stdin:7:18-28: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_r[tid]) / 1000;
-                 ~~~~~~~~~~
-stdin:21:10-15: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_w[tid]) / 1000;
-         ~~~~~
-stdin:21:18-28: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_w[tid]) / 1000;
-                 ~~~~~~~~~~
-stdin:35:10-15: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_f[tid]) / 1000;
-         ~~~~~
-stdin:35:18-28: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_f[tid]) / 1000;
-                 ~~~~~~~~~~
-stdin:11:3-22: WARNING: Return value discarded.
+stdin:6:3-22: WARNING: Return value discarded.
   delete(@ts_r, tid);
   ~~~~~~~~~~~~~~~~~~~
-stdin:12:3-22: WARNING: Return value discarded.
-  delete(@fn_r, tid);
-  ~~~~~~~~~~~~~~~~~~~
-stdin:13:3-21: WARNING: Return value discarded.
-  delete(@dn_r, tid);
-  ~~~~~~~~~~~~~~~~~~
-stdin:25:3-22: WARNING: Return value discarded.
+stdin:29:3-22: WARNING: Return value discarded.
   delete(@ts_w, tid);
   ~~~~~~~~~~~~~~~~~~~
-stdin:26:3-22: WARNING: Return value discarded.
-  delete(@fn_w, tid);
-  ~~~~~~~~~~~~~~~~~~~
-stdin:27:3-21: WARNING: Return value discarded.
-  delete(@dn_w, tid);
-  ~~~~~~~~~~~~~~~~~~
-stdin:39:3-22: WARNING: Return value discarded.
+stdin:52:3-22: WARNING: Return value discarded.
   delete(@ts_f, tid);
   ~~~~~~~~~~~~~~~~~~~
-stdin:40:3-22: WARNING: Return value discarded.
-  delete(@fn_f, tid);
-  ~~~~~~~~~~~~~~~~~~~
-stdin:41:3-21: WARNING: Return value discarded.
-  delete(@dn_f, tid);
-  ~~~~~~~~~~~~~~~~~~
 {"type": "attached_probes", "count": 7, "data": {"probes": 7}}

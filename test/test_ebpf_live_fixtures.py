@@ -1,10 +1,10 @@
-"""Live recordings captured on the Linux VM lab (lane L, 2026-12-18) through ebpf_catalog.parse.
+"""Live recordings captured on the Linux VM lab (lane L, rerecorded by LIVE2, 2026-12-18) through ebpf_catalog.parse.
 
 Every fixture under test/fixtures/ebpf/live/<bpftrace version>/ is the raw merged stdout and stderr of
 `timeout -s INT -k KB (N+KB) sudo -n -- bpftrace -f json -` run as user ops with sysbench oltp_read_write loading the
 server (scripts/lab/linux/scenarios/ebpf-catalog.sh), next to a JSON header (vm, kernel, server version, entry, exit
 code, seconds). KNOWN_ERRORS lists the recordings whose parse is an error today; each is a recorded product finding
-(lane L report; raw evidence in local/ebpf-1218/lab/). When a fix lands, the entry moves out of KNOWN_ERRORS and the generic assertions
+(live2 report; raw evidence in local/ebpf-1218/lab/live2/). When a fix lands, the entry moves out of KNOWN_ERRORS and the generic assertions
 apply to it.
 """
 import glob
@@ -18,13 +18,9 @@ from myflames import ebpf_catalog
 LIVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ebpf", "live")
 
 KNOWN_ERRORS = {
-    'block_io_latency-u2204-ma1011': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
-    'block_io_latency-deb12-ps84': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
+    # bpftrace 0.17.0 on Debian 12 (kernel 6.1): the map print dies on "failed to look up stack id -17" and the process
+    # does not exit on SIGINT, so only the kill budget ends it (exit 124 after 170 s); live2 report finding F1.
     'off_cpu-deb12-ps84': ('bpftrace output contains a malformed or truncated event.', True),
-    'block_io_latency-u2404-my80d': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
-    'block_io_latency-u2404-my84': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
-    'page_faults_oom-r9-ma114': ('bpftrace stopped: stdin:6:82-95: ERROR: Struct/union of type \'struct tracepoint:oom:mark_victim_args\' does not contain a field named \'total_vm\' printf("oom_kill\\t%llu\\t%d\\t%lu\\t%lu\\t%lu\\t%d\\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj); ~~~~~~~~~~~~~', False),
-    'page_faults_oom-r9-my97': ('bpftrace stopped: stdin:6:82-95: ERROR: Struct/union of type \'struct tracepoint:oom:mark_victim_args\' does not contain a field named \'total_vm\' printf("oom_kill\\t%llu\\t%d\\t%lu\\t%lu\\t%lu\\t%d\\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj); ~~~~~~~~~~~~~', False),
 }
 
 
@@ -74,12 +70,12 @@ class LiveFixtureParseTest(unittest.TestCase):
 
     def test_cpu_profile_has_stacks_with_server_frames_and_a_ratio(self):
         seen = 0
-        # No supplied thread list: completeness uses server function names,
-        # including demangled arguments. Old 0.26 perf output is ambiguous.
+        # No supplied thread list: completeness uses server function names, including demangled arguments.
+        # 0.26 now records address-free stacks, so its ratio is a float like every other version.
         expected = {
-            "u2204-ma1011": (316, 0.0), "deb12-ps84": (211, 0.4123),
-            "u2404-my80d": (182, 0.3956), "u2404-my84": (174, 0.3563),
-            "fed-ma118": (334, None), "r9-ma114": (309, None), "r9-my97": (282, None),
+            "u2204-ma1011": (364, 0.0), "deb12-ps84": (255, 0.4353),
+            "u2404-my80d": (179, 0.419), "u2404-my84": (196, 0.3878),
+            "fed-ma118": (329, 0.0426), "r9-ma114": (303, 0.0429), "r9-my97": (256, 0.0547),
         }
         for stem, version, meta, text in _fixtures():
             if meta["entry"] != "cpu_profile":
@@ -97,13 +93,8 @@ class LiveFixtureParseTest(unittest.TestCase):
                     for stack in result["stacks"]))
                 ratio = result["early_stop_ratio"]
                 self.assertEqual((result["total"], ratio), expected[meta["vm"]])
-                if version == "0.26.0":
-                    # These were captured with the old perf-mode program.
-                    self.assertIsNone(ratio)
-                    self.assertIn("ambiguous", result["early_stop_note"])
-                else:
-                    self.assertIsInstance(ratio, float)
-                    self.assertTrue(0.0 <= ratio <= 1.0)
+                self.assertIsInstance(ratio, float)
+                self.assertTrue(0.0 <= ratio <= 1.0)
         self.assertEqual(seen, 7)
 
     def test_off_cpu_and_fsync_where_the_parse_works(self):
@@ -115,11 +106,7 @@ class LiveFixtureParseTest(unittest.TestCase):
                 if meta["entry"] == "off_cpu":
                     self.assertGreater(result["total"], 0)
                     self.assertTrue(result["stacks"])
-                    if version == "0.26.0":
-                        self.assertIsNone(result["early_stop_ratio"])
-                        self.assertIn("ambiguous", result["early_stop_note"])
-                    else:
-                        self.assertIsInstance(result["early_stop_ratio"], float)
+                    self.assertIsInstance(result["early_stop_ratio"], float)
                 else:
                     # finding: vfs_fsync_range is largely inlined, so several VMs record few or no fsyncs
                     self.assertEqual(result["kind"], "histogram")

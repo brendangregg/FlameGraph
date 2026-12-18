@@ -1,3 +1,4 @@
 {"type": "attached_probes", "data": {"probes": 4}}
 
 
+{"type": "map", "data": {"@drops": {"sk_stream_kill_queues": 26}}}

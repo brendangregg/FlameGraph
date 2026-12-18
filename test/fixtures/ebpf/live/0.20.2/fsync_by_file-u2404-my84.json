@@ -6,7 +6,7 @@
   "kill_budget_s": 25,
   "pid": 825,
   "requested_seconds": 10,
-  "seconds": 12,
+  "seconds": 11,
   "server_version": "8.4.13",
   "vm": "u2404-my84"
 }

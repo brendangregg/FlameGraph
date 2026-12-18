@@ -3,10 +3,10 @@
   "entry": "cpu_profile",
   "exit_code": 0,
   "kernel": "6.1.0-59-amd64",
-  "kill_budget_s": 75,
+  "kill_budget_s": 105,
   "pid": 490,
   "requested_seconds": 10,
-  "seconds": 66,
+  "seconds": 47,
   "server_version": "8.4.13-13",
   "vm": "deb12-ps84"
 }

@@ -3,10 +3,10 @@
   "entry": "off_cpu",
   "exit_code": 0,
   "kernel": "6.8.0-155-generic",
-  "kill_budget_s": 75,
+  "kill_budget_s": 60,
   "pid": 809,
   "requested_seconds": 10,
-  "seconds": 22,
+  "seconds": 18,
   "server_version": "8.0.46-0ubuntu0.24.04.6",
   "vm": "u2404-my80d"
 }

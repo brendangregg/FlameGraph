@@ -124,15 +124,24 @@ class Out2KillBudgetTests(unittest.TestCase):
 
         headers = sorted(glob.glob(os.path.join(LIVE_FIXTURES_DIR, "*", "*.json")))
         self.assertEqual(len(headers), 70)
+        timed_out = []
         for path in headers:
             with open(path, encoding="utf-8") as handle:
                 meta = json.load(handle)
+            if meta["exit_code"] == 124:
+                # Ended by the capture's own timeout, so its runtime is that budget,
+                # not a completion time; it must be a recorded known error.
+                timed_out.append(os.path.relpath(path, LIVE_FIXTURES_DIR))
+                continue
             version = meta["bpftrace_version"].lstrip("v")
             budget = ebpf_catalog.kill_budget(
                 meta["entry"], {"seconds": meta["requested_seconds"]}, version
             )
             self.assertGreater(budget, meta["seconds"], path)
             self.assertLessEqual(budget, 600, path)
+        from test_ebpf_live_fixtures import KNOWN_ERRORS
+        stems = {os.path.basename(path)[:-5] for path in timed_out}
+        self.assertLessEqual(stems, set(KNOWN_ERRORS), timed_out)
 
     def test_kill_budget_is_bounded_at_max_duration_across_versions(self):
         for ver in ("0.14.0", "0.17.0", "0.20.2", "0.26.0"):

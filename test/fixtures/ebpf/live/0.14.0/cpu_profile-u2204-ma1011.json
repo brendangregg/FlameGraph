@@ -6,7 +6,7 @@
   "kill_budget_s": 150,
   "pid": 597,
   "requested_seconds": 10,
-  "seconds": 25,
+  "seconds": 21,
   "server_version": "10.11.20-MariaDB-ubu2204",
   "vm": "u2204-ma1011"
 }

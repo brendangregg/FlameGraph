@@ -1,96 +1,39 @@
-stdin:7:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_r[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:21:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_w[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:35:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_f[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:7:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_r[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:21:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_w[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:35:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-  $us = (nsecs - @ts_f[tid]) / 1000;
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:7:10-15: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_r[tid]) / 1000;
-         ~~~~~
-stdin:7:18-28: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_r[tid]) / 1000;
-                 ~~~~~~~~~~
-stdin:21:10-15: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_w[tid]) / 1000;
-         ~~~~~
-stdin:21:18-28: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_w[tid]) / 1000;
-                 ~~~~~~~~~~
-stdin:35:10-15: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_f[tid]) / 1000;
-         ~~~~~
-stdin:35:18-28: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-  $us = (nsecs - @ts_f[tid]) / 1000;
-                 ~~~~~~~~~~
-stdin:11:3-22: WARNING: Return value discarded.
+stdin:6:3-22: WARNING: Return value discarded.
   delete(@ts_r, tid);
   ~~~~~~~~~~~~~~~~~~~
-stdin:12:3-22: WARNING: Return value discarded.
-  delete(@fn_r, tid);
-  ~~~~~~~~~~~~~~~~~~~
-stdin:13:3-21: WARNING: Return value discarded.
-  delete(@dn_r, tid);
-  ~~~~~~~~~~~~~~~~~~
-stdin:25:3-22: WARNING: Return value discarded.
+stdin:29:3-22: WARNING: Return value discarded.
   delete(@ts_w, tid);
   ~~~~~~~~~~~~~~~~~~~
-stdin:26:3-22: WARNING: Return value discarded.
-  delete(@fn_w, tid);
-  ~~~~~~~~~~~~~~~~~~~
-stdin:27:3-21: WARNING: Return value discarded.
-  delete(@dn_w, tid);
-  ~~~~~~~~~~~~~~~~~~
-stdin:39:3-22: WARNING: Return value discarded.
+stdin:52:3-22: WARNING: Return value discarded.
   delete(@ts_f, tid);
   ~~~~~~~~~~~~~~~~~~~
-stdin:40:3-22: WARNING: Return value discarded.
-  delete(@fn_f, tid);
-  ~~~~~~~~~~~~~~~~~~~
-stdin:41:3-21: WARNING: Return value discarded.
-  delete(@dn_f, tid);
-  ~~~~~~~~~~~~~~~~~~
 WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
 {"type": "attached_probes", "count": 7, "data": {"probes": 7}}
-{"type": "printf", "data": "fs\t755\t2962\tconnection\tread\t14851\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t1498\t2962\tconnection\tread\t23611\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t1880\t2962\tconnection\tread\t26663\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t1893\t2962\tconnection\tread\t12789\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t2260\t2962\tconnection\tread\t11356\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t2625\t2962\tconnection\tread\t16520\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t2998\t2962\tconnection\tread\t14692\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t3368\t2962\tconnection\tread\t14792\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t3738\t2962\tconnection\tread\t10436\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t4110\t2962\tconnection\tread\t27297\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t4492\t2962\tconnection\tread\t11675\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t4506\t2962\tconnection\tread\t13710\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t4877\t2962\tconnection\tread\t13206\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t5259\t2962\tconnection\tread\t24580\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t5270\t2962\tconnection\tread\t10821\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t5641\t2962\tconnection\tread\t18029\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t5652\t2962\tconnection\tread\t10432\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t6396\t2962\tconnection\tread\t22528\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t6775\t2962\tconnection\tread\t18035\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t7163\t2962\tconnection\tread\t17022\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t7543\t2962\tconnection\tread\t21482\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t7899\t2962\tconnection\tread\t12719\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t8285\t2962\tconnection\tread\t18659\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t8665\t2962\tconnection\tread\t18910\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t9033\t2962\tconnection\tread\t17296\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t9397\t2962\tconnection\tread\t12668\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t9770\t2962\tconnection\tread\t19361\tTCP/TCP\n"}
-{"type": "printf", "data": "fs\t9783\t2962\tconnection\tread\t11978\tTCP/TCP\n"}
-{"type": "map", "data": {"@dn_w": {"5928": "mysql"}}}
-{"type": "map", "data": {"@fn_w": {"5928": "binlog.000003"}}}
-{"type": "map", "data": {"@ts_w": {"5928": 15249392532863}}}
+{"type": "printf", "data": "fs\t707\t2961\tconnection\twrite\t12421\tmysql/binlog.000003\n"}
+{"type": "printf", "data": "fs\t806\t5928\tconnection\tread\t16119\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t823\t5928\tconnection\tread\t14311\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1198\t5928\tconnection\tread\t22321\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1561\t5928\tconnection\tread\t16407\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1701\t2961\tconnection\twrite\t10899\tmysql/binlog.000003\n"}
+{"type": "printf", "data": "fs\t1927\t5928\tconnection\tread\t19710\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1941\t5928\tconnection\tread\t13327\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2320\t5928\tconnection\tread\t29475\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2700\t5928\tconnection\tread\t18541\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2718\t5928\tconnection\tread\t17271\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3085\t5928\tconnection\tread\t14471\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3461\t5928\tconnection\tread\t12265\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3831\t5928\tconnection\tread\t14863\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4206\t5928\tconnection\tread\t12304\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4572\t5928\tconnection\tread\t10222\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4945\t5928\tconnection\tread\t23985\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5322\t5928\tconnection\tread\t20512\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5701\t5928\tconnection\tread\t22276\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6070\t5928\tconnection\tread\t22464\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6448\t5928\tconnection\tread\t14181\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6819\t5928\tconnection\tread\t20636\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7576\t5928\tconnection\tread\t27087\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8381\t5928\tconnection\tread\t35936\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8750\t5928\tconnection\tread\t20291\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9128\t5928\tconnection\tread\t31364\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9500\t5928\tconnection\tread\t15139\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9874\t5928\tconnection\tread\t10331\tTCP/TCP\n"}

@@ -3,7 +3,7 @@
   "entry": "off_cpu",
   "exit_code": 0,
   "kernel": "5.14.0-741.22.1.el9_9.x86_64",
-  "kill_budget_s": 45,
+  "kill_budget_s": 65,
   "pid": 738,
   "requested_seconds": 10,
   "seconds": 17,

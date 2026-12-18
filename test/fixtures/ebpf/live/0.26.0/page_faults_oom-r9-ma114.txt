@@ -1,12 +1,2 @@
-stdin:6:82-95: ERROR: Struct/union of type 'struct tracepoint:oom:mark_victim_args' does not contain a field named 'total_vm'
-  printf("oom_kill\t%llu\t%d\t%lu\t%lu\t%lu\t%d\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj);
-                                                                                 ~~~~~~~~~~~~~
-stdin:6:97-110: ERROR: Struct/union of type 'struct tracepoint:oom:mark_victim_args' does not contain a field named 'anon_rss'
-  printf("oom_kill\t%llu\t%d\t%lu\t%lu\t%lu\t%d\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj);
-                                                                                                ~~~~~~~~~~~~~
-stdin:6:112-125: ERROR: Struct/union of type 'struct tracepoint:oom:mark_victim_args' does not contain a field named 'file_rss'
-  printf("oom_kill\t%llu\t%d\t%lu\t%lu\t%lu\t%d\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj);
-                                                                                                               ~~~~~~~~~~~~~
-stdin:6:127-145: ERROR: Struct/union of type 'struct tracepoint:oom:mark_victim_args' does not contain a field named 'oom_score_adj'
-  printf("oom_kill\t%llu\t%d\t%lu\t%lu\t%lu\t%d\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj);
-                                                                                                                              ~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 3, "data": {"probes": 3}}

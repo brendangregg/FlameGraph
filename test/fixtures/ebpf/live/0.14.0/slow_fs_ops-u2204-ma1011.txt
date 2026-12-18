@@ -1,6 +1,5 @@
 {"type": "attached_probes", "data": {"probes": 7}}
+{"type": "printf", "data": "fs\t8109\t4001\tmariadbd\twrite\t25191\tmysql/ib_logfile0\n"}
 
 
-{"type": "map", "data": {"@dn_w": {"1241": "mysql"}}}
-{"type": "map", "data": {"@fn_w": {"1241": "ib_logfile0"}}}
-{"type": "map", "data": {"@ts_w": {"1241": 4206875229952}}}
+{"type": "map", "data": {"@ts_w": {"4001": 7080441689374}}}

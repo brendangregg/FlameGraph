@@ -6,7 +6,7 @@
   "kill_budget_s": 25,
   "pid": 636,
   "requested_seconds": 10,
-  "seconds": 13,
+  "seconds": 12,
   "server_version": "11.8.10-MariaDB",
   "vm": "fed-ma118"
 }

@@ -1,24 +1,12 @@
-stdin:18:12-31: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-    $us = (nsecs - $ts) / 1000;
-           ~~~~~~~~~~~~~~~~~~~
-stdin:18:12-31: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
-    $us = (nsecs - $ts) / 1000;
-           ~~~~~~~~~~~~~~~~~~~
-stdin:18:12-17: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-    $us = (nsecs - $ts) / 1000;
-           ~~~~~
-stdin:18:20-23: WARNING: Expression of type: uint64 being cast to type: int64. This may cause unexpected results. Use an explicit cast to suppress this warning.
-    $us = (nsecs - $ts) / 1000;
-                   ~~~
-stdin:20:5-45: WARNING: Return value discarded.
-    delete(@rq_ts, (args.dev, args.sector));
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:21:5-46: WARNING: Return value discarded.
-    delete(@rq_tid, (args.dev, args.sector));
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-stdin:22:5-46: WARNING: Return value discarded.
-    delete(@rq_comm, (args.dev, args.sector));
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:27:5-34: WARNING: Return value discarded.
+    delete(@rq_ts, ($dev, $sec));
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:28:5-35: WARNING: Return value discarded.
+    delete(@rq_tid, ($dev, $sec));
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:29:5-35: WARNING: Return value discarded.
+    delete(@rq_comm, ($dev, $sec));
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
 {"type": "attached_probes", "count": 4, "data": {"probes": 4}}
-{"type": "hist", "data": {"@io_us": {"8,0,WS,5146,mariadbd": [{"min": 256, "max": 511, "count": 1},{"min": 512, "max": 1023, "count": 1}], "8,0,WS,5147,mariadbd": [{"min": 256, "max": 511, "count": 2}], "8,0,WS,5155,mariadbd": [{"min": 128, "max": 255, "count": 14},{"min": 256, "max": 511, "count": 438},{"min": 512, "max": 1023, "count": 197},{"min": 1024, "max": 2047, "count": 5},{"min": 2048, "max": 4095, "count": 1}], "8,0,WS,5152,mariadbd": [{"min": 128, "max": 255, "count": 9},{"min": 256, "max": 511, "count": 424},{"min": 512, "max": 1023, "count": 216},{"min": 1024, "max": 2047, "count": 6},{"min": 2048, "max": 4095, "count": 2}], "8,0,WS,5154,mariadbd": [{"min": 64, "max": 127, "count": 1},{"min": 128, "max": 255, "count": 8},{"min": 256, "max": 511, "count": 433},{"min": 512, "max": 1023, "count": 206},{"min": 1024, "max": 2047, "count": 6},{"min": 2048, "max": 4095, "count": 4}], "8,0,WS,5153,mariadbd": [{"min": 128, "max": 255, "count": 14},{"min": 256, "max": 511, "count": 395},{"min": 512, "max": 1023, "count": 243},{"min": 1024, "max": 2047, "count": 8},{"min": 2048, "max": 4095, "count": 1}]}}}
+{"type": "hist", "data": {"@io_us": {"8,0,WS,8311,mariadbd": [{"min": 512, "max": 1023, "count": 1}], "8,0,WS,8242,mariadbd": [{"min": 256, "max": 511, "count": 2},{"min": 512, "max": 1023, "count": 1}], "8,0,WS,8243,mariadbd": [{"min": 256, "max": 511, "count": 2},{"min": 512, "max": 1023, "count": 1}], "8,0,WS,8237,mariadbd": [{"min": 128, "max": 255, "count": 2},{"min": 256, "max": 511, "count": 440},{"min": 512, "max": 1023, "count": 201},{"min": 1024, "max": 2047, "count": 7}], "8,0,WS,8238,mariadbd": [{"min": 128, "max": 255, "count": 2},{"min": 256, "max": 511, "count": 425},{"min": 512, "max": 1023, "count": 216},{"min": 1024, "max": 2047, "count": 5},{"min": 2048, "max": 4095, "count": 5}], "8,0,WS,8239,mariadbd": [{"min": 128, "max": 255, "count": 3},{"min": 256, "max": 511, "count": 421},{"min": 512, "max": 1023, "count": 218},{"min": 1024, "max": 2047, "count": 9},{"min": 2048, "max": 4095, "count": 2}], "8,0,WS,8240,mariadbd": [{"min": 128, "max": 255, "count": 1},{"min": 256, "max": 511, "count": 423},{"min": 512, "max": 1023, "count": 221},{"min": 1024, "max": 2047, "count": 8},{"min": 2048, "max": 4095, "count": 2}]}}}

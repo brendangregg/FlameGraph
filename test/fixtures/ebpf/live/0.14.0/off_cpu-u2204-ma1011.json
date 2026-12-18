@@ -3,10 +3,10 @@
   "entry": "off_cpu",
   "exit_code": 0,
   "kernel": "5.15.0-208-generic",
-  "kill_budget_s": 150,
+  "kill_budget_s": 170,
   "pid": 597,
   "requested_seconds": 10,
-  "seconds": 113,
+  "seconds": 42,
   "server_version": "10.11.20-MariaDB-ubu2204",
   "vm": "u2204-ma1011"
 }
