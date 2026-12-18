@@ -37,7 +37,7 @@ try {
   await page.waitForFunction(() => document.activeElement?.id === "server-nav-io");
   await page.waitForSelector("#server-nav-io[aria-current=page]");
   await page.keyboard.press("End");
-  await page.waitForFunction(() => document.activeElement?.id === "server-nav-io");
+  await page.waitForFunction(() => document.activeElement?.id === "server-nav-recordings");
   await page.keyboard.press("Home");
   await page.waitForFunction(() => document.activeElement?.id === "server-nav-top");
   await h.view("waits");

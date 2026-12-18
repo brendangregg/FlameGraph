@@ -131,6 +131,7 @@ export const SERVER_GROUPS = {
 export const WORKLOAD_GROUPS = {
   Queries: ["Top statements", "Processlist"],
   Resources: ["Memory", "Waits", "I/O"],
+  Host: ["Host", "Recordings"],
 };
 export const SERVER_VIEW_LABELS = Object.values(SERVER_GROUPS).flat();
 export const WORKLOAD_VIEW_LABELS = Object.values(WORKLOAD_GROUPS).flat();
@@ -451,7 +452,7 @@ export async function open(endpoint, name, extra = {}, {
         await page.waitForSelector('.server-place.is-diagram-place .server-view[data-view="diagram"]', { visible: true });
         return;
       }
-      const isWorkload = ["top", "sessions", "memory", "waits", "io"].includes(kind);
+      const isWorkload = ["top", "sessions", "memory", "waits", "io", "host", "recordings"].includes(kind);
       const place = isWorkload ? "Workload" : "Server";
       if (!(await shown(`#server-nav-${kind}`))) {
         if (!(await page.$(`.main-nav button[data-place="${isWorkload ? "workload" : "server"}"].active`))) {

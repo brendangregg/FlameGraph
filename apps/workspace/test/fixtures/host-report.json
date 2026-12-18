@@ -1,0 +1,223 @@
+{
+ "schema": "host-1.0",
+ "read_at": "2026-12-18T18:00:10+00:00",
+ "interval_s": 10.0,
+ "host": {
+  "hostname": "db1",
+  "kernel": "6.8.0-51-generic",
+  "os": {
+   "id": "ubuntu",
+   "version_id": "24.04",
+   "pretty_name": "Ubuntu 24.04.1 LTS"
+  },
+  "cpus": 4,
+  "mem_total_bytes": 8323002368,
+  "uptime_s": 86400.5,
+  "clock_ticks_per_s": 100
+ },
+ "mysqld": {
+  "pid": 1234,
+  "start_ticks": 5678901,
+  "comm": "mysqld",
+  "threads": 52,
+  "threads_truncated": false,
+  "rss_anon_bytes": 4294967296,
+  "rss_file_bytes": 52428800,
+  "swap_bytes": 0,
+  "oom_score_adj": 0,
+  "cgroup": "/system.slice/mysql.service",
+  "limits": {
+   "open_files": {
+    "soft": 10000,
+    "hard": 10000
+   },
+   "processes": {
+    "soft": 31452,
+    "hard": 31452
+   }
+  }
+ },
+ "cpu": {
+  "user_pct": 31.2,
+  "nice_pct": 0.0,
+  "system_pct": 6.1,
+  "idle_pct": 55.0,
+  "iowait_pct": 6.9,
+  "irq_pct": 0.1,
+  "softirq_pct": 0.4,
+  "steal_pct": 0.3,
+  "context_switches_per_s": 15230.0,
+  "procs_running": 3,
+  "procs_blocked": 1,
+  "loadavg": [
+   2.1,
+   1.8,
+   1.5
+  ]
+ },
+ "pressure": {
+  "cpu": {
+   "some_avg10": 4.2,
+   "some_pct": 3.9,
+   "full_pct": null
+  },
+  "memory": {
+   "some_avg10": 0.0,
+   "some_pct": 0.0,
+   "full_avg10": 0.0,
+   "full_pct": 0.0
+  },
+  "io": {
+   "some_avg10": 12.5,
+   "some_pct": 11.8,
+   "full_avg10": 8.1,
+   "full_pct": 7.6
+  }
+ },
+ "memory": {
+  "total_bytes": 8323002368,
+  "available_bytes": 2147483648,
+  "swap_total_bytes": 2147479552,
+  "swap_free_bytes": 2147479552,
+  "swap_in_per_s": 0.0,
+  "swap_out_per_s": 0.0,
+  "major_faults_per_s": 0.2,
+  "thp": {
+   "enabled": "madvise",
+   "defrag": "madvise"
+  }
+ },
+ "threads": [
+  {
+   "tid": 1301,
+   "name": "connection",
+   "cpu_pct": 42.0,
+   "voluntary_switches_per_s": 120.0,
+   "involuntary_switches_per_s": 8.0,
+   "major_faults": 0
+  },
+  {
+   "tid": 1250,
+   "name": "ib_pg_flush_co",
+   "cpu_pct": 3.1,
+   "voluntary_switches_per_s": 40.0,
+   "involuntary_switches_per_s": 0.5,
+   "major_faults": 0
+  }
+ ],
+ "threads_by_name": [
+  {
+   "name": "connection",
+   "threads": 12,
+   "cpu_pct": 88.0
+  },
+  {
+   "name": "ib_pg_flush_co",
+   "threads": 1,
+   "cpu_pct": 3.1
+  }
+ ],
+ "cgroup": {
+  "path": "/system.slice/mysql.service",
+  "version": 2,
+  "cpu": {
+   "periods_per_s": 10.0,
+   "throttled_periods_per_s": 0.0,
+   "throttled_ms_per_s": 0.0,
+   "max": null
+  },
+  "memory": {
+   "current_bytes": 4400000000,
+   "max_bytes": null,
+   "high_bytes": null,
+   "events": {
+    "oom": 0,
+    "oom_kill": 0,
+    "max": 0,
+    "high": 0
+   }
+  }
+ },
+ "disks": [
+  {
+   "device": "sda",
+   "partition": "sda2",
+   "mount": "/",
+   "fs_type": "ext4",
+   "mount_options": "rw,relatime",
+   "roles": [
+    "datadir",
+    "redo",
+    "binlog",
+    "tmpdir"
+   ],
+   "reads_per_s": 12.0,
+   "writes_per_s": 410.0,
+   "read_kib_per_s": 192.0,
+   "write_kib_per_s": 9800.0,
+   "read_await_ms": 0.8,
+   "write_await_ms": 2.4,
+   "util_pct": 37.0,
+   "queue_depth": 0.9,
+   "scheduler": "mq-deadline",
+   "rotational": false,
+   "read_ahead_kb": 128,
+   "write_cache": "write back",
+   "total_bytes": 107374182400,
+   "free_bytes": 32212254720,
+   "free_inodes": 6000000
+  }
+ ],
+ "network": {
+  "listen_overflows": 0,
+  "listen_drops": 0,
+  "retrans_segs_per_s": 0.3,
+  "out_segs_per_s": 2400.0,
+  "retrans_pct": 0.0125,
+  "listen": {
+   "port": 3306,
+   "queue": 0,
+   "backlog_limit": null
+  }
+ },
+ "kernel": {
+  "vm.swappiness": 60,
+  "vm.dirty_ratio": 20,
+  "vm.dirty_background_ratio": 10,
+  "vm.dirty_bytes": 0,
+  "vm.dirty_background_bytes": 0,
+  "vm.overcommit_memory": 0,
+  "vm.overcommit_ratio": 50,
+  "net.core.somaxconn": 4096,
+  "net.ipv4.tcp_keepalive_time": 7200
+ },
+ "ebpf": {
+  "bpftrace": {
+   "path": "/usr/bin/bpftrace",
+   "version": "0.20.2"
+  },
+  "btf": true,
+  "lockdown": "none",
+  "unprivileged_bpf_disabled": 2,
+  "perf_event_paranoid": 4,
+  "kptr_restrict": 1,
+  "sudo": {
+   "status": "allowed",
+   "detail": "sudo -n allows bpftrace for this user.",
+   "sudoers_line": null
+  },
+  "root_login": false,
+  "install_command": "sudo apt install bpftrace"
+ },
+ "unreadable": [
+  {
+   "path": "/proc/1234/io",
+   "reason": "permission"
+  },
+  {
+   "path": "/sys/fs/cgroup/system.slice/mysql.service/cpu.max",
+   "reason": "missing"
+  }
+ ],
+ "notes": []
+}

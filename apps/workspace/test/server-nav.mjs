@@ -587,7 +587,7 @@ try {
   assert.deepEqual(await switcher("top").then(({ popup, expanded, name }) => ({ popup, expanded, name })), { popup: "dialog", expanded: "false", name: "Top statements" });
   await page.click("#top-switcher");
   await page.waitForSelector('.view-switcher-popover[role=dialog][aria-label="Workload views"]');
-  assert.deepEqual(await texts(".view-switcher-popover .source-label"), ["Top statements", "Processlist", "Memory", "Waits", "I/O"]);
+  assert.deepEqual(await texts(".view-switcher-popover .source-label"), ["Top statements", "Processlist", "Memory", "Waits", "I/O", "Host", "Recordings"]);
   await page.waitForFunction(() => document.activeElement?.id === "server-nav-top");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement?.id === "top-switcher");

@@ -122,6 +122,7 @@ import { InstrumentsLinkContext, InstrumentsView } from "./Instruments";
 import { MaintenanceView, adoptJobs, emptyMaintenance, lifecycleJobLabel, type MaintenanceMemory, type MaintenanceSection } from "./Maintenance";
 import { ServiceView, serviceNavMarker } from "./ServiceView";
 import type { RemoteServiceReport } from "./remoteApi";
+import type { HostResponse } from "./hostTypes";
 import { ReplicationLoopBanner } from "./Replication";
 import {
   JOB_POLL_MS,
@@ -154,13 +155,15 @@ const SessionsView = lazyComponent(() => import("./Sessions").then((m) => m.Sess
 const MemoryView = lazyComponent(() => import("./Memory").then((m) => m.MemoryView));
 const WaitsView = lazyComponent(() => import("./Waits").then((m) => m.WaitsView));
 const IoView = lazyComponent(() => import("./IoStats").then((m) => m.IoView));
+const HostView = lazyComponent(() => import("./Host").then((m) => m.HostView));
+const RecordingsView = lazyComponent(() => import("./Recordings").then((m) => m.RecordingsView));
 const IndexesView = lazyComponent(() => import("./Indexes").then((m) => m.IndexesView));
 const TablesView = lazyComponent(() => import("./Tables").then((m) => m.TablesView));
 const ConfigView = lazyComponent(() => import("./Config").then((m) => m.ConfigView));
 const SchemaDiagramView = lazyComponent(() => import("./SchemaDiagram").then((m) => m.SchemaDiagramView));
 const AccountsView = lazyComponent(() => import("./Accounts").then((m) => m.AccountsView));
 const ExtensionsView = lazyComponent(() => import("./Extensions").then((m) => m.ExtensionsView));
-const LAZY_VIEWS = [InnodbView, TuningView, SessionsView, MemoryView, WaitsView, IoView, IndexesView, TablesView, ConfigView, SchemaDiagramView, AccountsView];
+const LAZY_VIEWS = [InnodbView, TuningView, SessionsView, MemoryView, WaitsView, IoView, HostView, RecordingsView, IndexesView, TablesView, ConfigView, SchemaDiagramView, AccountsView];
 /** Focuses the element with *id* after this task, or once it appears: a view
  * whose chunk is still loading mounts its heading a moment later (up to 2 s). */
 /** A view's title, for focus. A view with tabs keeps every tab mounted
@@ -203,7 +206,7 @@ const SHEET_WIDTH = 1040;
  * and a server connection; the server may cap max_user_connections). */
 export const REFRESH_CONCURRENCY = 3;
 /** Views that sample over a window start first, so the total is the longest window. */
-const WINDOWED: ServerKind[] = ["health", "memory", "waits", "io"];
+const WINDOWED: ServerKind[] = ["health", "memory", "waits", "io", "host"];
 
 type RefreshState = "queued" | "loading" | "ok" | "failed" | "stopped" | "replaced";
 type RefreshItem = {
@@ -705,6 +708,9 @@ export function Server({
   const [memory, setMemory] = useState<Bound<MemoryReport> | null>(null);
   const [waits, setWaits] = useState<Bound<WaitsReport> | null>(null);
   const [io, setIo] = useState<Bound<IoReport> | null>(null);
+  // Host: read only on a click (it opens SSH). Its seconds are not saved with the session.
+  const [host, setHost] = useState<Bound<HostResponse> | null>(null);
+  const [hostInterval, setHostInterval] = useState(10);
   const [locks, setLocks] = useState<Bound<LocksReport> | null>(null);
   const [indexes, setIndexes] = useState<Bound<IndexesReport> | null>(null);
   const [tables, setTables] = useState<Bound<TablesReport> | null>(null);
@@ -786,7 +792,7 @@ export function Server({
   useEffect(() => {
     const reports = [!readiness.stale && readiness.facts ? { key: activeKey, report: readiness.facts } : null,
       health.report ? { key: health.key, report: health.report } : null,
-      innodb, errorlog, sessions, memory, waits, io, locks, indexes, tables, config, instruments, extensions, replication, cluster,
+      innodb, errorlog, sessions, memory, waits, io, host, locks, indexes, tables, config, instruments, extensions, replication, cluster,
       accounts,
       diagram && diagram.source.key === activeKey ? { key: activeKey, report: diagram.diagram } : null,
       maintenance.tools, maintenance.upgrade, service, analysis, topStatements.top];
@@ -823,7 +829,7 @@ export function Server({
     setLastRead((old) => old.key === activeKey && old.at === at && old.engineVersion === engineVersion
       ? old : { key: activeKey, at, engineVersion });
     setServerFlavor((old) => old.key === activeKey && old.flavor === flavor ? old : { key: activeKey, flavor });
-  }, [activeKey, readiness.facts, readiness.stale, health.report, health.key, innodb, errorlog, sessions, memory, waits, io, locks, indexes, tables,
+  }, [activeKey, readiness.facts, readiness.stale, health.report, health.key, innodb, errorlog, sessions, memory, waits, io, host, locks, indexes, tables,
     config, instruments, extensions, replication, cluster, accounts, diagram, maintenance.tools, maintenance.upgrade, service, analysis, topStatements.top, topStatements.refreshedAt]);
 
   // Links between views.
@@ -846,6 +852,8 @@ export function Server({
     memory: memory?.key || "",
     waits: waits?.key || "",
     io: io?.key || "",
+    host: host?.key || "",
+    recordings: "",
     locks: locks?.key || "",
     indexes: indexes?.key || "",
     tables: tables?.key || "",
@@ -1002,11 +1010,11 @@ export function Server({
   // shell, so Refresh all and the loop banner below still cover it.
   const [keptViews, setKeptViews] = useState<ServerKind[]>(() => {
     const list: ServerKind[] = [];
-    if (initial?.kind && ["maintenance", "service", "tables", "instruments", "accounts", "config"].includes(initial.kind)) list.push(initial.kind);
+    if (initial?.kind && ["maintenance", "service", "tables", "instruments", "accounts", "config", "recordings"].includes(initial.kind)) list.push(initial.kind);
     return list;
   });
   function keepMounted(view: ServerKind) {
-    if (["maintenance", "service", "tables", "instruments", "accounts", "config"].includes(view))
+    if (["maintenance", "service", "tables", "instruments", "accounts", "config", "recordings"].includes(view))
       setKeptViews((list) => (list.includes(view) ? list : [...list, view]));
   }
   /** A link from a report may read with that report's schema or table only
@@ -1162,6 +1170,8 @@ export function Server({
       memory: memory?.report,
       waits: waits?.report,
       io: io?.report,
+      host: host?.report,
+      recordings: null,
       locks: locks?.report,
       indexes: indexes?.report,
       tables: tables?.report,
@@ -1175,6 +1185,15 @@ export function Server({
     })[view] ?? null;
   const reportOfRef = useRef(reportOf);
   reportOfRef.current = reportOf;
+  /** Host is in Refresh all only when it was read on this connection by a
+   * click and the host session is still open (Health's host line says
+   * "no_session" when it is not). */
+  function hostRefreshes(key: string): boolean {
+    // Host metrics need no bpftrace or sudo: a successful read is enough.
+    if (!host || host.key !== key || !host.report.host) return false;
+    const line = health.key === key ? health.report?.host : undefined;
+    return !(line && "state" in line && line.state === "no_session");
+  }
   /** Read every section with its current settings, whether or not it has
    * been opened. Imported diagrams remain local documents and are never replaced. */
   function refreshTasks(): RefreshTask[] {
@@ -1277,6 +1296,11 @@ export function Server({
           source: { kind: "server", key, label: b.label, database },
         } : old);
       });
+    }
+    // Host reads over SSH, so Refresh all includes it only after a click read it
+    // and while that SSH session is still open; it never opens a session itself.
+    if (hostRefreshes(key)) {
+      add("host", `host:${hostInterval}`, "remote/host", (c) => ({ connection: c, interval: hostInterval, open: false }), (b) => setHost(b as Bound<HostResponse>));
     }
     add("accounts", "accounts", "accounts/list", (c) => ({ connection: c }), (b) => setAccounts(b as Bound<AccountsReport>));
     add("config", "config", "live/config", (c) => ({ connection: c }), (b) => setConfig(b as Bound<ConfigReport>));
@@ -1626,7 +1650,8 @@ export function Server({
   // Counting does not allocate request closures or inspect in-flight reads on
   // every render; build the actual tasks only when Refresh all starts.
   // Service reads over SSH only on view open or its own Refresh, never in Refresh all.
-  const refreshableCount = ALL_SERVER_VIEWS.length - 1 - (villagesql ? 0 : 1) + EXTRA_REFRESH_SECTIONS.length +
+  const refreshableCount = ALL_SERVER_VIEWS.length - 3 - (villagesql ? 0 : 1) + EXTRA_REFRESH_SECTIONS.length +
+    (hostRefreshes(activeKey) ? 1 : 0) +
     (refreshDiagramDatabase(diagram, diagramDatabase, activeKey) ? 1 : 0);
   const refreshDone = refreshHere ? refreshHere.views.filter((v) => outcome(v) === "ok").length : 0;
   const refreshFailed = refreshHere ? refreshHere.views.filter((v) => v.state === "failed") : [];
@@ -2301,6 +2326,19 @@ export function Server({
             onOpenTop={(name, from) => openView("top", name, from)}
           />
         );
+      case "host":
+        return (
+          <HostView
+            {...common}
+            selection={selection("host")}
+            interval={hostInterval}
+            onIntervalChange={setHostInterval}
+            report={host}
+            onReport={setHost}
+            onOpenRemoteSetup={onOpenRemoteSetup}
+            onOpenView={openView}
+          />
+        );
       case "locks":
         return (
           <LocksView
@@ -2339,6 +2377,7 @@ export function Server({
       // is its own place (choose() routes there).
       case "replication":
       case "cluster":
+      case "recordings":
       case "maintenance":
       case "service":
       case "tables":
@@ -2673,6 +2712,20 @@ export function Server({
                     profiles={profiles}
                     jobCancelErrors={jobCancelErrors}
                     onJobCancelled={clearJobCancelError}
+                  />
+                  </ViewOnScreenContext.Provider>
+                  </ViewSwitcherContext.Provider>
+                </div>
+              )}
+              {keptViews.includes("recordings") && (
+                <div className="server-keep" hidden={kind !== "recordings"}>
+                  <ViewSwitcherContext.Provider value={switcherFor("recordings")}>
+                  <ViewOnScreenContext.Provider value={onScreen && kind === "recordings" && !(compact && showList)}>
+                  <RecordingsView
+                    {...common}
+                    hostReadiness={host && host.key === activeKey ? host.report.readiness : null}
+                    onOpenRemoteSetup={onOpenRemoteSetup}
+                    onOpenView={openView}
                   />
                   </ViewOnScreenContext.Provider>
                   </ViewSwitcherContext.Provider>

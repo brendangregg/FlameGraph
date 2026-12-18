@@ -1388,6 +1388,18 @@
       "timeout": 180,
       "reason": "Check for updates flow; the suite sets MYFLAMES_TEST_UPDATE itself so no network is used; PERF_SHOTS optional."
     },
+    "host-fold.mjs": {
+      "kind": "suite",
+      "script": "test:host-fold",
+      "timeout": 120,
+      "reason": "Unit tests for hostFold.ts: stacks folded into chart-data for the flame graph, the frame cap, histogram bins; no build or browser."
+    },
+    "host-recordings.mjs": {
+      "kind": "suite",
+      "script": "test:host-recordings",
+      "timeout": 240,
+      "reason": "Workload Host and Recordings views against the ebpf-1218 contract JSON: the no-link gate, Read host numbers, catalog and confirm with the exact program, a flame graph and a histogram recording, Cancel, a refused plan and the Health Host card; every endpoint mocked, no SSH."
+    },
     "update-install.mjs": {
       "kind": "suite",
       "script": "test:update-install",

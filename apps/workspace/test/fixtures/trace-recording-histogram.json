@@ -1,0 +1,72 @@
+{
+ "recording_id": "rec-2",
+ "catalog_id": "fsync_by_file",
+ "state": "done",
+ "duration_s": 30,
+ "result": {
+  "kind": "histogram",
+  "unit": "us",
+  "series": [
+   {
+    "label": "redo log",
+    "count": 2450,
+    "p50": 512,
+    "p95": 2048,
+    "p99": 4096,
+    "estimated": true,
+    "buckets": [
+     {
+      "low": 256,
+      "high": 512,
+      "count": 1300
+     },
+     {
+      "low": 512,
+      "high": 1024,
+      "count": 900
+     },
+     {
+      "low": 1024,
+      "high": 2048,
+      "count": 200
+     },
+     {
+      "low": 2048,
+      "high": 4096,
+      "count": 50
+     }
+    ]
+   },
+   {
+    "label": "binary log",
+    "count": 610,
+    "p50": 1024,
+    "p95": 4096,
+    "p99": 8192,
+    "estimated": true,
+    "buckets": [
+     {
+      "low": 512,
+      "high": 1024,
+      "count": 310
+     },
+     {
+      "low": 1024,
+      "high": 2048,
+      "count": 200
+     },
+     {
+      "low": 2048,
+      "high": 4096,
+      "count": 90
+     },
+     {
+      "low": 4096,
+      "high": 8192,
+      "count": 10
+     }
+    ]
+   }
+  ]
+ }
+}

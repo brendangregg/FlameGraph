@@ -1,0 +1,48 @@
+/* Workload > Host and Recordings. Tokens only, the same variables as the
+   other Server views (style.css, perf.css), so light and dark follow. */
+.host-view .host-section { margin-top: var(--space-5); }
+.host-view .host-section h3 { margin: 0 0 var(--space-1); font-size: var(--text-base); }
+.host-view .host-direction { margin: var(--space-2) 0 0; }
+.host-view .host-unreadable { margin: var(--space-1-5) 0 0; padding-left: var(--space-4); }
+.host-view .host-unreadable li { margin: 2px 0; overflow-wrap: anywhere; }
+
+.recordings-view .rec-section { margin-top: var(--space-5); }
+.recordings-view .rec-section h3 { margin: 0 0 var(--space-1); font-size: var(--text-base); }
+.recordings-view .rec-catalog { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-2); }
+.recordings-view .rec-card {
+  display: grid; gap: var(--space-1-5); padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--surface);
+}
+.recordings-view .rec-card[data-enabled="false"] { background: var(--surface-subtle); }
+.recordings-view .rec-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.recordings-view .rec-card-head h4 { margin: 0; font-size: var(--text-base); }
+.recordings-view .rec-question, .recordings-view .rec-why { margin: 0; font-size: var(--text-base); }
+.recordings-view .rec-card label, .recordings-view .rec-active p, .recordings-view .rec-result p { font-size: var(--text-base); }
+.recordings-view .rec-result h4, .rec-hist h4 { margin: var(--space-2) 0 0; font-size: var(--text-base); }
+.recordings-view .rec-options { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.recordings-view .rec-options label { display: inline-flex; align-items: center; gap: var(--space-1-5); }
+.recordings-view .rec-options input[type="number"] { width: 72px; }
+.recordings-view .rec-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.recordings-view .rec-active {
+  display: grid; gap: var(--space-1-5); padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-xs); margin-top: var(--space-2);
+}
+.recordings-view .rec-active p { margin: 0; }
+.recordings-view .rec-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-1); }
+.recordings-view .rec-list button { width: 100%; text-align: left; }
+.recordings-view .rec-list [aria-current="true"] { font-weight: 600; }
+.recordings-view .rec-result { margin-top: var(--space-3); display: grid; gap: var(--space-2); }
+.recordings-view .rec-chart { min-width: 0; overflow-x: auto; }
+.recordings-view .rec-program { max-height: 260px; overflow: auto; }
+
+/* Histogram bars: the count sets the length; the buckets double, so the
+   time axis is logarithmic and the rows are evenly spaced. */
+.rec-hist { display: grid; gap: var(--space-1); margin: var(--space-1) 0; }
+.rec-hist-row { display: grid; grid-template-columns: minmax(96px, 160px) 1fr 64px; align-items: center; gap: var(--space-2); font-variant-numeric: tabular-nums; }
+.rec-hist-bar { height: 14px; border-radius: var(--radius-xs); background: var(--accent-fill); min-width: 1px; }
+.rec-hist-row[data-empty="true"] .rec-hist-bar { background: transparent; }
+.rec-hist-label { color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-hist-count { text-align: right; }
+@media (max-width: 760px) {
+  .rec-hist-row { grid-template-columns: minmax(80px, 120px) 1fr 48px; }
+}

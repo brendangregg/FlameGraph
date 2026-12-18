@@ -1488,9 +1488,15 @@
         "myflames/remote_service.py"
       ],
       "workspace": [
+        "apps/workspace/src/Host.tsx",
+        "apps/workspace/src/Recordings.tsx",
         "apps/workspace/src/RemoteActionSheet.tsx",
         "apps/workspace/src/RemoteSettings.tsx",
         "apps/workspace/src/ServiceView.tsx",
+        "apps/workspace/src/host.css",
+        "apps/workspace/src/hostFold.ts",
+        "apps/workspace/src/hostLink.ts",
+        "apps/workspace/src/hostTypes.ts",
         "apps/workspace/src/remoteApi.ts",
         "apps/workspace/src/remoteInline.tsx",
         "apps/workspace/src/service.css"
@@ -1523,6 +1529,8 @@
         "connections-remote-actions-unit.mjs",
         "connections-ssh.mjs",
         "files-connections.mjs",
+        "host-fold.mjs",
+        "host-recordings.mjs",
         "remote-service-actions-unit.mjs",
         "remote-service.mjs"
       ]

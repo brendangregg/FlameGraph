@@ -1003,6 +1003,11 @@ export function HealthView({
   const engine = report ? report.server_product || (report.engine === "mariadb" ? "MariaDB" : "MySQL") : "";
   // Problems first, then watch, then the rest (stable within a status).
   const diagnostics = [...(report?.diagnostics ?? [])].sort((a, b) => toneRank(a.status) - toneRank(b.status));
+  // The Host family (host_rules): its checks, or why the host was not read.
+  const hostLine = report?.host;
+  const hostFamily = hostLine && "family" in hostLine ? hostLine : null;
+  const hostNoSession = hostLine && "state" in hostLine ? hostLine : null;
+  const hostDiagnostics = [...(hostFamily?.diagnostics ?? [])].sort((a, b) => toneRank(a.status) - toneRank(b.status));
   const byGroup = report
     ? report.groups
         .map((g) => ({ ...g, metrics: report.metrics.filter((m) => m.group === g.key) }))
@@ -1038,7 +1043,9 @@ export function HealthView({
     </InspectorSection>
   );
   if (report && type === "diag") {
-    const x = report.diagnostics?.find((v) => v.key === name);
+    const x = name.startsWith("host:")
+      ? hostDiagnostics.find((v) => v.key === name.slice(5))
+      : report.diagnostics?.find((v) => v.key === name);
     if (x) {
       const trend = x.trend;
       const link = behind && x.link?.view === "top" ? null : x.link;
@@ -1545,6 +1552,38 @@ export function HealthView({
                   />
                 ))}
               </GroupedList>
+            )}
+            {hostFamily && hostDiagnostics.length > 0 && (
+              <GroupedList
+                id="health-host-h"
+                title="Host"
+                className="health-diagnostics health-host"
+                aside={<span className="health-diag-count">The database host's own CPU, memory, disks and network. Lower pressure is better.</span>}
+              >
+                {hostDiagnostics.map((x) => (
+                  <GroupedRow
+                    key={x.key}
+                    rowKey={`diag:host:${x.key}`}
+                    selection={selection}
+                    tone={x.status as HealthStatus}
+                    toneLabel={diagnosticLabel(x)}
+                    label={x.title}
+                    value={<span title={x.headline}>{x.headline}</span>}
+                    attrs={{ "data-diagnostic": `host:${x.key}` }}
+                    className="health-diag"
+                    wrap
+                  />
+                ))}
+              </GroupedList>
+            )}
+            {hostNoSession && (
+              <section className="health-host-note" data-host-state="no_session" aria-label="Host">
+                <p className="hint">
+                  Host: not read. {hostNoSession.reason || "The Remote management SSH session is not open, and Health never opens one."}{" "}
+                  <button type="button" className="text-button" data-action="open-host" onClick={() => onOpenView("host")}>Open Host</button>
+                  {" "}to read it with a click.
+                </p>
+              </section>
             )}
             {byGroup.map((group) => (
               <section key={group.key} className="tile-section health-group" aria-labelledby={`health-${group.key}`}>

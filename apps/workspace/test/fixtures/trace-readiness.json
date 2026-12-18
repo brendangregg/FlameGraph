@@ -1,0 +1,71 @@
+{
+ "state": "ready",
+ "reason": null,
+ "proof": {
+  "status": "proved",
+  "pid": 1234,
+  "unit": "mysql.service"
+ },
+ "ssh": {
+  "connection_id": "ssh-abc",
+  "user": "ops",
+  "root": false
+ },
+ "ebpf": {
+  "bpftrace": {
+   "path": "/usr/bin/bpftrace",
+   "version": "0.20.2"
+  },
+  "btf": true,
+  "lockdown": "none",
+  "unprivileged_bpf_disabled": 2,
+  "perf_event_paranoid": 4,
+  "kptr_restrict": 1,
+  "sudo": {
+   "status": "allowed",
+   "detail": "sudo -n allows bpftrace for this user.",
+   "sudoers_line": null
+  },
+  "root_login": false,
+  "install_command": "sudo apt install bpftrace"
+ },
+ "busy_until": null,
+ "catalog": [
+  {
+   "id": "cpu_profile",
+   "title": "CPU profile",
+   "question": "Where does mysqld spend CPU, per thread kind?",
+   "kind": "stacks",
+   "overhead": "low",
+   "enabled": true,
+   "why_not": null,
+   "options": {
+    "seconds": {
+     "min": 5,
+     "max": 120,
+     "default": 30
+    }
+   }
+  },
+  {
+   "id": "syscalls",
+   "title": "Syscall summary",
+   "question": "Which syscalls do mysqld threads make, and how slow are they?",
+   "kind": "table",
+   "overhead": "high",
+   "enabled": true,
+   "why_not": null,
+   "options": {
+    "seconds": {
+     "min": 5,
+     "max": 30,
+     "default": 10
+    },
+    "acknowledge_overhead": {
+     "type": "bool",
+     "required": true
+    }
+   }
+  }
+ ]
+}
