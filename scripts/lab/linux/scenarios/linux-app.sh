@@ -69,6 +69,9 @@ else
   cant "tester has no graphical session (no $RUNTIME_DIR/wayland-0 and no X display :0)"
 fi
 sudo test -S "$RUNTIME_DIR/bus" || cant "tester has no session bus at $RUNTIME_DIR/bus"
+# No DRM device means the compositor has no output and Chromium waits for one
+# forever (desk-fed with VBoxSVGA: Fedora kernels ship no vboxvideo).
+compgen -G '/dev/dri/card*' >/dev/null || cant "no DRM device (/dev/dri/card*): wrong graphics controller for this guest kernel"
 # A desktop launch inherits the session's variables (XDG_SESSION_TYPE, DISPLAY
 # and XAUTHORITY for Xwayland, ...); Electron picks Wayland or X11 from them.
 # Copy an allowlisted set from tester's systemd user manager, which GNOME and
