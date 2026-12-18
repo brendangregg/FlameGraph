@@ -24,6 +24,22 @@ readiness.catalog.push({
   id: "fsync_by_file", title: "fsync latency by file", question: "How long do fsync calls take for the redo log and the binary log?",
   kind: "histogram", overhead: "medium", enabled: true, why_not: null, options: { seconds: { min: 5, max: 120, default: 30 } },
 });
+readiness.catalog.push({
+  id: "page_faults_oom", title: "Page faults and OOM", question: "Is mysqld hitting major page faults or OOM kills?",
+  kind: "events", overhead: "low", enabled: true, why_not: null, options: { seconds: { min: 5, max: 120, default: 30 } },
+});
+// RV5 K4: fault counts are a recording-window summary; OOM kills stay timestamped events.
+const eventsRec = {
+  catalog_id: "page_faults_oom", state: "done", started_at: "2026-12-18T17:40:00Z", duration_s: 30,
+  result: {
+    kind: "events", dropped: 0,
+    events: [{ at_s: 12.5, fields: { event: "oom_unclassified" } }],
+    fault_summary: [
+      { event: "major_fault", thread: "InnoDB page cleaner", comm: "ib_pg_flush_co", tid: 1201, count: 1500 },
+      { event: "major_fault", thread: "connection", comm: "connection", tid: 1250, count: 3 },
+    ],
+  },
+};
 
 const diagnostics = [
   {
@@ -349,6 +365,23 @@ try {
   assert.equal(await page.$(`${view("recordings")} .rec-notes img, ${view("recordings")} .rec-notes b`), null, "HTML-looking notes stay literal text");
   await noOverflow("histogram 1440");
   await shoot("histogram");
+
+  // ---- 7b. Page faults: a window summary, then the timestamped OOM events ----------------------
+  await clickText(`${view("recordings")} [data-catalog="page_faults_oom"]`, "Record").catch(() => assert.fail("page_faults_oom is in the catalog"));
+  await page.waitForSelector("dialog.recording-confirm[open]");
+  await clickText("dialog.recording-confirm", "Start recording");
+  await waitFor(() => calls.run.length === 3, "the page fault run");
+  const id3 = [...recs.keys()].at(-1);
+  recs.set(id3, { ...eventsRec, recording_id: id3 });
+  await page.waitForSelector(`${view("recordings")} .rec-fault-summary`, { visible: true, timeout: 10000 });
+  const summaryText = await text(`${view("recordings")} .rec-fault-summary`);
+  assert.match(summaryText, /Major page faults over the whole recording/);
+  assert.match(summaryText, /1,500/);
+  assert.match(summaryText, /fewer is better/);
+  assert.match(await text(`${view("recordings")} .rec-result`), /OOM kill of another process/);
+  assert.doesNotMatch(await text(`${view("recordings")} .rec-result`), /0\.000/, "fault counts are not events at time zero");
+  await noOverflow("events 1440");
+  await shoot("events");
 
   // ---- 8. Cancel says what is true -------------------------------------------------------
   const before = calls.run.length;

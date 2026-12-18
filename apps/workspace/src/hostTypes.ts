@@ -202,11 +202,14 @@ export type TableResult = {
   columns: { key: string; label: string; unit?: string | null }[];
   rows: Record<string, string | number | null>[];
 };
+/** Page faults and OOM: major faults per thread over the whole recording (no timestamp). */
+export type FaultSummaryRow = { event: string; thread: string; comm: string; tid: number | null; count: number };
 export type EventsResult = {
   kind: "events";
   notes?: string[];
   events: { at_s: number; fields: Record<string, string | number | null> }[];
   dropped: number;
+  fault_summary?: FaultSummaryRow[];
 };
 export type RecordingResult = StacksResult | HistogramResult | TableResult | EventsResult | { error: string; retryable?: boolean };
 

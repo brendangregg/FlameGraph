@@ -172,17 +172,43 @@ function ResultTable({ result }: { result: Extract<NonNullable<Recording["result
   );
 }
 
+// Event names from ebpf_catalog._parse_fault_oom_line; anything else shows as sent.
+const EVENT_LABELS: Record<string, string> = {
+  major_fault: "Major page fault",
+  oom_kill: "OOM kill of a mysqld thread",
+  oom_unclassified: "OOM kill of another process",
+};
+const FIELD_LABELS: Record<string, string> = { event: "Event", thread: "Thread kind", comm: "Thread name", tid: "Thread ID", count: "Count" };
+const eventText = (k: string, v: string | number | null | undefined) =>
+  v === null || v === undefined ? "—" : k === "event" && typeof v === "string" && EVENT_LABELS[v] ? EVENT_LABELS[v] : String(v);
+
 function ResultEvents({ result }: { result: Extract<NonNullable<Recording["result"]>, { kind: "events" }> }) {
   const keys = Array.from(new Set(result.events.flatMap((e) => Object.keys(e.fields))));
   type Row = { at_s: number; fields: Record<string, string | number | null> };
   const columns: Column<Row>[] = [
     { key: "at", label: "At (s)", num: true, sort: (r) => r.at_s, render: (r) => r.at_s.toFixed(3) },
-    ...keys.map((k) => ({ key: `f:${k}`, label: k, render: (r: Row) => String(r.fields[k] ?? "—") })),
+    ...keys.map((k) => ({ key: `f:${k}`, label: FIELD_LABELS[k] || k, render: (r: Row) => eventText(k, r.fields[k]) })),
+  ];
+  const summary = result.fault_summary || [];
+  type FaultRow = (typeof summary)[number];
+  const faultColumns: Column<FaultRow>[] = [
+    { key: "thread", label: "Thread kind", flex: true, sort: (r) => r.thread, render: (r) => r.thread || "—" },
+    { key: "comm", label: "Thread name", sort: (r) => r.comm, render: (r) => r.comm || "—" },
+    { key: "tid", label: "Thread ID", num: true, sort: (r) => r.tid, render: (r) => (r.tid === null ? "—" : String(r.tid)) },
+    { key: "count", label: "Major faults", num: true, sort: (r) => r.count, render: (r) => r.count.toLocaleString() },
   ];
   return (
     <>
+      {result.fault_summary && (
+        <section className="rec-fault-summary" aria-label="Major page faults over the recording">
+          <h4>Major page faults over the whole recording</h4>
+          <DataTable label="Major page faults" columns={faultColumns} rows={summary}
+            rowKey={(r) => `${r.tid ?? ""}:${r.comm}`} empty="No thread of the server had a major page fault." />
+          <p className="hint">Each major fault waited for a read from disk. Counts cover the whole recording; fewer is better.</p>
+        </section>
+      )}
       <DataTable label="Recording events" columns={columns} rows={result.events} rowKey={(r) => `${r.at_s}:${JSON.stringify(r.fields)}`} empty="No event was recorded." />
-      <p className="hint">Each row is one event in time order. Fewer events is better.{result.dropped > 0 ? ` ${result.dropped.toLocaleString()} events were dropped because they arrived too fast.` : ""}</p>
+      <p className="hint">Each row is one event in time order. Fewer events is better.{result.dropped > 0 ? ` ${result.dropped.toLocaleString()} rows were dropped because there were too many.` : ""}</p>
     </>
   );
 }

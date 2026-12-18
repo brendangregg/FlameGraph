@@ -32,6 +32,8 @@
 .recordings-view .rec-list button { width: 100%; text-align: left; }
 .recordings-view .rec-list [aria-current="true"] { font-weight: 600; }
 .recordings-view .rec-result { margin-top: var(--space-3); display: grid; gap: var(--space-2); }
+/* Grid items default to min-width: auto; a wide table must scroll inside its own frame. */
+.recordings-view .rec-result > *, .recordings-view .rec-fault-summary { min-width: 0; }
 .recordings-view .rec-chart { min-width: 0; overflow-x: auto; }
 .recordings-view .rec-program { max-height: 260px; overflow: auto; }
 
@@ -49,3 +51,5 @@
 
 .recordings-view .rec-notes ul { margin: 0; padding-left: var(--space-4); }
 .recordings-view .rec-notes li, .recordings-view [data-plan-error], .recording-confirm [data-run-error] { overflow-wrap: anywhere; }
+.recordings-view .rec-fault-summary { margin-bottom: var(--space-4); }
+.recordings-view .rec-fault-summary h4 { margin: 0 0 var(--space-2); }
