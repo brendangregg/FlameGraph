@@ -73,12 +73,13 @@ class RemoteTraceSecfix3Tests(TraceHarness):
         self.store.remote_access_save('p2', {'ssh_connection_id': ssh['id'], 'unit': 'mysql.service'})
         return profile, ssh
 
-    def claim(self, operation=remote_trace.OPERATION, password=None, profile_id='p1', ssh=None):
+    def claim(self, operation=remote_trace.OPERATION, password=None, profile_id='p1', ssh=None,
+              unit='mysql.service'):
         ssh = ssh or self.ssh
         audit = dbops.AuditTrail(self.store, operation, 'ui', password=password)
-        target = {'profile_id': profile_id, 'ssh_id': ssh['id'], 'unit': 'mysql.service',
+        target = {'profile_id': profile_id, 'ssh_id': ssh['id'], 'unit': unit,
                   'host_key_fingerprint': self.host_fp, 'kill_budget_s': 20, 'spawned_at': None}
-        remote_actions._claim_attempt(audit, profile_id, ssh['id'], 'mysql.service', self.workspace,
+        remote_actions._claim_attempt(audit, profile_id, ssh['id'], unit, self.workspace,
                                       'reviewed host command', target, {})
         return audit
 
@@ -161,9 +162,12 @@ class RemoteTraceSecfix3Tests(TraceHarness):
                 service = self.claim(operation=operation, password='SHA256')
                 with self.assertRaises(remote_actions.RemoteActionRefusal):
                     self.claim(profile_id='p2', ssh=alias)
-                # Service/cluster claims on distinct profiles keep their old
-                # behavior even when these profiles share a public host key.
-                other = self.claim(operation=operation, profile_id='p2', ssh=alias)
+                # SECFIX7-C: overlapping host keys block the same unit across
+                # alias SSH connections, while distinct units stay independent.
+                with self.assertRaises(remote_actions.RemoteActionRefusal) as caught_same:
+                    self.claim(operation=operation, profile_id='p2', ssh=alias)
+                self.assertEqual(caught_same.exception.code, 'pending_audit')
+                other = self.claim(operation=operation, profile_id='p2', ssh=alias, unit='mysql-other.service')
                 other.complete('ok')
                 service.complete('ok')
                 recording = self.claim(password='SHA256')

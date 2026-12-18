@@ -393,10 +393,30 @@ def _host_key_claims(fingerprint):
     return sorted(claims)
 
 
-def _saved_host_key_claims(workspace, ssh_id, connection=None):
+def _combined_host_key_claim(fingerprint):
+    """Legacy single-digest identity for a sorted comma-separated fingerprint string."""
+    if not isinstance(fingerprint, str) or not fingerprint:
+        return None
+    parts = [part.strip() for part in fingerprint.split(',')]
+    if not parts or not all(_HOST_KEY_FP_RE.fullmatch(part) for part in parts):
+        return None
+    combined = ', '.join(sorted(set(parts)))
+    return cluster_recovery._hash(['remote_host_key', combined])
+
+
+def _match_host_key_claims(fingerprint):
+    """Per-key claim digests plus the legacy combined digest for matching."""
+    claims = set(_host_key_claims(fingerprint))
+    combined = _combined_host_key_claim(fingerprint)
+    if combined:
+        claims.add(combined)
+    return claims
+
+
+def _saved_host_key_fingerprint(workspace, ssh_id, connection=None):
     """Read local pinned trust only; never sign in or fetch a saved secret."""
     if not ssh_id:
-        return []
+        return None
     try:
         if connection is None:
             ssh = ssh_connections.get(workspace.store, ssh_id)
@@ -406,40 +426,89 @@ def _saved_host_key_claims(workspace, ssh_id, connection=None):
             row = connection.execute('SELECT payload FROM records WHERE id = ? AND kind = ?',
                                      (ssh_id, ssh_connections.KIND)).fetchone()
             if row is None:
-                return []
+                return None
             ssh = json.loads(row[0])
             ssh['_known_hosts'] = os.path.join(os.path.dirname(os.path.abspath(str(workspace.store.path))),
                                                'ssh_known_hosts')
-        return _host_key_claims(cluster_recovery._host_keys(ssh)['fingerprint'])
+        return cluster_recovery._host_keys(ssh)['fingerprint']
     except (ValueError, OSError, KeyError):
         # Older/incomplete links still participate by profile, SSH/unit and
         # host_claim. Their existing service/recovery behavior is unchanged.
-        return []
+        return None
+
+
+def _saved_host_key_claims(workspace, ssh_id, connection=None):
+    """Read local pinned trust only; never sign in or fetch a saved secret."""
+    return _host_key_claims(_saved_host_key_fingerprint(workspace, ssh_id, connection))
+
+
+def _saved_match_host_key_claims(workspace, ssh_id, connection=None):
+    """Read local pinned trust as per-key digests plus the legacy combined digest."""
+    return _match_host_key_claims(_saved_host_key_fingerprint(workspace, ssh_id, connection))
+
+
+def _row_durable_host_key_claims(workspace, target, connection=None, include_members=False):
+    """Return host-key claim digests bound to the audit row itself (no unverified SSH fallback)."""
+    if not isinstance(target, dict):
+        return set()
+    claims = set(_valid_claim_hashes(target.get('host_key_claims')))
+    if not claims:
+        # Older rows lack host_key_claims. Their own durable identity comes
+        # first: an earlier single digest and any unredacted fingerprint keys
+        # stored at claim time. When the saved SSH record's combined
+        # fingerprint still hashes to host_key_claim, it has not been
+        # retargeted, so expand its per-key claims safely.
+        legacy_claims = _valid_claim_hashes([target.get('host_key_claim')])
+        claims.update(legacy_claims)
+        claims.update(_host_key_claims(target.get('host_key_fingerprint')))
+        if legacy_claims:
+            saved_fp = _saved_host_key_fingerprint(workspace, target.get('ssh_id'), connection)
+            saved_combined = _combined_host_key_claim(saved_fp)
+            if saved_combined and saved_combined in legacy_claims:
+                claims.update(_host_key_claims(saved_fp))
+    if include_members:
+        claims.update(_valid_claim_hashes(target.get('member_host_key_claims')))
+    return claims
+
+
+def _row_member_host_key_claims(workspace, target, connection=None):
+    """Return host-key claim digests for topology members recorded on an audit row."""
+    if not isinstance(target, dict):
+        return set()
+    member_claims = _valid_claim_hashes(target.get('member_host_key_claims'))
+    if member_claims:
+        return set(member_claims)
+    claims = set()
+    if isinstance(target.get('member_ssh_units'), list):
+        for pair in target['member_ssh_units']:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0]:
+                claims.update(_saved_host_key_claims(workspace, pair[0], connection))
+    return claims
+
+
+def _row_member_units(target):
+    """Return the set of systemd units recorded for topology members on an audit row."""
+    if not isinstance(target, dict):
+        return set()
+    units = set()
+    if isinstance(target.get('member_ssh_units'), list):
+        for pair in target['member_ssh_units']:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2 and isinstance(pair[1], str) and pair[1]:
+                units.add(pair[1])
+    if not units and isinstance(target.get('unit'), str) and target['unit']:
+        units.add(target['unit'])
+    return units
 
 
 def _row_host_key_claims(workspace, target, connection=None, include_members=False):
     """Return the set of per-key claim digests for an audit row target."""
     if not isinstance(target, dict):
         return set()
-    claims = set(_valid_claim_hashes(target.get('host_key_claims')))
+    claims = _row_durable_host_key_claims(workspace, target, connection=connection, include_members=False)
     if not claims:
-        # Older rows lack host_key_claims. Their own durable identity comes
-        # first: an earlier single digest (the same formula as one per-key
-        # claim, so it matches a single-key host) and the fingerprint stored
-        # at claim time. The saved SSH record is consulted only when the row
-        # has neither, because it may since have been retargeted or deleted.
-        claims.update(_valid_claim_hashes([target.get('host_key_claim')]))
-        claims.update(_host_key_claims(target.get('host_key_fingerprint')))
-        if not claims:
-            claims.update(_saved_host_key_claims(workspace, target.get('ssh_id'), connection))
+        claims.update(_saved_host_key_claims(workspace, target.get('ssh_id'), connection))
     if include_members:
-        member_claims = _valid_claim_hashes(target.get('member_host_key_claims'))
-        if member_claims:
-            claims.update(member_claims)
-        elif isinstance(target.get('member_ssh_units'), list):
-            for pair in target['member_ssh_units']:
-                if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0]:
-                    claims.update(_saved_host_key_claims(workspace, pair[0], connection))
+        claims.update(_row_member_host_key_claims(workspace, target, connection))
     return claims
 
 
@@ -640,13 +709,46 @@ def _host_claim_rows(workspace, connection=None, recovery_unknown=True):
             yield row
 
 
+def _row_matches_cluster_scope(target, workspace, galera_cluster_uuid=None, gr_group_name=None):
+    """Return True when target matches the given Galera cluster UUID or GR group name."""
+    if not isinstance(target, dict):
+        return False
+    norm_galera_uuid = galera_recovery._uuid(galera_cluster_uuid)
+    norm_gr_group = galera_recovery._uuid(gr_group_name)
+    cluster_claim = _cluster_claim_id(
+        workspace, galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
+    )
+    if cluster_claim is not None and target.get('cluster_claim') == cluster_claim:
+        return True
+    if norm_galera_uuid and any(
+        galera_recovery._uuid(target.get(field)) == norm_galera_uuid
+        for field in ('galera_cluster_uuid', 'cluster_state_uuid')
+    ):
+        return True
+    if norm_gr_group and any(
+        galera_recovery._uuid(target.get(field)) == norm_gr_group
+        for field in ('gr_group_name', 'group_replication_group_name')
+    ):
+        return True
+    return False
+
+
 def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
-                  galera_cluster_uuid=None, gr_group_name=None, host_key_claims=None, recording=False):
+                  galera_cluster_uuid=None, gr_group_name=None, host_key_claims=None, recording=False,
+                  host_key_fingerprint=None):
     """Yield live claims matching a host, cluster scope or topology member."""
     rows = _host_claim_rows(workspace, connection)
     claimant_keys = set(_valid_claim_hashes(host_key_claims))
+    if host_key_fingerprint:
+        claimant_keys.update(_match_host_key_claims(host_key_fingerprint))
     if not claimant_keys:
-        claimant_keys = set(_saved_host_key_claims(workspace, ssh_id, connection))
+        claimant_keys = _saved_match_host_key_claims(workspace, ssh_id, connection)
+    elif not host_key_fingerprint and ssh_id:
+        saved_fp = _saved_host_key_fingerprint(workspace, ssh_id, connection)
+        if saved_fp and set(_host_key_claims(saved_fp)) == claimant_keys:
+            combined = _combined_host_key_claim(saved_fp)
+            if combined:
+                claimant_keys.add(combined)
     claim = _host_claim_id(workspace, profile_id, ssh_id, unit) if ssh_id and unit else None
     fixed_gcomm = galera_recovery._fixed_uuid(gcomm_uuid) if galera_recovery._uuid(gcomm_uuid) else None
     norm_galera_uuid = galera_recovery._uuid(galera_cluster_uuid)
@@ -658,11 +760,25 @@ def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uu
         target = row.get('target') or {}
         if not isinstance(target, dict):
             continue
-        if (claimant_keys and (recording or row.get('operation') == TRACE_OPERATION)
-                and claimant_keys.intersection(
-                    _row_host_key_claims(workspace, target, connection, include_members=recording))):
-            yield row
-            continue
+        if claimant_keys:
+            if recording or row.get('operation') == TRACE_OPERATION:
+                if claimant_keys.intersection(
+                        _row_host_key_claims(workspace, target, connection, include_members=recording)):
+                    yield row
+                    continue
+            else:
+                row_keys = _row_host_key_claims(workspace, target, connection, include_members=False)
+                row_unit = target.get('unit')
+                if (claimant_keys.intersection(row_keys)
+                        and (not unit or not row_unit or row_unit == unit)):
+                    yield row
+                    continue
+                member_keys = _row_member_host_key_claims(workspace, target, connection)
+                member_units = _row_member_units(target)
+                if (claimant_keys.intersection(member_keys)
+                        and (not unit or not member_units or unit in member_units)):
+                    yield row
+                    continue
         if profile_id and (target.get('profile_id') == profile_id or target.get('node') == profile_id):
             yield row
             continue
@@ -723,11 +839,13 @@ def _recovery_unknown_refusal(tail):
 
 
 def _check_no_pending(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
-                      galera_cluster_uuid=None, gr_group_name=None, host_key_claims=None, recording=False):
+                      galera_cluster_uuid=None, gr_group_name=None, host_key_claims=None, recording=False,
+                      host_key_fingerprint=None):
     for row in _pending_rows(
         profile_id, ssh_id, unit, workspace, connection=connection, gcomm_uuid=gcomm_uuid,
         galera_cluster_uuid=galera_cluster_uuid, gr_group_name=gr_group_name,
         host_key_claims=host_key_claims, recording=recording,
+        host_key_fingerprint=host_key_fingerprint,
     ):
         if row.get('operation') == TRACE_OPERATION:
             raise RemoteActionRefusal(
@@ -866,6 +984,7 @@ def _claim_attempt(audit, profile_id, ssh_id, unit, workspace, command, target, 
                     profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
                     galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
                     host_key_claims=key_claims, recording=audit.operation == TRACE_OPERATION,
+                    host_key_fingerprint=target.get('host_key_fingerprint'),
                 )
                 return conn
             except BaseException:
@@ -3623,6 +3742,32 @@ def _acknowledge_cluster_scope(workspace, connection, profile_id, ctx):
     return scope
 
 
+def _acknowledge_host_key_mismatch(workspace, target, profile_id, ssh_id, ack_keys, scope, connection):
+    """True when the row has durable host keys disjoint from the acknowledging target."""
+    if not ack_keys or not isinstance(target, dict):
+        return False
+    if _row_matches_cluster_scope(
+            target, workspace,
+            galera_cluster_uuid=scope['galera_cluster_uuid'],
+            gr_group_name=scope['gr_group_name'],
+    ):
+        return False
+    own_durable = _row_durable_host_key_claims(workspace, target, connection=connection, include_members=False)
+    member_durable = set(_valid_claim_hashes(target.get('member_host_key_claims')))
+    if member_durable:
+        return ack_keys.isdisjoint(own_durable | member_durable)
+    is_legacy_topology = bool(
+        target.get('topology_claim')
+        or target.get('member_profile_ids')
+        or target.get('member_ssh_units')
+    )
+    if (is_legacy_topology
+            and profile_id not in (target.get('profile_id'), target.get('node'))
+            and (not ssh_id or target.get('ssh_id') != ssh_id)):
+        return False
+    return bool(own_durable) and ack_keys.isdisjoint(own_durable)
+
+
 def acknowledge(payload, workspace):
     """Resolve abandoned pending host-command audits after SSH, verification and after-report wait."""
     _check_workspace(workspace)
@@ -3667,6 +3812,20 @@ def acknowledge(payload, workspace):
                     message += (' Its cluster could not be read, so claims on other members of its cluster '
                                 'were not checked: acknowledge such a claim from the member the refusal names.')
                 raise RemoteActionRefusal(message, code='no_pending')
+            ack_keys = _saved_match_host_key_claims(workspace, ssh_id, conn)
+            if ack_keys:
+                for row in rows:
+                    if _acknowledge_host_key_mismatch(
+                            workspace, row.get('target'), profile_id, ssh_id, ack_keys, scope, conn,
+                    ):
+                        where = _pending_row_label(workspace, row)
+                        raise RemoteActionRefusal(
+                            'This pending host-command audit belongs to a different SSH host key (%s). '
+                            'Acknowledge it from %s with its original host key instead; nothing was acknowledged.'
+                            % (where['text'], where['member']),
+                            code='host_key_mismatch',
+                            fix='Use a connection linked to the host whose SSH key matches the pending audit.',
+                        )
             if any(row.get('operation') == TRACE_OPERATION for row in rows):
                 raise RemoteActionRefusal(
                     'A recording still holds this host. Wait for its lease to end; no acknowledgement is needed.',

@@ -226,8 +226,12 @@ def _topology_pending_rows(workspace, group_name, member_specs=(), connection=No
     member_ssh_units = set()
     member_fixed_gcomms = set()
     member_host_keys = set()
+    member_key_units = []
     for pid, ssh_id, unit, gcomm_uuid in member_specs:
-        member_host_keys.update(remote_actions._saved_host_key_claims(workspace, ssh_id, connection))
+        m_keys = remote_actions._saved_match_host_key_claims(workspace, ssh_id, connection)
+        if m_keys:
+            member_host_keys.update(m_keys)
+            member_key_units.append((m_keys, unit))
         if pid:
             member_pids.add(pid)
         if ssh_id and unit:
@@ -240,12 +244,30 @@ def _topology_pending_rows(workspace, group_name, member_specs=(), connection=No
         target = row.get('target') or {}
         if not isinstance(target, dict):
             continue
-        if (row.get('operation') == remote_actions.TRACE_OPERATION
-                and member_host_keys
-                and member_host_keys.intersection(
-                    remote_actions._row_host_key_claims(workspace, target, connection))):
-            yield row
-            continue
+        if row.get('operation') == remote_actions.TRACE_OPERATION:
+            if (member_host_keys
+                    and member_host_keys.intersection(
+                        remote_actions._row_host_key_claims(workspace, target, connection))):
+                yield row
+                continue
+        elif member_key_units:
+            row_keys = remote_actions._row_host_key_claims(workspace, target, connection, include_members=False)
+            row_unit = target.get('unit')
+            if row_keys and any(
+                m_keys.intersection(row_keys) and (not m_unit or not row_unit or m_unit == row_unit)
+                for m_keys, m_unit in member_key_units
+            ):
+                yield row
+                continue
+            row_member_keys = remote_actions._row_member_host_key_claims(workspace, target, connection)
+            row_member_units = remote_actions._row_member_units(target)
+            if row_member_keys and any(
+                m_keys.intersection(row_member_keys)
+                and (not m_unit or not row_member_units or m_unit in row_member_units)
+                for m_keys, m_unit in member_key_units
+            ):
+                yield row
+                continue
         if topo_claim is not None and target.get('topology_claim') == topo_claim:
             yield row
             continue
@@ -359,6 +381,7 @@ def _claim_cluster_attempt(audit, profile_id, ssh_id, unit, workspace, command, 
                     profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
                     galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
                     host_key_claims=key_claims,
+                    host_key_fingerprint=target.get('host_key_fingerprint'),
                 )
                 _check_no_topology_pending(workspace, group_name, member_specs=member_specs, connection=conn)
                 if topo_claim is not None:

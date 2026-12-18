@@ -1097,6 +1097,7 @@
         "test/test_remote_trace_secfix2.py",
         "test/test_remote_trace_secfix3.py",
         "test/test_remote_trace_secfix3a.py",
+        "test/test_remote_claims_secfix7.py",
         "test/test_remote_trace_secfix4_claims.py",
         "test/test_remote_trace_secfix4_spawn.py",
         "test/test_remote_trace_secfix5_cmd.py",
