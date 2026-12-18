@@ -517,7 +517,8 @@ class TestClientSelection(unittest.TestCase):
             with self.subTest(file_mode=file_mode, folder_mode=folder_mode):
                 os.chmod(path, file_mode)
                 os.chmod(folder, folder_mode)
-                with mock.patch.object(connector, '_run_bounded') as run:
+                with mock.patch.object(connector, '_run_bounded') as run, \
+                        mock.patch.object(connector, '_private_group', return_value=False):
                     with self.assertRaisesRegex(ValueError, 'can be changed by other users'):
                         connector.probe_client(path)
                     run.assert_not_called()
@@ -576,6 +577,182 @@ class TestClientSelection(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, 'can be changed by other users'):
                         connector.probe_client(path)
+
+    def _upg_trust_fixture(self, group_text, passwd_text):
+        etc_dir = os.path.join(self.temp.name, 'etc')
+        os.makedirs(etc_dir, exist_ok=True)
+        group_file = os.path.join(etc_dir, 'group')
+        passwd_file = os.path.join(etc_dir, 'passwd')
+        with open(group_file, 'w', encoding='utf-8') as handle:
+            handle.write(group_text)
+        with open(passwd_file, 'w', encoding='utf-8') as handle:
+            handle.write(passwd_text)
+
+        def read(etc_path):
+            target = {'/etc/group': group_file, '/etc/passwd': passwd_file}[etc_path]
+            with open(target, 'r', encoding='utf-8') as handle:
+                return handle.read()
+
+        return group_file, passwd_file, read
+
+    def test_linux_user_private_group_trust_rules(self):
+        path = self.binary()
+        folder = os.path.dirname(path)
+        real_lstat = os.lstat
+        user_uid = 1003
+        user_gid = 1003
+        base_passwd = 'root:x:0:0:root:/root:/bin/bash\ntester:x:1003:1003:Tester:/home/tester:/bin/bash\n'
+        pw_entry = type('Passwd', (), {'pw_name': 'tester'})()
+        expected_error = 'The database client or a folder above it can be changed by other users.'
+
+        cases = [
+            ('linux_empty_members', 'linux', 0o775, 0o775, user_gid,
+             'root:x:0:\ntester:x:1003:\n', base_passwd, True),
+            ('linux_self_member', 'linux', 0o775, 0o775, user_gid,
+             'tester:x:1003:tester\n', base_passwd, True),
+            ('linux_legacy_platform_prefix', 'linux2', 0o775, 0o755, user_gid,
+             'tester:x:1003:\n', base_passwd, True),
+            ('linux_second_member', 'linux', 0o775, 0o755, user_gid,
+             'tester:x:1003:tester,other\n', base_passwd, False),
+            ('linux_duplicate_gid_second_member', 'linux', 0o775, 0o755, user_gid,
+             'tester:x:1003:\nother:x:1003:bob\n', base_passwd, False),
+            ('linux_other_passwd_user_with_primary_gid', 'linux', 0o775, 0o755, user_gid,
+             'tester:x:1003:\n',
+             base_passwd + 'other:x:1004:1003:Other:/home/other:/bin/bash\n', False),
+            ('linux_gid_missing_from_group', 'linux', 0o775, 0o755, user_gid,
+             'root:x:0:\n', base_passwd, False),
+            ('linux_group_name_differs', 'linux', 0o775, 0o755, user_gid,
+             'developers:x:1003:\n', base_passwd, False),
+            ('linux_world_write_with_private_group', 'linux', 0o777, 0o755, user_gid,
+             'tester:x:1003:\n', base_passwd, False),
+            ('linux_world_write_on_file_with_private_group', 'linux', 0o755, 0o777, user_gid,
+             'tester:x:1003:\n', base_passwd, False),
+            ('linux_oversized_group', 'linux', 0o775, 0o755, user_gid,
+             'tester:x:1003:\n' + ('#' * (4 * 1024 * 1024)), base_passwd, False),
+            ('linux_oversized_passwd', 'linux', 0o775, 0o755, user_gid,
+             'tester:x:1003:\n', base_passwd + ('#' * (4 * 1024 * 1024)), False),
+            ('linux_malformed_group_line', 'linux', 0o775, 0o755, user_gid,
+             'tester:x:1003:\n+:::\n', base_passwd, False),
+            ('darwin_private_group_refused', 'darwin', 0o775, 0o755, user_gid,
+             'tester:x:1003:\n', base_passwd, False),
+        ]
+
+        for name, platform, folder_mode, file_mode, gid, group_text, passwd_text, accepted in cases:
+            _group_file, _passwd_file, read = self._upg_trust_fixture(group_text, passwd_text)
+
+            def lstat(candidate, _folder_mode=folder_mode, _file_mode=file_mode, _gid=gid):
+                info = real_lstat(candidate)
+                fields = list(info)
+                if fields[4] != 0:
+                    fields[4] = user_uid
+                    fields[5] = user_gid
+                if candidate == folder:
+                    fields[0] = stat.S_IFDIR | _folder_mode
+                    fields[4] = user_uid
+                    fields[5] = _gid
+                elif candidate == path:
+                    fields[0] = stat.S_IFREG | _file_mode
+                    fields[4] = user_uid
+                    fields[5] = _gid
+                return os.stat_result(fields)
+
+            with self.subTest(name=name), \
+                    mock.patch.object(connector.sys, 'platform', platform), \
+                    mock.patch.object(connector.os, 'geteuid', return_value=user_uid), \
+                    mock.patch.object(connector.os, 'getegid', return_value=user_gid), \
+                    mock.patch('pwd.getpwuid', return_value=pw_entry):
+                if accepted:
+                    connector._check_client_trust(path, _lstat=lstat, _read=read)
+                else:
+                    with self.assertRaises(ValueError) as caught:
+                        connector._check_client_trust(path, _lstat=lstat, _read=read)
+                    self.assertEqual(str(caught.exception), expected_error)
+
+    def test_linux_user_private_group_refuses_oversized_numbers_without_raising(self):
+        import pwd
+        name = pwd.getpwuid(os.geteuid()).pw_name
+        gid = os.getegid()
+        huge = '9' * 5000
+        passwd = '%s:x:%d:%d::/home/u:/bin/sh\n' % (name, os.geteuid(), gid)
+        for group, users in (('%s:x:%s:\n' % (name, huge), passwd),
+                             ('%s:x:%d:\n' % (name, gid), '%s:x:%s:%d::/h:/bin/sh\n' % (name, huge, gid)),
+                             ('%s:x:%d:\n' % (name, gid), '%s:x:%d:%s::/h:/bin/sh\n' % (name, os.geteuid(), huge))):
+            files = {'/etc/group': group, '/etc/passwd': users}
+            self.assertFalse(connector._private_group(gid, _read=files.__getitem__))
+
+    def test_linux_user_private_group_caching_and_bounded_reads(self):
+        target = self.binary(folder='upg-target')
+        target_dir = os.path.dirname(target)
+        alias_dir = os.path.join(os.path.realpath(self.temp.name), 'upg-alias')
+        private_client_dir(alias_dir)
+        link = os.path.join(alias_dir, 'mysql')
+        os.symlink(target, link)
+        real_lstat = os.lstat
+        user_uid = 1003
+        user_gid = 1003
+        pw_entry = type('Passwd', (), {'pw_name': 'tester'})()
+        expected_error = 'The database client or a folder above it can be changed by other users.'
+
+        group_file, passwd_file, base_read = self._upg_trust_fixture(
+            'tester:x:1003:\n',
+            'tester:x:1003:1003:Tester:/home/tester:/bin/bash\n')
+        reads = []
+
+        def counting_read(etc_path):
+            reads.append(etc_path)
+            return base_read(etc_path)
+
+        def lstat(candidate):
+            info = real_lstat(candidate)
+            fields = list(info)
+            if fields[4] != 0:
+                fields[4] = user_uid
+                fields[5] = user_gid
+            if candidate in (alias_dir, target_dir):
+                fields[0] = stat.S_IFDIR | 0o775
+            elif candidate == target:
+                fields[0] = stat.S_IFREG | 0o775
+            return os.stat_result(fields)
+
+        with mock.patch.object(connector.sys, 'platform', 'linux'), \
+                mock.patch.object(connector.os, 'geteuid', return_value=user_uid), \
+                mock.patch.object(connector.os, 'getegid', return_value=user_gid), \
+                mock.patch('pwd.getpwuid', return_value=pw_entry):
+            # One call caches across alias_dir, target_dir, and target.
+            connector._check_client_trust(link, _lstat=lstat, _read=counting_read)
+            self.assertEqual(reads, ['/etc/group', '/etc/passwd'])
+
+            # Changes between calls take effect immediately (no module cache).
+            with open(group_file, 'w', encoding='utf-8') as handle:
+                handle.write('tester:x:1003:tester,other\n')
+            with self.assertRaises(ValueError) as caught:
+                connector._check_client_trust(link, _lstat=lstat, _read=counting_read)
+            self.assertEqual(str(caught.exception), expected_error)
+            self.assertEqual(reads, ['/etc/group', '/etc/passwd', '/etc/group', '/etc/passwd'])
+
+            # Default reader enforces 4 MiB boundary and fails closed on OSError.
+            real_open = open
+            exact_prefix = 'tester:x:1003:\n'
+            exact_pad = '#' * (4 * 1024 * 1024 - len(exact_prefix))
+            with open(group_file, 'w', encoding='utf-8') as handle:
+                handle.write(exact_prefix + exact_pad)
+
+            def fake_open(path_arg, *args, **kwargs):
+                mapped = {'/etc/group': group_file, '/etc/passwd': passwd_file}.get(path_arg, path_arg)
+                return real_open(mapped, *args, **kwargs)
+
+            with mock.patch('builtins.open', side_effect=fake_open):
+                self.assertTrue(connector._private_group(user_gid))
+                with real_open(group_file, 'a', encoding='utf-8') as handle:
+                    handle.write('#')
+                self.assertFalse(connector._private_group(user_gid))
+
+            def failing_read(_etc_path):
+                raise PermissionError('denied')
+
+            with self.assertRaises(ValueError) as caught:
+                connector._check_client_trust(link, _lstat=lstat, _read=failing_read)
+            self.assertEqual(str(caught.exception), expected_error)
 
     def test_a_mysql_link_to_a_versioned_file_is_a_valid_choice(self):
         # Code review D7: the name rule applies to the chosen path; the resolved
@@ -991,8 +1168,9 @@ class TestVersionAwareClients(unittest.TestCase):
                     if sys.platform == 'darwin' and os.stat(path).st_gid == 80:
                         mode |= 0o002
                     os.chmod(path, mode)
-                    with self.assertRaises(connector.ClientMissingError):
-                        conn.run('SELECT 1')
+                    with mock.patch.object(connector, '_private_group', return_value=False):
+                        with self.assertRaises(connector.ClientMissingError):
+                            conn.run('SELECT 1')
                     run.assert_not_called()
                 self.assertFalse(os.path.exists(marker))
 

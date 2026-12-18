@@ -15,6 +15,7 @@ Supported guests (x86_64): Ubuntu 24.04 and 22.04, Debian 12, Rocky 9, Fedora (c
 | `tools.sh` | bpftrace, sysbench, perf, jq, python3 |
 | `engines/{mysql,percona,mariadb}.sh` | Database install and lab configuration |
 | `scenarios/ebpf-probe.sh` | eBPF Phase 0 capability and visibility report |
+| `scenarios/linux-app.sh` | Desktop app package: install, sandbox, smoke, remove |
 | `lib.sh`, `engines/common.sh` | Shared helpers (not run directly) |
 
 ## Boot a guest
@@ -43,7 +44,7 @@ Every run is rerun safe. For `--role db` the last stdout line is `UNIT=<systemd 
 ### Roles
 
 - **db**: tools, one engine, then accounts. The engine gets `bind-address=0.0.0.0`, `innodb_buffer_pool_size=256M`, `performance_schema=ON` (MySQL and Percona; MariaDB keeps its default OFF unless `--pfs on`), a root password from `--root-password-file`, and a `monitor` user (`'%'` and `localhost`) with `PROCESS` on `*.*` and `SELECT` on `performance_schema.*`. Port 3306 is opened in firewalld when it runs. After the restart the script checks that the config drop-in took effect.
-- **desktop**: tools, a desktop with a display manager and auto-login for `tester`, then accounts including `tester`. Ubuntu: `ubuntu-desktop-minimal` (GDM) plus zenity, libsecret-tools, gnome-keyring. Debian: `gnome-core` plus the same extras. Rocky: the "Server with GUI" group (GDM), zenity, libsecret, gnome-keyring. Fedora: `plasma-desktop` with SDDM, kdialog, kwallet and libsecret. Auto-login does not unlock the keyring: a test that stores secrets must create or unlock the keyring itself.
+- **desktop**: tools, a desktop with a display manager and auto-login for `tester`, then accounts including `tester`. Ubuntu: `ubuntu-desktop-minimal` (GDM) plus zenity, libsecret-tools, gnome-keyring. Debian: `gnome-core` plus the same extras. Rocky: the "Server with GUI" group (GDM), zenity, libsecret, gnome-keyring. Fedora: `plasma-desktop` with SDDM, kdialog, kwallet and libsecret. Every desktop also gets the distribution's `nodejs` (Ubuntu 24.04 ships 18.19; on Rocky 9 the `nodejs:20` module stream is enabled first) so `scenarios/linux-app.sh` can run the desktop smoke. Auto-login does not unlock the keyring: a test that stores secrets must create or unlock the keyring itself.
 - **runner**: tools, git, python3 (and python3-venv on apt), nodejs and npm where packaged, and Xvfb.
 
 ## eBPF Phase 0 probe
@@ -71,6 +72,20 @@ The JSON fields are `host`, `bpftrace`, `kernel_security`, `probes`, `sudo_relay
 | mariadb | 10.11, 11.4, 11.8 | `deb.mariadb.org` or `rpm.mariadb.org`; key fingerprint `177F 4010 FE56 CA33 3630 0305 F165 6F24 C74C D1D8` is checked before use |
 
 Fedora is newer than the vendor repositories at times: the scripts use the newest Fedora path the vendor serves (the running release, then 44, then 43).
+
+## Desktop app scenario
+
+On a provisioned **desktop** guest, with `tester` logged in to its graphical session (GNOME on Wayland under GDM, or KDE Plasma on Wayland under SDDM; X display `:0` only when there is no Wayland socket), copy one package and `apps/desktop` (at least `scripts/smoke.cjs`, `scripts/smoke-output.cjs`, `backend.cjs` and `mysql-client.lock.json`) to the guest, then run as `lab`:
+
+```bash
+LINUX_APP_PACKAGE=~/myflames-X.Y.Z-linux-x64.deb LINUX_APP_SMOKE=~/desktop ./scenarios/linux-app.sh > linux-app.json
+```
+
+`LINUX_APP_PACKAGE` is a `.deb`, `.rpm` or `.AppImage`. The script writes one JSON document to stdout and progress to stderr; exit 0 when every required check passed, 1 when one failed, 2 when it could not run (missing input, no passwordless sudo, no `tester` session, no `node` for a deb or rpm). App processes run as `tester` inside the session (`sudo -u tester env -i ...` with `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY` and the session bus).
+
+Steps: `package` (kind, file, size, sha256); `install` (`apt-get install -y ./file.deb` or `dnf install -y ./file.rpm`: exit code, version, `/opt/myflames`, `chrome-sandbox` owner, mode and the mode electron-builder's after-install script should have chosen, desktop entry and its `Exec` line, and on Ubuntu the AppArmor profile file and whether `aa-status` lists it; an AppImage is copied to `/home/tester/Applications/myflames.AppImage`, mode 0755, owned by `tester`); `refusal` (AppImage on Ubuntu only: the first start must exit 1 within 20 s naming the Chromium sandbox; a zenity dialog is closed so AppRun prints the text; the offered `sudo tee /etc/apparmor.d/NAME <<'PROFILE'` block and `sudo apparmor_parser -r` line are checked for that exact shape and applied); `smoke` (`node smoke.cjs /opt/myflames`, or the AppImage itself with `--smoke` and the same environment and success criteria smoke.cjs uses for a packaged app, including the bundled mysql client run from `--appimage-mount`; the last 20 output lines, URLs hidden, on failure); `sandbox` (the app started without `--smoke` for up to 30 s, then SIGTERM: per renderer `Seccomp` and whether its user and pid namespaces differ from the browser process, and any app process with `--no-sandbox`); `remove` (`apt-get remove -y` or `dnf remove -y`: `/opt/myflames`, the desktop entry and the Ubuntu profile gone; for an AppImage the file and the profile the scenario applied are removed so the snapshot stays reusable).
+
+Required checks (`checks`, failures listed in `failed`): install ok; `chrome-sandbox` root-owned with the mode after-install chooses (4755 only where `unshare --user` fails as root, 0755 otherwise) for deb and rpm; no `--no-sandbox` in the desktop entry; on Ubuntu the deb's AppArmor profile installed and loaded; on Ubuntu the AppImage refused, offered and applied the profile, then passed the smoke; smoke pass; at least one renderer, every renderer `Seccomp: 2`; no app process with `--no-sandbox`; removal clean.
 
 ## Accounts
 

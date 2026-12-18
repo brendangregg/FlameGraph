@@ -58,10 +58,12 @@
   },
   "appImage": { "artifactName": "myflames-${version}-linux-x64.AppImage", "executableArgs": [] },
   "deb": {
+    "packageName": "myflames",
     "artifactName": "myflames-${version}-linux-x64.deb",
     "recommends": ["libsecret-tools", "zenity"]
   },
   "rpm": {
+    "packageName": "myflames",
     "artifactName": "myflames-${version}-linux-x64.rpm",
     "fpm": ["--rpm-tag", "Recommends: libsecret, zenity"]
   }

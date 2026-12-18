@@ -145,6 +145,13 @@ test('the Linux configuration uses options supported by the pinned electron-buil
   await validateConfiguration(structuredClone(config), { isEnabled: false });
 });
 
+test('deb and rpm install as the package myflames, the name apt and dnf remove', () => {
+  // The CI removal step, the lab scenario and the install docs all use this name;
+  // without it electron-builder names the package after package.json (myflames-desktop).
+  assert.equal(config.deb.packageName, 'myflames');
+  assert.equal(config.rpm.packageName, 'myflames');
+});
+
 test('Linux builds only x64 AppImage, deb and rpm with exact release asset names', () => {
   assert.deepEqual(config.linux.target, [
     { target: 'AppImage', arch: ['x64'] }, { target: 'deb', arch: ['x64'] }, { target: 'rpm', arch: ['x64'] },

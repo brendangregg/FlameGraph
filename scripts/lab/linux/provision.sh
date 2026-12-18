@@ -90,9 +90,26 @@ install_desktop() {
   else
     printf '[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=tester\n' | write_root_file 0644 "$gdm_conf"
   fi
+  install_desktop_node
   $SUDO systemctl enable "$DM" >&2
   $SUDO systemctl set-default graphical.target >&2
   log "desktop installed ($DM, auto-login user tester); reboot the guest to start the session"
+}
+
+# Node.js from the distribution, for scenarios/linux-app.sh (it runs
+# apps/desktop/scripts/smoke.cjs, which needs only node's standard modules).
+# Ubuntu 24.04 packages nodejs 18; Debian 12 nodejs 18; Fedora nodejs (current
+# release stream). Rocky 9 ships Node.js as AppStream module streams: enable
+# nodejs:20 first so dnf does not pick the older default stream.
+install_desktop_node() {
+  case "$OS_ID" in
+    rocky|almalinux|rhel|centos)
+      $SUDO dnf -y module reset nodejs > /dev/null 2>&1 || true
+      $SUDO dnf -y module enable nodejs:20 >&2 || log "warning: could not enable the nodejs:20 module stream"
+      ;;
+  esac
+  pkg_install nodejs >&2
+  log "node ready: $(node --version 2>/dev/null || echo missing)"
 }
 
 install_runner() {

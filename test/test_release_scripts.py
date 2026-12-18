@@ -1165,7 +1165,8 @@ class DocsSyncWorkflowTest(unittest.TestCase):
     WORKFLOW_NAMES = {
         "docs-sync.yml", "fixtures-drift.yml", "impact.yml", "integration.yml",
         "macos-desktop.yml", "macos-retry.yml", "release-source-archive.yml",
-        "store-submit.yml", "test.yml", "windows-desktop.yml", "workspace.yml",
+        "linux-desktop.yml", "store-submit.yml", "test.yml", "windows-desktop.yml",
+        "workspace.yml",
     }
     STORE_JOB_SHA256 = "28a82b0a54712d6b7c62f323360c768b994d6e871a8cd78625dbdcaa2c886432"
     WORKFLOW_HEADER_SHA256 = "77d50414aa52fac83918236d18bbfdfa8d168ab2591f5a3f21085992aace1fd9"

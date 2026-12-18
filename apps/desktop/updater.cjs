@@ -48,10 +48,20 @@ function privateGroupVerdict(fileSystem, euid, identity) {
     const uid = identity && identity.uid !== undefined ? identity.uid : euid;
     const gid = identity && identity.gid !== undefined ? identity.gid : process.getegid();
     const name = identity && identity.name !== undefined ? identity.name : os.userInfo().username;
-    const readFile = identity && identity.readFile ? identity.readFile : file => fileSystem.readFileSync(file);
+    // Read at most MAX_ACCOUNT_FILE + 1 bytes, so a file that grows after any
+    // size check is still refused without reading it whole.
+    const boundedRead = file => {
+      const fd = fileSystem.openSync(file, 'r');
+      try {
+        const buffer = Buffer.alloc(MAX_ACCOUNT_FILE + 1);
+        let total = 0, read;
+        while (total < buffer.length && (read = fileSystem.readSync(fd, buffer, total, buffer.length - total, total)) > 0) total += read;
+        return buffer.subarray(0, total);
+      } finally { fileSystem.closeSync(fd); }
+    };
+    const readFile = identity && identity.readFile ? identity.readFile : boundedRead;
     if (!Number.isInteger(uid) || !Number.isInteger(gid) || typeof name !== 'string' || !name) return false;
     const lines = file => {
-      if (!(identity && identity.readFile) && fileSystem.statSync(file).size > MAX_ACCOUNT_FILE) throw new Error('too large');
       const data = readFile(file);
       if (Buffer.byteLength(data) > MAX_ACCOUNT_FILE) throw new Error('too large');
       return String(data).split('\n');
@@ -63,7 +73,8 @@ function privateGroupVerdict(fileSystem, euid, identity) {
       if (fields.length < 4 || !fields[0] || !DECIMAL.test(fields[2])) continue;
       if (Number(fields[2]) !== gid) continue;
       if (fields[0] !== name) return false;
-      if (fields[3].split(',').some(member => member !== '' && member !== name)) return false;
+      // The member list is empty or exactly the user (upg-rule: no other member, no padding).
+      if (fields[3] !== '' && fields[3] !== name) return false;
       groups += 1;
     }
     if (groups === 0) return false;

@@ -591,7 +591,85 @@ def logical_path(path, nt=None):
     return path
 
 
-def _check_client_trust(path, _lstat=None):
+def _private_group(gid, _read=None):
+    """Return whether gid is the current user's Linux user-private group."""
+    limit = 4 * 1024 * 1024
+    try:
+        egid = os.getegid()
+        euid = os.geteuid()
+        if not isinstance(gid, int) or isinstance(gid, bool) or gid != egid:
+            return False
+        import pwd
+        username = pwd.getpwuid(euid).pw_name
+    except (ImportError, KeyError, OSError, AttributeError, OverflowError, TypeError, ValueError):
+        return False
+    if not isinstance(username, str) or not username:
+        return False
+
+    def read_bounded(path):
+        with open(path, 'rb') as handle:
+            raw = handle.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError('System user or group file exceeds 4 MiB.')
+        return raw.decode('utf-8')
+
+    def load(path):
+        data = (_read or read_bounded)(path)
+        if isinstance(data, bytes):
+            if len(data) > limit:
+                raise ValueError('System user or group file exceeds 4 MiB.')
+            text = data.decode('utf-8')
+        elif isinstance(data, str):
+            if len(data) > limit or len(data.encode('utf-8')) > limit:
+                raise ValueError('System user or group file exceeds 4 MiB.')
+            text = data
+        else:
+            raise TypeError('System user or group reader must return str or bytes.')
+        if '\0' in text:
+            raise ValueError('System user or group file contains a NUL byte.')
+        return text
+
+    try:
+        group_text = load('/etc/group')
+        passwd_text = load('/etc/passwd')
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return False
+
+    found_group = False
+    for line in group_text.split('\n'):
+        if not line or line.startswith('#'):
+            continue
+        fields = line.split(':')
+        if len(fields) != 4:
+            return False
+        group_name, _pw, gid_text, members_text = fields
+        if not re.fullmatch(r'-?[0-9]{1,10}', gid_text):
+            return False
+        if int(gid_text) != gid:
+            continue
+        if group_name != username:
+            return False
+        if members_text and any(member != username for member in members_text.split(',')):
+            return False
+        found_group = True
+    if not found_group:
+        return False
+
+    for line in passwd_text.split('\n'):
+        if not line or line.startswith('#'):
+            continue
+        fields = line.split(':')
+        if len(fields) != 7:
+            return False
+        _pw_name, _pw_pass, uid_text, gid_text, _gecos, _home, _shell = fields
+        if not (re.fullmatch(r'-?[0-9]{1,10}', uid_text) and re.fullmatch(r'-?[0-9]{1,10}', gid_text)):
+            return False
+        if int(gid_text) == gid and int(uid_text) != euid:
+            return False
+    return True
+
+
+def _check_client_trust(path, _lstat=None, _read=None):
     """Refuse chosen clients whose file or containing folders are untrusted."""
     message = "The database client or a folder above it can be changed by other users."
     if os.name == 'nt':
@@ -629,6 +707,7 @@ def _check_client_trust(path, _lstat=None):
         raise ValueError("Choose a database client in Program Files or your user profile.")
 
     seen = set()
+    private_groups = {}
     if not os.path.lexists(path):
         raise ValueError("The database client must be an existing regular file.")
     try:
@@ -646,9 +725,18 @@ def _check_client_trust(path, _lstat=None):
                     # write access; any write for others is still refused.
                     admin_only = (sys.platform == 'darwin' and info.st_gid == _MACOS_ADMIN_GID and
                                   not info.st_mode & 0o002)
-                    if not admin_only and not (stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
-                                               info.st_mode & stat.S_ISVTX):
-                        raise ValueError(message)
+                    root_sticky = (stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
+                                   info.st_mode & stat.S_ISVTX)
+                    if not admin_only and not root_sticky:
+                        private_only = False
+                        if sys.platform.startswith('linux') and not info.st_mode & 0o002:
+                            gid = info.st_gid
+                            if gid not in private_groups:
+                                private_groups[gid] = (_private_group(gid) if _read is None
+                                                       else _private_group(gid, _read=_read))
+                            private_only = private_groups[gid]
+                        if not private_only:
+                            raise ValueError(message)
                 parent = os.path.dirname(current)
                 if parent == current:
                     break

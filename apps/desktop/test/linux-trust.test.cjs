@@ -74,6 +74,28 @@ test('private group: a second member in /etc/group refuses', posix, () => {
   assert.equal(upgVerdict({ group: 'tester:x:1001:tester,bob\n' }), false);
 });
 
+test('private group: the member list is empty or exactly the user, never padded', posix, () => {
+  assert.equal(upgVerdict({ group: 'tester:x:1001:tester\n' }), true);
+  assert.equal(upgVerdict({ group: 'tester:x:1001:\n' }), true);
+  assert.equal(upgVerdict({ group: 'tester:x:1001:tester,,\n' }), false);
+  assert.equal(upgVerdict({ group: 'tester:x:1001:,tester\n' }), false);
+});
+
+test('private group: the default reader stops at 4 MiB + 1 byte, even if the file grows', posix, () => {
+  const { file, fileSystem } = upgTree();
+  let requested = 0, opened = 0, closed = 0;
+  const reader = {
+    ...fileSystem,
+    openSync() { opened += 1; return 7; },
+    closeSync() { closed += 1; },
+    statSync() { return { size: 10 }; }, // claims small; the content is not
+    readSync(fd, buffer, offset, length) { requested += length; buffer.fill(0x61, offset, offset + length); return length; },
+  };
+  assert.equal(updater.trustedPosixPath(file, reader, 1001, { ...UPG }, 'linux'), false);
+  assert.ok(requested <= 4 * MiB + 1, 'read at most 4 MiB + 1 byte, got ' + requested);
+  assert.equal(opened, closed);
+});
+
 test('private group: a second passwd user with that primary gid refuses', posix, () => {
   const passwd = 'tester:x:1001:1001::/home/tester:/bin/sh\nbob:x:1002:1001::/home/bob:/bin/sh\n';
   assert.equal(upgVerdict({ passwd }), false);

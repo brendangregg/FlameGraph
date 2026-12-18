@@ -57,8 +57,7 @@ private_group() (
     $3 + 0 != gid + 0 { next }
     $1 != name { bad = 1 }
     {
-      count = split($4, members, ",")
-      for (i = 1; i <= count; i++) if (members[i] != "" && members[i] != name) bad = 1
+      if ($4 != "" && $4 != name) bad = 1
       found = 1
     }
     END { exit (bad || !found) ? 1 : 0 }

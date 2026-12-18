@@ -597,11 +597,12 @@ class DiscoveryTests(unittest.TestCase):
     def test_common_and_path_copies_require_trust(self):
         binary = self.make(self.root / 'bin')
         binary.chmod(0o770)
-        with mock.patch.object(ct.subprocess, 'run', wraps=ct.subprocess.run) as run:
+        with mock.patch.object(ct.subprocess, 'run', wraps=ct.subprocess.run) as run, \
+                mock.patch.object(ct.connector, '_private_group', return_value=False):
             report = ct.discover(path='', common_dirs=(str(binary.parent),), bundled=False)
             self.assertEqual(run.call_count, 0)
-        self.assertIn('Other users can change', report['skipped'][0]['reason'])
-        self.assertEqual(self.discover(binary.parent)['installations'], [])
+            self.assertIn('Other users can change', report['skipped'][0]['reason'])
+            self.assertEqual(self.discover(binary.parent)['installations'], [])
 
     def test_later_world_writable_path_copies_never_run_or_win(self):
         trusted, planted = self.root / 'trusted/bin', self.root / 'planted/bin'
@@ -882,6 +883,7 @@ class DiscoveryTests(unittest.TestCase):
                     mock.patch.dict(os.environ, {'PATH': str(mysql.parent), 'MYFLAMES_BUNDLED_CLIENT_DIR': ''}), \
                     mock.patch('myflames.client_tools.COMMON_BIN_DIRS', ()), \
                     mock.patch.dict(ct.connector._CLIENT_CHOICES, {'mysql': None, 'mariadb': None}, clear=True), \
+                    mock.patch.object(ct.connector, '_private_group', return_value=False), \
                     mock.patch.object(ct, 'snapshot', side_effect=snapshot_then_loosen), \
                     mock.patch.object(ct, 'probe', side_effect=AssertionError('shortcut must not probe')):
                 conn = ct.connector.MySQLConnection(host='snapshot-race')
@@ -943,6 +945,7 @@ class DiscoveryTests(unittest.TestCase):
             return found
 
         with mock.patch.object(ct, 'snapshot', side_effect=snapshot_then_loosen), \
+                mock.patch.object(ct.connector, '_private_group', return_value=False), \
                 mock.patch.object(ct.subprocess, 'run', wraps=ct.subprocess.run) as run:
             report = self.discover(mysql.parent, names=('mysql',))
         # Inventory reports the trust refusal without launching even --version.
