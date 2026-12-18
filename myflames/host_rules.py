@@ -66,6 +66,8 @@ SQL_VARIABLES = (
     "innodb_flush_log_at_trx_commit",
     "innodb_temp_tablespaces_dir",
     "internal_tmp_disk_storage_engine",
+    "innodb_data_home_dir",
+    "innodb_temp_data_file_path",
 )
 
 SQL_STATUS = (
@@ -319,10 +321,13 @@ RULES = {
         "caveat": (
             "statvfs f_bavail reports blocks available to unprivileged users (excluding root-reserved blocks, e.g. 5% "
             "default in mkfs.ext4(8)). No universal percentage threshold exists above zero; plan headroom against "
-            "table growth, redo capacity, and binary log retention."
+            "table growth, redo capacity, and binary log retention. Free space is judged only when mysqld and the "
+            "reader see the same mount at that path (filesystem_view \"same\"): mount points are relative to each process's "
+            "root, so mysqld in a container or chroot can see a different filesystem at the same path."
         ),
         "source": (
-            "POSIX statvfs(3), mkfs.ext4(8) (-m reserved blocks), "
+            "POSIX statvfs(3), mkfs.ext4(8) (-m reserved blocks), Linux proc_pid_mountinfo(5) field 5 (mount point "
+            "relative to the process's root directory), "
             "mysql-server 9.7.0 sql/binlog.cc:3800 (MY_WAIT_IF_FULL), mysys/my_write.cc:143-151, "
             "storage/innobase/os/os0file.cc:2775-2776, storage/innobase/handler/ha_innodb.cc:2204-2211, "
             "storage/innobase/handler/handler0alter.cc:385-393, and "
@@ -334,43 +339,65 @@ RULES = {
         "title": "Device latency behind datadir",
         "rule": _NO_THRESHOLD,
         "why": (
-            "read_await_ms and write_await_ms measure average kernel-observed time per I/O request (queue time plus "
-            "device service time) for the block device backing datadir."
+            "read_await_ms and write_await_ms measure average kernel-observed time per completed I/O request (queue "
+            "time plus device service time) for the block device backing datadir. An await is null when no request "
+            "of that kind completed in the window; in_flight is the number of requests still in progress at the end."
         ),
         "caveat": (
             "Acceptable latency differs by orders of magnitude across NVMe, local SATA SSD, cloud block volumes, and "
             "rotational HDDs, so kernel iostats documentation defines no universal threshold. Also inspect separate "
-            "redo or binlog devices if mounted separately."
+            "redo or binlog devices if mounted separately. When no request completed in the window, the check is "
+            "watch if requests were still in flight (outstanding requests, none finished: a stall or a long request, "
+            "which one sample cannot tell apart) and ok if nothing was in flight (no I/O completed in the window)."
         ),
-        "source": "Linux kernel Documentation/admin-guide/iostats.rst and Documentation/ABI/testing/sysfs-block.",
+        "source": (
+            "Linux kernel Documentation/admin-guide/iostats.rst:42-73 (fields 1, 4, 5 and 8 count completed "
+            "requests; field 9 is I/Os currently in progress) and Documentation/ABI/testing/sysfs-block."
+        ),
         "settings": [],
     },
     "disk_utilization": {
         "title": "Device utilization behind datadir",
         "rule": _NO_THRESHOLD,
         "why": (
-            "Utilization is the percentage of the window during which the device had at least one I/O in flight "
-            "(/proc/diskstats field 13), reported alongside queue depth and queue settings."
+            "Utilization is about the share of the window the kernel accounted the device as busy (iostats field 10, "
+            "milliseconds spent doing I/Os; column 13 of /proc/diskstats), reported alongside queue depth and "
+            "queue settings."
         ),
         "caveat": (
-            "For parallel SSD, NVMe, and RAID devices, field 13 counts any non-zero in-flight request, so utilization "
-            "can approach 100% long before hardware queue saturation; judge saturation together with await and queue_depth."
+            "Since Linux 5.0 the busy-time counter counts jiffies in which a request started or completed, so it "
+            "can miss time when requests overlap and run longer than 2 jiffies: utilization is approximate and can "
+            "undercount. For parallel SSD, NVMe, and RAID devices, any non-zero in-flight request counts as busy, so "
+            "utilization can approach 100% long before hardware queue saturation; judge saturation together with "
+            "await and queue_depth."
         ),
-        "source": "Linux kernel Documentation/admin-guide/iostats.rst (field 11 weighted ms and field 13 ms doing I/O).",
+        "source": (
+            "Linux kernel Documentation/admin-guide/iostats.rst:75-80 (field 10 ms doing I/O and the Linux 5.0 "
+            "accounting note) and :82 (field 11 weighted ms)."
+        ),
         "settings": [],
     },
     "listen_overflows": {
         "title": "Listen queue overflows",
         "rule": "ok when listen_overflows == 0 and listen_drops == 0; watch when listen_drops > 0 alone; problem when listen_overflows > 0",
         "why": (
-            "TcpExtListenOverflows increments when incoming SYN packets arrive for a listening socket whose accept "
-            "queue is full, causing the kernel to drop connections."
+            "TcpExtListenOverflows increments when a listening socket's accept queue is full, both when a new "
+            "connection request arrives and when the kernel creates the child socket after the handshake, so new "
+            "connections were refused or delayed."
         ),
         "caveat": (
             "TcpExtListenDrops increments alongside ListenOverflows and also on other listening-socket drops such "
-            "as memory allocation failures. Both counters come from host-wide /proc/net/netstat, not per port."
+            "as memory allocation failures. Both counters cover every listening socket in mysqld's network "
+            "namespace (/proc/<pid>/net/netstat), not one port. With tcp_abort_on_overflow=0 (the default) "
+            "connections caught in a burst overflow can recover, so an overflow does not prove that clients failed "
+            "for good. net.core.somaxconn is per network namespace: it is shown only when mysqld's namespace is "
+            "confirmed to be the reader's or the comparison is unconfirmed (with a caveat)."
         ),
-        "source": "Linux kernel Documentation/networking/snmp_counter.rst (TcpExtListenOverflows, TcpExtListenDrops).",
+        "source": (
+            "Linux kernel Documentation/networking/snmp_counter.rst (TcpExtListenOverflows, TcpExtListenDrops), "
+            "net/ipv4/tcp_ipv4.c:1819 (tcp_v4_syn_recv_sock), Documentation/networking/ip-sysctl.rst:356-362 "
+            "(tcp_abort_on_overflow)."
+        ),
         "settings": ["net.core.somaxconn"],
     },
     "tcp_retransmits": {
@@ -466,10 +493,13 @@ RULES = {
         ),
         "why": (
             "Linux listen(2) silently truncates mysqld's back_log to net.core.somaxconn. If connection bursts fill "
-            "the effective accept queue faster than mysqld accepts, the kernel drops SYNs and increments ListenOverflows."
+            "the effective accept queue faster than mysqld accepts, the accept queue overflows, new connections are "
+            "refused or delayed, and the kernel increments ListenOverflows."
         ),
         "caveat": (
-            "ListenOverflows is host-wide across all listening sockets in /proc/net/netstat. MySQL 5.7 defaults to "
+            "ListenOverflows covers all listening sockets in mysqld's network namespace (/proc/<pid>/net/netstat). "
+            "net.core.somaxconn is per network namespace; when mysqld runs in another namespace the comparison is unknown, and when "
+            "the namespace could not be confirmed the comparison carries a caveat. MySQL 5.7 defaults to "
             "min(900, 50 + max_connections / 5), with integer division. MySQL 8.0.3 through 9.3 defaults to 0, "
             "autosized to min(max_connections, 65535); early 8.0.0-8.0.2 uses the 5.7 formula. MySQL 9.4+ defaults "
             "to 10000. MariaDB auto-sizes to min(900, 50 + max_connections / 5). Matching a default does not "
@@ -519,7 +549,8 @@ RULES = {
         "caveat": (
             "MariaDB lacks Innodb_os_log_fsyncs; its Innodb_data_fsyncs counts both data-file and non-write-through "
             "redo flushes. On MySQL, Innodb_data_fsyncs also includes redo fsyncs. write_await_ms averages all block "
-            "writes, not fsync cache flushes alone, and data fsyncs can run concurrently."
+            "writes, not fsync cache flushes alone, and data fsyncs can run concurrently. A null write_await_ms means "
+            "no write completed on that device in the window: no latency was measured, which is not a fast device."
         ),
         "source": (
             "M/storage/innobase/handler/ha_innodb.cc:1206,1255, log/log0files_io.cc:307, os/os0file.cc:2821; "
@@ -531,20 +562,26 @@ RULES = {
     "tmp_disk_tables_vs_tmpdir": {
         "title": "Created_tmp_disk_tables against datadir/tmpdir space",
         "rule": (
-            "ok when the active on-disk temp location (datadir or innodb_temp_tablespaces_dir on MySQL InnoDB; "
-            "tmpdir on MariaDB and MySQL 5.7 MyISAM) has free space and is disk-backed (or no disk spill); watch "
+            "ok when the active on-disk temp location (datadir or innodb_temp_tablespaces_dir on MySQL 8.0.13+ InnoDB; "
+            "the temporary tablespace file under innodb_data_home_dir on MySQL before 8.0.13 with InnoDB; tmpdir on MariaDB and "
+            "MySQL 5.7 MyISAM) has free space and is disk-backed (or no disk spill); watch "
             "when spilling onto tmpfs on MariaDB or MySQL 5.7 MyISAM (or MySQL datadir is tmpfs); problem when 0 "
-            "free bytes or inodes (ENOSPC)"
+            "free bytes or inodes (ENOSPC); unknown when the location or its free space cannot be established"
         ),
         "why": (
             "On MySQL (8.0+, and 5.7 unless internal_tmp_disk_storage_engine is MYISAM), Created_tmp_disk_tables "
-            "creates InnoDB temporary tables under datadir (or innodb_temp_tablespaces_dir), not tmpdir. On MariaDB "
-            "(and MySQL 5.7 with MYISAM), internal on-disk temporary tables use tmpdir, consuming tmpdir capacity "
-            "(or RAM and swap when MariaDB tmpdir is mounted on tmpfs)."
+            "creates InnoDB temporary tables in the InnoDB temporary tablespace (default ibtmp1 under innodb_data_home_dir "
+            "before 8.0.13; #innodb_temp under datadir or innodb_temp_tablespaces_dir from 8.0.13), not tmpdir. On "
+            "MariaDB (and MySQL 5.7 with MYISAM), internal on-disk temporary tables use tmpdir, consuming tmpdir "
+            "capacity (or RAM and swap when MariaDB tmpdir is mounted on tmpfs)."
         ),
         "caveat": (
-            "In MySQL 8.0.13+, InnoDB internal on-disk temp tables default to #innodb_temp under datadir (ibtmp1 in "
-            "5.7 and 8.0.11 to 8.0.12); internal_tmp_disk_storage_engine was removed in 8.0.16. MySQL filesort merges "
+            "In MySQL 8.0.13+, InnoDB internal on-disk temp tables default to #innodb_temp under datadir. In 5.7 and "
+            "8.0.0 to 8.0.12 they use the temporary tablespace file named first in innodb_temp_data_file_path "
+            "(ibtmp1 by default), placed in innodb_data_home_dir (datadir when empty). Before 8.0.16 the location "
+            "depends on internal_tmp_disk_storage_engine, so a missing value is unknown rather than assumed InnoDB; "
+            "the variable was removed in 8.0.16. Free space is judged only when mysqld and the reader see the same "
+            "mount at the target path (filesystem_view \"same\"). MySQL filesort merges "
             "use tmpdir; TempTable mmap overflow uses tmpdir only while enabled (8.0.16 to 8.3 default ON; off by "
             "default from 8.4; temptable_use_mmap removed in 9.4 while temptable_max_mmap defaults to 0) and does not "
             "increment Created_tmp_disk_tables. Binary log cache spills go to tmpdir on MySQL and MariaDB up to "
@@ -557,7 +594,11 @@ RULES = {
             "storage/temptable/include/temptable/memutils.h:199, storage/temptable/include/temptable/allocator.h:107; "
             "mysql-server 8.4.0 sql/sys_vars.cc:5118-5133; mysql-server 8.0.46 sql/sys_vars.cc:5360-5375; "
             "mysql-server 8.0.15 sql/sys_vars.cc:4601-4606; mysql-server 5.7.44 sql/sys_vars.cc:4413-4416, "
-            "sql/sql_tmp_table.cc:730, storage/innobase/handler/ha_innodb.cc:3723-3725,11826-11837; "
+            "sql/sql_tmp_table.cc:730, storage/innobase/handler/ha_innodb.cc:3677-3678,3723-3738,11826-11837, "
+            "storage/innobase/fsp/fsp0sysspace.cc:299-301, storage/innobase/fil/fil0fil.cc:3186-3254 "
+            "(fil_make_filepath); mysql-server 8.0.12 storage/innobase/handler/ha_innodb.cc:3718-3720,4027-4035; "
+            "mysql-server 8.0.13 storage/innobase/srv/srv0tmp.cc:48,326-347, "
+            "storage/innobase/include/sess0sess.h:137-144; "
             "mariadb-server 13.0.1 sql/sql_select.cc:22092,23331,23606-23609, sql/log_cache.cc:8,56-83, "
             "sql/log.cc:7541-7558; mariadb-server 11.4.12 sql/log.cc:6320-6322; mariadb-server 11.6.2 "
             "sql/log.cc:6214-6217; mariadb-server 11.7.1 sql/log_cache.cc:8,56-83; "
@@ -571,6 +612,8 @@ RULES = {
             "temptable_use_mmap",
             "internal_tmp_disk_storage_engine",
             "innodb_temp_tablespaces_dir",
+            "innodb_data_home_dir",
+            "innodb_temp_data_file_path",
         ],
     },
     "flush_method_vs_filesystem": {
@@ -1758,15 +1801,177 @@ def _check_oom_kills(host):
     )
 
 
+def _fxb_filesystem_reason(disk):
+    view = disk.get("filesystem_view")
+    if view == "same":
+        return ""
+    if view == "other":
+        return "Free space could not be read: mysqld sees a different filesystem at %s than the SSH login." % _disk_label(disk)
+    return "Free space could not be read: the filesystem at %s could not be compared with the SSH login's mount table." % _disk_label(disk)
+
+
+def _fxb_net_namespace(host):
+    """The report's network.namespace: "same", "other", or None (null, absent or unrecognized)."""
+    value = _dict(_dict(host).get("network")).get("namespace")
+    return value if value in ("same", "other") else None
+
+
+_FXB_NETNS_OTHER = (
+    "mysqld runs in another network namespace, whose net.core.somaxconn Host cannot read "
+    "(somaxconn is per network namespace)."
+)
+_FXB_NETNS_UNCONFIRMED = (
+    "mysqld's network namespace could not be confirmed to be the reader's, so net.core.somaxconn may belong "
+    "to another namespace."
+)
+
+
+def _fxb_await_state(disk, await_key, rate_key):
+    """("value", ms), ("none", None) when no request of that kind completed, or ("unknown", None).
+
+    The collector reports a null await when no request of that kind completed
+    in the window (iostats.rst fields 1 and 5 count completed requests). A null
+    await is read as "no completion" only when the matching completion rate is
+    0: a null rate means the window was not measured (for example the device
+    identity changed between samples), never that nothing completed.
+    """
+    ms = _num(disk.get(await_key))
+    if ms is not None:
+        return "value", ms
+    if _num(disk.get(rate_key)) == 0:
+        return "none", None
+    return "unknown", None
+
+
+def _fxb_await_text(state, ms, kind):
+    if state == "value":
+        return "%s ms %s" % (_count_text(_round(ms, 2)), kind)
+    if state == "none":
+        return "no %ss completed" % kind
+    return "%s not measured" % kind
+
+
+def _fxb_first_temp_file(spec):
+    """First file name of innodb_temp_data_file_path, or "" when unparseable.
+
+    mysql-server 5.7.44 storage/innobase/fsp/fsp0sysspace.cc SysTablespace::
+    parse_params: the name runs to the first ':' not followed by '\\', '/' or
+    ':', and files are separated by ';'.
+    """
+    text = str(spec or "").strip()
+    i = 0
+    while i < len(text):
+        if text[i] == ":" and not (i + 1 < len(text) and text[i + 1] in "\\/:"):
+            break
+        i += 1
+    if i >= len(text):
+        return ""
+    return text[:i].strip()
+
+
+def _fxb_mysql_temp_target(host, variables, vt):
+    """MySQL on-disk temp location, adding the pre-8.0.16 and pre-8.0.13 rules to _f2_mysql_temp_target.
+
+    Returns the same (role, label, disk, description, error) tuple.
+    """
+    import posixpath
+
+    if vt >= (8, 0, 16):
+        return _f2_mysql_temp_target(host, variables, vt)
+    raw_engine = variables.get("internal_tmp_disk_storage_engine")
+    disk_engine = str(raw_engine or "").strip().upper()
+    if not disk_engine:
+        # mysql-server 5.7.44 sql/sys_vars.cc:4411-4416 (MyISAM or InnoDB,
+        # default InnoDB); MyISAM tables go to tmpdir (sql/sql_tmp_table.cc:730).
+        return (
+            "unknown", "temp storage", None, "",
+            "internal_tmp_disk_storage_engine was not reported, so it is unknown whether on-disk internal "
+            "temporary tables go to tmpdir (MyISAM) or to the InnoDB temporary tablespace.",
+        )
+    if disk_engine != "INNODB" or vt >= (8, 0, 13):
+        return _f2_mysql_temp_target(host, variables, vt)
+    # Before 8.0.13 InnoDB internal temp tables live in the shared temporary
+    # tablespace: srv_data_home (innodb_data_home_dir, or the datadir when it is
+    # unset) joined with the file name from innodb_temp_data_file_path.
+    # mysql-server 5.7.44 storage/innobase/handler/ha_innodb.cc:3677-3678,
+    # 3723-3738, fsp/fsp0sysspace.cc:299-301 and fil/fil0fil.cc:3186-3254
+    # (fil_make_filepath appends the name without special-casing an absolute
+    # one); 8.0.12 ha_innodb.cc:3718-3720,4027-4035 is the same. Session
+    # temporary tablespaces (#innodb_temp) arrive in 8.0.13 (srv/srv0tmp.cc).
+    if variables.get("innodb_temp_data_file_path") is None or variables.get("innodb_data_home_dir") is None:
+        missing = [n for n in ("innodb_data_home_dir", "innodb_temp_data_file_path") if variables.get(n) is None]
+        return (
+            "unknown", "InnoDB temporary tablespace", None, "",
+            "%s was not reported, so the InnoDB temporary tablespace location is unknown." % " and ".join(missing),
+        )
+    raw_spec = variables.get("innodb_temp_data_file_path")
+    name = _fxb_first_temp_file(raw_spec)
+    if not name:
+        return (
+            "unknown", "InnoDB temporary tablespace", None, "",
+            "innodb_temp_data_file_path (%s) could not be parsed, so the InnoDB temporary tablespace location is "
+            "unknown." % _safe_text(raw_spec),
+        )
+    if name.startswith("/"):
+        return (
+            "unknown", "InnoDB temporary tablespace", None, "",
+            "innodb_temp_data_file_path names an absolute file (%s), which InnoDB appends to innodb_data_home_dir, "
+            "so the temporary tablespace location is unknown." % _safe_text(name),
+        )
+    home = str(variables.get("innodb_data_home_dir") or "").strip()
+    datadir_var = str(variables.get("datadir") or "").strip()
+    data_disks = _disks_with_role(host, "datadir")
+    rel_name = posixpath.normpath(name)
+    if home.startswith("/"):
+        base = home
+    elif datadir_var.startswith("/"):
+        # mysqld runs with the datadir as its working directory, so an empty or
+        # relative innodb_data_home_dir is the datadir or a path under it.
+        base = posixpath.join(datadir_var, home)
+    elif not home and "/" not in rel_name and rel_name not in (".", ".."):
+        # The file sits directly in the datadir, so the datadir's filesystem holds it.
+        return (
+            "datadir", "datadir", data_disks[0] if data_disks else None,
+            "InnoDB internal temp tables use %s in the datadir (innodb_data_home_dir is empty)" % _safe_text(rel_name),
+            None,
+        )
+    else:
+        return (
+            "unknown", "InnoDB temporary tablespace", None, "",
+            "datadir was not reported, so the relative InnoDB temporary tablespace path (%s) cannot be resolved."
+            % _safe_text(posixpath.join(home, name) if home else name),
+        )
+    full = posixpath.normpath(posixpath.join(base, name))
+    desc = "InnoDB internal temp tables use %s (innodb_data_home_dir joined with innodb_temp_data_file_path)" % (
+        _safe_text(full),
+    )
+    matched = _f2_match_nonroot_disk(host, full)
+    if matched is not None:
+        if any(matched is d for d in data_disks):
+            return ("datadir", "datadir", matched, desc, None)
+        return ("innodb_temp_data_file_path", "InnoDB temporary tablespace", matched, desc, None)
+    norm_dd = posixpath.normpath(datadir_var) if datadir_var.startswith("/") else ""
+    if norm_dd and (full == norm_dd or full.startswith(norm_dd.rstrip("/") + "/")) and data_disks:
+        return ("datadir", "datadir", data_disks[0], desc, None)
+    return (
+        "unknown", "InnoDB temporary tablespace", None, "",
+        "Filesystem statistics for the InnoDB temporary tablespace (%s) were not reported." % _safe_text(full),
+    )
+
+
 def _check_disk_free_space(host):
     key = "disk_free_space"
     db_mounts = _db_disks(host)
     sources = ("disks[].free_bytes", "disks[].total_bytes", "disks[].free_inodes", "disks[].total_inodes",
-               "statvfs")
+               "statvfs", "disks[].filesystem_view")
     if not db_mounts:
         return _unknown_diag(
             key, host, ("statvfs", "mountinfo"), "No filesystem statistics were reported for database paths.", sources
         )
+    # A disk whose filesystem differs between mysqld's view and the SSH
+    # login's (a private /tmp, a container) has no free space and is listed as
+    # unknown below; the other disks are still judged.
+    reasons = [_fxb_filesystem_reason(d) for d, _ in db_mounts if _fxb_filesystem_reason(d)]
     numbers = []
     full_mounts = []
     missing_mounts = []
@@ -1779,6 +1984,9 @@ def _check_disk_free_space(host):
         total_b = _num(d.get("total_bytes"))
         free_inodes = _num(d.get("free_inodes"))
         total_inodes = _num(d.get("total_inodes"))
+        if d.get("filesystem_view") != "same":
+            # Numbers read in the SSH login's view would describe another filesystem.
+            free_b = total_b = free_inodes = total_inodes = None
         # statfs(2): "Fields that are undefined for a particular filesystem
         # are set to 0"; btrfs allocates inodes dynamically and never sets
         # f_files or f_ffree (fs/btrfs/super.c btrfs_statfs after the zeroing
@@ -1856,7 +2064,7 @@ def _check_disk_free_space(host):
                     missing_kinds.append(field)
         known_parts = []
         if min_free_pct is not None:
-            known_parts.append("tightest known space %.1f%% free on %s" % (min_free_pct, min_mount_label))
+            known_parts.append("tightest space %.1f%% free on %s" % (min_free_pct, min_mount_label))
         elif known_inodes:
             known_parts.extend(known_inodes)
         missing_desc = "; ".join("%s (%s) missing %s" % (lbl, rtxt, ", ".join(mf)) for lbl, rtxt, mf in missing_mounts)
@@ -1867,6 +2075,8 @@ def _check_disk_free_space(host):
             verdict = "Missing filesystem counters: %s (unknown)." % missing_desc
         if unreadable:
             verdict += " " + unreadable
+        if reasons:
+            verdict += " " + " ".join(reasons)
         if min_free_pct is not None:
             headline = "Unknown (%.1f%% free, %s unknown)" % (min_free_pct, ", ".join(missing_kinds))
         else:
@@ -1904,21 +2114,53 @@ def _check_disk_latency(host):
     if not datadir_disks:
         return _unknown_diag(key, host, ("/proc/diskstats", "diskstats"), "No block device was reported for datadir.", sources)
     d = datadir_disks[0]
-    read_ms = _num(d.get("read_await_ms"))
-    write_ms = _num(d.get("write_await_ms"))
+    r_state, read_ms = _fxb_await_state(d, "read_await_ms", "reads_per_s")
+    w_state, write_ms = _fxb_await_state(d, "write_await_ms", "writes_per_s")
+    in_flight = _num(d.get("in_flight"))
     qdepth = _num(d.get("queue_depth"))
     rotational = d.get("rotational")
+    sources = sources + ("disks[].in_flight",)
     if read_ms is None and write_ms is None:
+        if r_state == "none" and w_state == "none" and in_flight is not None:
+            # iostats.rst:71-73: field 9 counts requests given to the queue and
+            # not yet finished.
+            flight_num = [health._number_item("in_flight", "Requests in flight at the end of the window", in_flight, "")]
+            meta = RULES[key]
+            if in_flight > 0:
+                status, headline = "watch", "%s in flight, none completed" % _count_text(in_flight)
+                verdict = (
+                    "datadir device %s completed no reads or writes in the window while %s request%s %s still in "
+                    "flight at its end: requests were outstanding and none finished, so no latency was measured."
+                    % (_disk_label(d), _count_text(in_flight), "" if in_flight == 1 else "s",
+                       "was" if in_flight == 1 else "were")
+                )
+                rule = "watch when requests were in flight and none completed in the window"
+            else:
+                status, headline = "ok", "No I/O completed in the window"
+                verdict = ("datadir device %s had no I/O completed in the window and nothing in flight, so there "
+                           "was no latency to measure." % _disk_label(d))
+                rule = "ok when no request completed in the window and none was in flight"
+            return health._diagnostic(
+                key, meta["title"], status, headline, verdict, meta["why"] + " " + meta["caveat"], rule,
+                value=in_flight, unit="", numbers=flight_num, sources=sources,
+            )
         dev = str(d.get("device") or "")
+        if r_state == "none" and w_state == "none":
+            msg = ("No request completed on the datadir device (%s) in the window and in_flight was not reported, "
+                   "so requests left outstanding cannot be ruled out." % _disk_label(d))
+        else:
+            msg = "Device await latency for datadir (%s) was not reported." % _disk_label(d)
         return _unknown_diag(
             key, host, ("/proc/diskstats", "diskstats") + (("/sys/block/" + dev,) if dev else ()),
-            "Device await latency for datadir (%s) was not reported." % _disk_label(d), sources
+            msg, sources
         )
     numbers = []
     if read_ms is not None:
         numbers.append(health._number_item("read_await_ms", "Read await (%s)" % _disk_label(d), read_ms, "ms"))
     if write_ms is not None:
         numbers.append(health._number_item("write_await_ms", "Write await (%s)" % _disk_label(d), write_ms, "ms"))
+    if in_flight is not None:
+        numbers.append(health._number_item("in_flight", "Requests in flight at the end of the window", in_flight, ""))
     if qdepth is not None:
         numbers.append(health._number_item("queue_depth", "Average queue depth", qdepth, ""))
     if rotational is not None:
@@ -1930,14 +2172,13 @@ def _check_disk_latency(host):
                 if o_w is not None:
                     numbers.append(health._number_item("%s_write_await_ms" % role, "%s write await (%s)" % (role, _disk_label(other)), o_w, "ms"))
     worst_ms = max(x for x in (read_ms, write_ms) if x is not None)
-    headline = "%s ms read, %s ms write" % (
-        _count_text(_round(read_ms, 2)) if read_ms is not None else "?",
-        _count_text(_round(write_ms, 2)) if write_ms is not None else "?",
-    )
-    verdict = "datadir device %s averaged %s ms read await and %s ms write await." % (
+    headline = "%s, %s" % (_fxb_await_text(r_state, read_ms, "read"), _fxb_await_text(w_state, write_ms, "write"))
+    verdict = "datadir device %s: %s, %s%s." % (
         _disk_label(d),
-        _count_text(_round(read_ms, 2)) if read_ms is not None else "?",
-        _count_text(_round(write_ms, 2)) if write_ms is not None else "?",
+        _fxb_await_text(r_state, read_ms, "read"),
+        _fxb_await_text(w_state, write_ms, "write"),
+        "; %s request%s in flight at the end of the window" % (_count_text(in_flight), "" if in_flight == 1 else "s")
+        if in_flight else "",
     )
     return _diag_from_rule(key, "info", headline, verdict, value=worst_ms, unit="ms", numbers=numbers, sources=sources)
 
@@ -1972,8 +2213,8 @@ def _check_disk_utilization(host):
         numbers.append(health._number_item("write_cache", "Device write cache", None, "", write_cache))
     if rotational is not None:
         numbers.append(health._number_item("rotational", "Device kind", None, "", "HDD (rotational)" if rotational else "SSD / NVMe (non-rotational)"))
-    headline = "%.1f%% busy (%s)" % (util, _disk_label(d))
-    verdict = "datadir device %s had I/O in flight %.1f%% of the window%s." % (
+    headline = "About %.1f%% busy (%s)" % (util, _disk_label(d))
+    verdict = "datadir device %s had about %.1f%% kernel-accounted busy time in the window%s." % (
         _disk_label(d),
         util,
         " (queue depth %.2f)" % qdepth if qdepth is not None else "",
@@ -1989,7 +2230,8 @@ def _check_listen_overflows(host):
     listen = _dict(net.get("listen"))
     queue = _num(listen.get("queue"))
     port = _num(listen.get("port"))
-    settings = [_kernel_setting(host, "net.core.somaxconn")]
+    ns = _fxb_net_namespace(host)
+    settings = [_kernel_setting(host, "net.core.somaxconn") if ns != "other" else None]
     sources = ("network.listen_overflows", "network.listen_drops", "/proc/net/netstat")
     if overflows is None and drops is None:
         return _unknown_diag(
@@ -2012,7 +2254,7 @@ def _check_listen_overflows(host):
     if overflows is not None and overflows > 0:
         status = "problem"
         headline = "%s listen overflow%s" % (_count_text(overflows), "" if overflows == 1 else "s")
-        verdict = "%s TCP listen-queue overflow%s occurred (accept queue full; incoming SYN packets dropped)." % (
+        verdict = "%s TCP listen-queue overflow%s occurred: the accept queue was full and new connections were refused or delayed." % (
             _count_text(overflows),
             "" if overflows == 1 else "s",
         )
@@ -2021,7 +2263,7 @@ def _check_listen_overflows(host):
         rec = {
             "text": "Raise net.core.somaxconn and mysqld's back_log (requires mysqld restart), and check why accept() "
                     "stalled (for example thread creation or authentication).",
-            "caveat": "ListenOverflows is host-wide across all listening sockets on the host.",
+            "caveat": "ListenOverflows covers all listening sockets in mysqld's network namespace.",
         }
     elif drops is not None and drops > 0:
         # Known drops are judged even when ListenOverflows is missing.
@@ -2036,7 +2278,7 @@ def _check_listen_overflows(host):
         rec = {
             "text": "Check host memory pressure and TCP listener settings; ListenDrops without ListenOverflows occurs "
                     "on allocation failures or socket-state drops.",
-            "caveat": "ListenDrops is host-wide across all listening sockets.",
+            "caveat": "ListenDrops covers all listening sockets in mysqld's network namespace.",
         }
     elif overflows is None or drops is None:
         missing = []
@@ -2070,6 +2312,8 @@ def _check_listen_overflows(host):
         headline = "0 overflows"
         verdict = "Zero TCP listen overflows or listening-socket drops occurred."
         rec = None
+    if ns != "same":
+        verdict += " " + (_FXB_NETNS_OTHER if ns == "other" else _FXB_NETNS_UNCONFIRMED)
     return _diag_from_rule(
         key, status, headline, verdict, value=overflows, unit="", numbers=numbers, settings=settings,
         recommendation=rec, sources=sources
@@ -2607,6 +2851,10 @@ def _check_back_log_vs_somaxconn(host, sql):
     queue = _num(listen.get("queue"))
     settings = [_sql_setting(variables, "back_log", engine, version), _kernel_setting(host, "net.core.somaxconn")]
     sources = ("back_log", "kernel.net.core.somaxconn", "network.listen_overflows", "/proc/net/netstat")
+    ns = _fxb_net_namespace(host)
+    if ns == "other":
+        settings[1] = None
+        return _unknown_diag(key, host, (), _FXB_NETNS_OTHER, sources, settings=settings)
     if somaxconn is None or overflows is None:
         return _unknown_diag(
             key, host, ("somaxconn", "/proc/net/netstat"),
@@ -2728,6 +2976,8 @@ def _check_back_log_vs_somaxconn(host, sql):
         )
         rec = None
     verdict += default_note
+    if ns is None:
+        verdict += " " + _FXB_NETNS_UNCONFIRMED
     return _diag_from_rule(
         key, status, headline, verdict, value=effective, unit="", numbers=numbers, settings=settings,
         recommendation=rec, sources=sources
@@ -2931,9 +3181,13 @@ def _check_fsyncs_vs_device_latency(host, sql):
                 _count_text(_round(data_rate, 2)) if data_rate is not None else "?",
                 _count_text(_round(primary_await, 2)),
                 " (approx %.0f ms/s serial redo flush time)" % (redo_rate * primary_await)
-                if redo_rate is not None and primary_await is not None else "",
+                if redo_rate is not None and redo_await is not None and primary_await == redo_await else "",
             )
         )
+    if redo_disk is not data_disk and redo_await is None and data_await is not None:
+        verdict += " Redo device write latency was not measured; the reported await is for datadir."
+    if data_disk is not redo_disk and data_await is None and redo_await is not None:
+        verdict += " Datadir device write latency was not measured; the reported await is for redo."
     return _diag_from_rule(
         key, "info", headline, verdict, value=primary_rate, unit="/s", numbers=numbers, sources=sources
     )
@@ -3075,7 +3329,7 @@ def _check_tmp_disk_tables_vs_tmpdir(host, sql):
         )
 
     if engine == "mysql":
-        target_role, target_label, td, location_desc, err_msg = _f2_mysql_temp_target(host, variables, vt)
+        target_role, target_label, td, location_desc, err_msg = _fxb_mysql_temp_target(host, variables, vt)
         if err_msg:
             return _unknown_diag(key, host, ("statvfs", "mountinfo"), err_msg, base_sources, settings=settings)
         uses_datadir = target_role != "tmpdir"
@@ -3112,6 +3366,10 @@ def _check_tmp_disk_tables_vs_tmpdir(host, sql):
             sources, settings=settings
         )
 
+    view_reason = _fxb_filesystem_reason(td)
+    if view_reason:
+        return _unknown_diag(key, host, (), view_reason, sources + ("disks[].filesystem_view",), settings=settings)
+
     free_b = _num(td.get("free_bytes"))
     total_b = _num(td.get("total_bytes"))
     free_inodes = _num(td.get("free_inodes"))
@@ -3140,12 +3398,12 @@ def _check_tmp_disk_tables_vs_tmpdir(host, sql):
     if not uses_datadir and data_disks and data_disks[0] is not td and data_disks[0].get("mount") != td.get("mount"):
         dd = data_disks[0]
         dd_free = _num(dd.get("free_bytes"))
-        if dd_free is not None:
+        if dd_free is not None and dd.get("filesystem_view") == "same":
             numbers.append(health._number_item("datadir_free_bytes", "datadir free space (%s)" % _disk_label(dd), dd_free, "B"))
     elif uses_datadir and tmp_disks and tmp_disks[0] is not td and tmp_disks[0].get("mount") != td.get("mount"):
         tmd = tmp_disks[0]
         tmd_free = _num(tmd.get("free_bytes"))
-        if tmd_free is not None:
+        if tmd_free is not None and tmd.get("filesystem_view") == "same":
             numbers.append(health._number_item("tmpdir_free_bytes", "tmpdir free space (%s)" % _disk_label(tmd), tmd_free, "B"))
 
     if free_b == 0 or (free_inodes is not None and free_inodes == 0):

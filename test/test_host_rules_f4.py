@@ -47,6 +47,7 @@ BASE_HOST = {
             "device": "sda",
             "partition": "sda2",
             "mount": "/",
+            "filesystem_view": "same",
             "fs_type": "ext4",
             "roles": ["datadir", "redo", "binlog", "tmpdir"],
             "read_await_ms": 0.8,

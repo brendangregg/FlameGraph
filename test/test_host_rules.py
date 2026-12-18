@@ -214,6 +214,7 @@ BASE_HOST_JSON = """
    "device": "sda",
    "partition": "sda2",
    "mount": "/",
+   "filesystem_view": "same",
    "fs_type": "ext4",
    "mount_options": "rw,relatime",
    "roles": [
