@@ -49,8 +49,12 @@ test('POSIX trust checks supplied and resolved ancestry, ownership, modes and ls
 // user's primary gid and that group is private to the user (/etc/group and /etc/passwd).
 const UPG = { uid: 1001, gid: 1001, name: 'tester' };
 const MiB = 1024 * 1024;
-function upgIdentity({ group = 'tester:x:1001:\n', passwd = 'tester:x:1001:1001:Tester:/home/tester:/bin/sh\n', counts } = {}) {
-  return { ...UPG, readFile(file) {
+// The probe has spawnSync's interface so Linux policy runs on macOS too.
+function cleanAclProbe(command, args) {
+  return { status: 0, stdout: args[0] === '--version' ? 'ls (GNU coreutils) 9.5\n' : 'drwxrwxr-x 2 tester tester 4096 Dec 18 12:00 Apps\n' };
+}
+function upgIdentity({ group = 'tester:x:1001:\n', passwd = 'tester:x:1001:1001:Tester:/home/tester:/bin/sh\n', counts, aclProbe = cleanAclProbe } = {}) {
+  return { ...UPG, aclProbe, readFile(file) {
     if (counts) counts[file] = (counts[file] || 0) + 1;
     if (file === '/etc/group') { if (group instanceof Error) throw group; return group; }
     if (file === '/etc/passwd') { if (passwd instanceof Error) throw passwd; return passwd; }
@@ -163,6 +167,121 @@ test('private group: the verdict is computed once per call, not once per element
   const plain = tree({}, file => file);
   assert.equal(updater.trustedPosixPath(file, plain, 1001, upgIdentity({ counts: none }), 'linux'), true);
   assert.deepEqual(none, {});
+});
+
+// Revision 2 regressions, using local account data and an injected ACL probe.
+for (const file of ['group', 'passwd']) {
+  for (const prefix of ['+', '-']) {
+    test(`private group R2-a: ${prefix} compat entry in ${file} refuses`, posix, () => {
+      const base = file === 'group' ? 'tester:x:1001:\n' : 'tester:x:1001:1001::/home/tester:/bin/sh\n';
+      assert.equal(upgVerdict({ [file]: base + prefix + 'remote::::::\n' }), false);
+    });
+  }
+}
+
+test('private group R2-b: every matching group has exactly four fields and a name', posix, () => {
+  for (const invalid of ['tester:x:1001::extra', ':x:1001:', 'tester:x:1001']) {
+    assert.equal(upgVerdict({ group: 'tester:x:1001:\n' + invalid + '\n' }), false, invalid);
+  }
+});
+
+test('private group R2-c: the exact local passwd entry must exist', posix, () => {
+  for (const passwd of ['', 'root:x:0:0::/root:/bin/sh\n', 'tester:x:1001:1001\n',
+    'tester:x:1001:1001::/home/tester:/bin/sh:extra\n',
+    'tester:x:1001:1001::/home/tester:/bin/sh\nalias:x:1001:1001::/home/tester:/bin/sh\n']) {
+    assert.equal(upgVerdict({ passwd }), false, passwd);
+  }
+});
+
+test('private group R2-d: twenty-digit gids and uids cannot alias the current user', posix, () => {
+  const long = '00000000000000001001';
+  assert.equal(upgVerdict({ group: `tester:x:${long}:\n` }), false);
+  assert.equal(upgVerdict({ passwd: `tester:x:1001:${long}::/h:/bin/sh\n` }), false);
+  assert.equal(upgVerdict({ passwd: `tester:x:${long}:1001::/h:/bin/sh\n` }), false);
+  assert.equal(upgVerdict({ group: 'tester:x:0000001001:\n', passwd: 'tester:x:0000001001:0000001001::/h:/bin/sh\n' }), true);
+});
+
+test('private group R2-e: ACL markers, unknown output, non-GNU ls and probe failures refuse', posix, () => {
+  for (const mode of ['drwxrwxr-x+', 'drwxrwxr-x?', 'garbage', 'drwxrwxr-x..', '']) {
+    const aclProbe = (command, args) => args[0] === '--version' ? cleanAclProbe(command, args) : { status: 0, stdout: mode + ' rest\n' };
+    assert.equal(upgVerdict({ aclProbe }), false, mode);
+  }
+  for (const response of [{ status: 0, stdout: 'BSD ls\n(GNU coreutils)\n' },
+    { status: 1, stdout: 'ls (GNU coreutils)\n' },
+    { status: null, error: new Error('spawn failed') }]) {
+    assert.equal(upgVerdict({ aclProbe: () => response }), false);
+  }
+  assert.equal(upgVerdict({ aclProbe() { throw new Error('spawn failed'); } }), false);
+  assert.equal(upgVerdict({ aclProbe: (command, args) => args[0] === '--version' ? cleanAclProbe(command, args) :
+    { status: 1, stdout: 'drwxrwxr-x rest\n' } }), false);
+});
+
+test('private group R2-e: SELinux marker accepted, fixed command/env, version cached per probe', posix, () => {
+  let versions = 0, elements = 0;
+  const aclProbe = (command, args, options) => {
+    assert.equal(command, '/bin/ls');
+    assert.deepEqual(options.env, { LC_ALL: 'C', PATH: '/usr/bin:/bin' });
+    assert.equal(options.shell, false);
+    if (args[0] === '--version') { versions += 1; assert.deepEqual(args, ['--version']); }
+    else { elements += 1; assert.deepEqual(args.slice(0, 2), ['-ld', '--']); assert.ok(args[2].startsWith('/home/tester/Apps')); }
+    return { status: 0, stdout: args[0] === '--version' ? 'ls (GNU coreutils) 9.5\n' : 'drwxrwxr-x. rest\n' };
+  };
+  assert.equal(upgVerdict({ aclProbe }), true);
+  assert.equal(upgVerdict({ aclProbe }), true);
+  assert.equal(versions, 1);
+  assert.equal(elements, 4, 'each group-writable element gets its own ACL check');
+});
+
+test('private group R2-e: accounts and ACL probe run only on the Linux primary-gid slow path', posix, () => {
+  for (const options of [{ mode: 0o755 }, { mode: 0o777 }, { gid: 1002 },
+    { platform: 'darwin' }, { platform: 'win32' }]) {
+    const counts = {};
+    let probes = 0;
+    upgVerdict({ counts, aclProbe() { probes += 1; throw new Error('unexpected probe'); } }, options);
+    assert.deepEqual(counts, {}, JSON.stringify(options));
+    assert.equal(probes, 0);
+  }
+});
+
+function linkTree(entries) {
+  return { ...tree(entries), readlinkSync(file) {
+    if (!entries[file] || !entries[file].target) throw missing();
+    return entries[file].target;
+  } };
+}
+const symlink = (target, uid = 1001) => ({ target, uid, mode: 0o777, isSymbolicLink: () => true });
+
+test('Linux R2-g: every intermediate symlink target ancestry and owner is checked', posix, () => {
+  const final = '/safe/app';
+  for (const first of ['/entry', '/entry/app']) {
+    const entries = first === '/entry' ? { '/entry': symlink('/shared/hop'), '/shared/hop': symlink(final) } :
+      { '/entry': symlink('/shared/hop'), '/shared/hop': symlink('/safe') };
+    const fileSystem = linkTree({ ...entries, '/shared': { mode: 0o777 } });
+    fileSystem.realpathSync = () => final;
+    assert.equal(updater.trustedPosixPath(final, fileSystem, 1001, undefined, 'linux'), true);
+    assert.equal(updater.trustedPosixPath(first, fileSystem, 1001, undefined, 'linux'), false);
+  }
+  assert.equal(updater.trustedPosixPath('/entry', linkTree({ '/entry': symlink('/hop'), '/hop': symlink(final, 12345) }), 1001, undefined, 'linux'), false);
+  assert.equal(updater.trustedPosixPath('/entry', linkTree({ '/entry': symlink('/safe/../shared/../safe/app'), '/shared': { mode: 0o777 } }), 1001, undefined, 'linux'), false);
+  assert.equal(updater.trustedPosixPath('/entry', linkTree({ '/entry': symlink('safe/next'), '/safe/next': symlink('../safe/app') }), 1001, undefined, 'linux'), true);
+});
+
+test('Linux R2-g: exactly forty links work, a forty-first link and loops stop', posix, () => {
+  for (const count of [40, 41]) {
+    const entries = {};
+    for (let i = 0; i < count; i += 1) entries['/link' + i] = symlink(i + 1 === count ? '/safe/app' : '/link' + (i + 1));
+    const fileSystem = linkTree(entries);
+    let reads = 0;
+    const read = fileSystem.readlinkSync;
+    fileSystem.readlinkSync = file => { reads += 1; return read(file); };
+    assert.equal(updater.trustedPosixPath('/link0', fileSystem, 1001, undefined, 'linux'), count === 40);
+    assert.equal(reads, 40);
+  }
+  let reads = 0;
+  const loop = linkTree({ '/loop': symlink('/loop') });
+  loop.readlinkSync = () => { reads += 1; if (reads > 40) throw new Error('hop limit exceeded'); return '/loop'; };
+  assert.equal(updater.trustedPosixPath('/loop', loop, 1001, undefined, 'linux'), false);
+  assert.equal(reads, 40);
 });
 
 test('Linux XDG storage falls back for writable or foreign ancestors and keeps trusted paths', posix, () => {

@@ -13,7 +13,7 @@ const posix = { skip: process.platform === 'win32' };
 
 // A folder with a fake app that prints its arguments, an optional fake unshare
 // and symlinks to the few system tools the script uses (never zenity or kdialog).
-function lab(t, { unshare = null } = {}) {
+function lab(t, { unshare = null, stickyRoot = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'myflames-apprun-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const appdir = path.join(root, 'appdir');
@@ -31,15 +31,18 @@ function lab(t, { unshare = null } = {}) {
     assert.ok(found, tool + ' is available');
     fs.symlinkSync(found, path.join(bin, tool));
   }
-  // GNU stat is the Linux contract. On macOS, translate its single required
-  // operation using real lstat metadata, so mode/owner tests still use disk.
-  if (process.platform === 'linux') fs.symlinkSync('/usr/bin/stat', path.join(bin, 'stat'));
-  else fs.writeFileSync(path.join(bin, 'stat'), `#!${process.execPath}
+  // Keep real metadata within the fixture; model private ancestors above it.
+  // This avoids depending on /tmp's sticky permissions for a persistent profile.
+  fs.writeFileSync(path.join(bin, 'stat'), `#!${process.execPath}
 const fs = require('node:fs');
 if (process.argv[2] !== '-c' || !['%u %a', '%g'].includes(process.argv[3])) process.exit(2);
-try { const s = fs.lstatSync(process.argv[4]);
-  console.log(process.argv[3] === '%g' ? String(s.gid) : s.uid + ' ' + (s.mode & 0o7777).toString(8)); }
-catch { process.exit(1); }
+try {
+  const file = process.argv[4], root = ${JSON.stringify(root)};
+  const s = fs.lstatSync(file);
+  if (file !== root && !file.startsWith(root + '/')) { s.uid = 0; s.mode = 0o755; }
+  if (${stickyRoot} && file === root) { s.uid = 0; s.mode = 0o1777; }
+  console.log(process.argv[3] === '%g' ? String(s.gid) : s.uid + ' ' + (s.mode & 0o7777).toString(8));
+} catch { process.exit(1); }
 `, { mode: 0o755 });
   const copy = path.join(appdir, 'AppRun');
   fs.copyFileSync(script, copy);
@@ -106,6 +109,113 @@ PROFILE
 sudo apparmor_parser -r /etc/apparmor.d/myflames-appimage`), text);
   assert.equal(text.split('\n').filter(line => line === 'PROFILE').length, 1);
   assert.doesNotMatch(text, /no-sandbox/);
+});
+
+test('AppRun R2-f: root-owned sticky world-writable ancestry withholds persistent profiles', posix, t => {
+  const { root, run } = lab(t, { unshare: 1, stickyRoot: true });
+  const appimage = path.join(root, 'myflames.AppImage');
+  fs.writeFileSync(appimage, 'AppImage', { mode: 0o755 });
+  const result = run([], { APPIMAGE: appimage });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /^sudo tee |^PROFILE$/m);
+  assert.match(result.stderr, /private folder/);
+});
+
+// Execute the production function with only its absolute data/probe paths
+// redirected into this fixture. No production override of /etc or /bin exists.
+function groupLab(t) {
+  const { root, bin } = lab(t);
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const group = path.join(root, 'group'), passwd = path.join(root, 'passwd');
+  const probe = path.join(root, 'ls'), calls = path.join(root, 'ls-calls');
+  const config = path.join(root, 'probe.json');
+  fs.writeFileSync(path.join(bin, 'stat'), '#!/bin/sh\nprintf "1001\\n"\n', { mode: 0o755 });
+  // Move the id symlink aside before writing the stub.
+  fs.renameSync(path.join(bin, 'id'), path.join(bin, 'id-unused'));
+  fs.writeFileSync(path.join(bin, 'id'), '#!/bin/sh\ncase "$1" in -un) printf "tester\\n" ;; *) printf "1001\\n" ;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(probe, `#!${process.execPath}
+const fs = require('node:fs');
+const data = JSON.parse(fs.readFileSync(${JSON.stringify(config)}, 'utf8'));
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, env: process.env }) + '\\n');
+const version = args[0] === '--version';
+process.stdout.write(version ? data.version : data.listing);
+process.exit(version ? data.versionStatus : data.listingStatus);
+`, { mode: 0o755 });
+  const source = fs.readFileSync(script, 'utf8');
+  const body = source.slice(source.indexOf('private_group()'), source.indexOf('profile_allowed()'))
+    .replaceAll('/etc/group', quote(group)).replaceAll('/etc/passwd', quote(passwd)).replaceAll('/bin/ls', quote(probe));
+  const copy = path.join(root, 'group-check.sh');
+  fs.writeFileSync(copy, body + '\nprivate_group /fixture/element || exit 1\nprivate_group /fixture/second\n');
+  const run = (options = {}) => {
+    fs.writeFileSync(group, options.group ?? 'tester:x:1001:\n');
+    fs.writeFileSync(passwd, options.passwd ?? 'tester:x:1001:1001::/home/tester:/bin/sh\n');
+    fs.writeFileSync(calls, '');
+    fs.writeFileSync(config, JSON.stringify({ version: 'ls (GNU coreutils) 9.5\n', listing: 'drwxrwxr-x rest\n',
+      versionStatus: 0, listingStatus: 0, ...options }));
+    return spawnSync('/bin/sh', [copy], { encoding: 'utf8', env: { PATH: bin, INHERITED_SENTINEL: 'must-not-leak' } });
+  };
+  return { run, probe, calls };
+}
+
+for (const file of ['group', 'passwd']) {
+  for (const prefix of ['+', '-']) {
+    test(`AppRun R2-a: ${prefix} compat entry in ${file} refuses`, posix, t => {
+      const { run } = groupLab(t);
+      const base = file === 'group' ? 'tester:x:1001:\n' : 'tester:x:1001:1001::/home/tester:/bin/sh\n';
+      assert.equal(run({ [file]: base + prefix + 'remote::::::\n' }).status, 1);
+    });
+  }
+}
+
+test('AppRun R2-b: matching group lines require four fields and the user name', posix, t => {
+  const { run } = groupLab(t);
+  for (const bad of ['tester:x:1001::extra', ':x:1001:', 'tester:x:1001']) {
+    assert.equal(run({ group: 'tester:x:1001:\n' + bad + '\n' }).status, 1, bad);
+  }
+});
+
+test('AppRun R2-c: the exact local passwd entry must exist', posix, t => {
+  const { run } = groupLab(t);
+  for (const passwd of ['', 'root:x:0:0::/root:/bin/sh\n', 'tester:x:1001:1001\n',
+    'tester:x:1001:1001::/home/tester:/bin/sh:extra\n',
+    'tester:x:1001:1001::/home/tester:/bin/sh\nalias:x:1001:1001::/home/tester:/bin/sh\n']) {
+    assert.equal(run({ passwd }).status, 1, passwd);
+  }
+});
+
+test('AppRun R2-d: twenty-digit gids and uids refuse, ten digits remain valid', posix, t => {
+  const { run } = groupLab(t), long = '00000000000000001001';
+  assert.equal(run({ group: `tester:x:${long}:\n` }).status, 1);
+  assert.equal(run({ passwd: `tester:x:1001:${long}::/h:/bin/sh\n` }).status, 1);
+  assert.equal(run({ passwd: `tester:x:${long}:1001::/h:/bin/sh\n` }).status, 1);
+  assert.equal(run({ group: 'tester:x:0000001001:\n', passwd: 'tester:x:0000001001:0000001001::/h:/bin/sh\n' }).status, 0);
+});
+
+test('AppRun R2-e: ACL and unknown markers, non-GNU ls, nonzero exits and spawn errors refuse', posix, t => {
+  const { run, probe } = groupLab(t);
+  for (const listing of ['drwxrwxr-x+ rest\n', 'drwxrwxr-x? rest\n', 'garbage\n', 'drwxrwxr-x.. rest\n', '']) {
+    assert.equal(run({ listing }).status, 1, listing);
+  }
+  for (const options of [{ version: 'BSD ls\n(GNU coreutils)\n' }, { versionStatus: 1 }, { listingStatus: 1 }]) {
+    assert.equal(run(options).status, 1);
+  }
+  fs.renameSync(probe, probe + '-unused');
+  assert.equal(run().status, 1, 'missing executable');
+});
+
+test('AppRun R2-e: accepts SELinux marker, caches GNU version and isolates ls environment', posix, t => {
+  const { run, calls } = groupLab(t);
+  const result = run({ listing: 'drwxrwxr-x. rest\n' });
+  assert.equal(result.status, 0, result.stderr);
+  const records = fs.readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(records.map(item => item.args), [['--version'], ['-ld', '--', '/fixture/element'], ['-ld', '--', '/fixture/second']]);
+  // The fake ls is a Node script; on macOS Node's own CoreFoundation start adds
+  // __CF_USER_TEXT_ENCODING to its environment, which AppRun did not pass.
+  for (const item of records) {
+    const { __CF_USER_TEXT_ENCODING: _ignored, ...env } = item.env;
+    assert.deepEqual(env, { LC_ALL: 'C', PATH: '/usr/bin:/bin' });
+  }
 });
 
 test('AppRun withholds profile commands for heredoc breakout, quotes, globs, spaces and controls', posix, t => {

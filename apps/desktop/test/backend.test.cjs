@@ -893,6 +893,38 @@ test('main prepares private tools without blocking startup on an unusable folder
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('main never chmods a shared existing tools or updates folder into apparent trust', { skip: process.platform === 'win32' }, () => {
+  const vm = require('node:vm'), os = require('node:os');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const tools = main.slice(main.indexOf('function prepareToolsDirectory('), main.indexOf('const toolsDirectory ='));
+  const updates = main.slice(main.indexOf('const updatesDirectory ='), main.indexOf('// Managed tools are optional'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'myflames-shared-'));
+  try {
+    const prepareTools = vm.runInNewContext(tools + '\nprepareToolsDirectory', { fs, path, process });
+    const prepareUpdates = (machineDirectory) => {
+      vm.runInNewContext(updates, { fs, path, process, machineDirectory });
+      return path.join(machineDirectory, 'updates');
+    };
+    for (const [mode, expected] of [[0o777, 0o777], [0o775, 0o775], [0o757, 0o757], [0o755, 0o700], [0o750, 0o700], [0o700, 0o700]]) {
+      for (const [name, prepare, leaf] of [['tools', prepareTools, 'tools'], ['updates', prepareUpdates, 'updates']]) {
+        const data = fs.mkdtempSync(path.join(root, name + '-'));
+        const folder = path.join(data, leaf);
+        fs.mkdirSync(folder, { mode: 0o700 });
+        fs.chmodSync(folder, mode);
+        assert.equal(prepare(data), folder);
+        assert.equal(fs.statSync(folder).mode & 0o777, expected, `${name} ${mode.toString(8)}`);
+      }
+    }
+    // The updater and the backend refuse what main left shared.
+    const shared = fs.mkdtempSync(path.join(root, 'shared-'));
+    const folder = prepareUpdates(shared);
+    assert.equal(fs.statSync(folder).mode & 0o777, 0o700, 'a new updates folder is created 0700');
+    fs.chmodSync(folder, 0o775);
+    prepareUpdates(shared);
+    assert.throws(() => require('../updater.cjs').checkFolder(folder), /not private to this user/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('optional tools storage errors and foreign ownership never throw at startup', () => {
   const vm = require('node:vm');
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');

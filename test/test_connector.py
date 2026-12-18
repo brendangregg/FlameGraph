@@ -656,16 +656,19 @@ class TestClientSelection(unittest.TestCase):
                     fields[5] = _gid
                 return os.stat_result(fields)
 
+            def no_acl(_candidate, _attr, follow_symlinks=False):
+                raise OSError(errno.ENODATA, 'no acl')
+
             with self.subTest(name=name), \
                     mock.patch.object(connector.sys, 'platform', platform), \
                     mock.patch.object(connector.os, 'geteuid', return_value=user_uid), \
                     mock.patch.object(connector.os, 'getegid', return_value=user_gid), \
                     mock.patch('pwd.getpwuid', return_value=pw_entry):
                 if accepted:
-                    connector._check_client_trust(path, _lstat=lstat, _read=read)
+                    connector._check_client_trust(path, _lstat=lstat, _read=read, _getxattr=no_acl)
                 else:
                     with self.assertRaises(ValueError) as caught:
-                        connector._check_client_trust(path, _lstat=lstat, _read=read)
+                        connector._check_client_trust(path, _lstat=lstat, _read=read, _getxattr=no_acl)
                     self.assertEqual(str(caught.exception), expected_error)
 
     def test_linux_user_private_group_refuses_oversized_numbers_without_raising(self):
@@ -714,19 +717,22 @@ class TestClientSelection(unittest.TestCase):
                 fields[0] = stat.S_IFREG | 0o775
             return os.stat_result(fields)
 
+        def no_acl(_candidate, _attr, follow_symlinks=False):
+            raise OSError(errno.ENODATA, 'no acl')
+
         with mock.patch.object(connector.sys, 'platform', 'linux'), \
                 mock.patch.object(connector.os, 'geteuid', return_value=user_uid), \
                 mock.patch.object(connector.os, 'getegid', return_value=user_gid), \
                 mock.patch('pwd.getpwuid', return_value=pw_entry):
             # One call caches across alias_dir, target_dir, and target.
-            connector._check_client_trust(link, _lstat=lstat, _read=counting_read)
+            connector._check_client_trust(link, _lstat=lstat, _read=counting_read, _getxattr=no_acl)
             self.assertEqual(reads, ['/etc/group', '/etc/passwd'])
 
             # Changes between calls take effect immediately (no module cache).
             with open(group_file, 'w', encoding='utf-8') as handle:
                 handle.write('tester:x:1003:tester,other\n')
             with self.assertRaises(ValueError) as caught:
-                connector._check_client_trust(link, _lstat=lstat, _read=counting_read)
+                connector._check_client_trust(link, _lstat=lstat, _read=counting_read, _getxattr=no_acl)
             self.assertEqual(str(caught.exception), expected_error)
             self.assertEqual(reads, ['/etc/group', '/etc/passwd', '/etc/group', '/etc/passwd'])
 
@@ -751,8 +757,269 @@ class TestClientSelection(unittest.TestCase):
                 raise PermissionError('denied')
 
             with self.assertRaises(ValueError) as caught:
-                connector._check_client_trust(link, _lstat=lstat, _read=failing_read)
+                connector._check_client_trust(link, _lstat=lstat, _read=failing_read, _getxattr=no_acl)
             self.assertEqual(str(caught.exception), expected_error)
+
+    def test_linux_upg_r2_nis_group_and_passwd_rules(self):
+        path = self.binary()
+        folder = os.path.dirname(path)
+        real_lstat = os.lstat
+        user_uid = 1003
+        user_gid = 1003
+        base_group = 'tester:x:1003:\n'
+        base_passwd = 'root:x:0:0:root:/root:/bin/bash\ntester:x:1003:1003:Tester:/home/tester:/bin/bash\n'
+        pw_entry = type('Passwd', (), {'pw_name': 'tester'})()
+        expected_error = 'The database client or a folder above it can be changed by other users.'
+
+        def no_acl(_candidate, _attr, follow_symlinks=False):
+            raise OSError(errno.ENODATA, 'no acl')
+
+        def lstat(candidate):
+            info = real_lstat(candidate)
+            fields = list(info)
+            if fields[4] != 0:
+                fields[4] = user_uid
+                fields[5] = user_gid
+            if candidate == folder:
+                fields[0] = stat.S_IFDIR | 0o775
+                fields[4] = user_uid
+                fields[5] = user_gid
+            elif candidate == path:
+                fields[0] = stat.S_IFREG | 0o755
+                fields[4] = user_uid
+                fields[5] = user_gid
+            return os.stat_result(fields)
+
+        cases = [
+            ('nis_plus_in_group', base_group + '+nis:x:2000:\n', base_passwd, False),
+            ('nis_minus_in_group', base_group + '-nis:x:2000:\n', base_passwd, False),
+            ('nis_plus_bare_in_group', base_group + '+\n', base_passwd, False),
+            ('nis_plus_in_passwd', base_group, base_passwd + '+nis:x:2000:2000:::\n', False),
+            ('nis_minus_in_passwd', base_group, base_passwd + '-nis:x:2000:2000:::\n', False),
+            ('comments_with_nis_chars_allowed', '# +comment\n' + base_group, '# -comment\n' + base_passwd, True),
+            ('group_five_fields_for_gid', 'tester:x:1003::extra\n', base_passwd, False),
+            ('group_empty_name_for_gid', ':x:1003:\n', base_passwd, False),
+            ('group_second_entry_empty_name_for_gid', base_group + ':x:1003:\n', base_passwd, False),
+            ('group_duplicate_self_member', 'tester:x:1003:tester,tester\n', base_passwd, False),
+            ('passwd_missing_current_user', base_group, 'root:x:0:0:root:/root:/bin/bash\n', False),
+            ('passwd_wrong_username_same_uid_gid', base_group,
+             'other:x:1003:1003:Other:/home/other:/bin/bash\n', False),
+            ('passwd_duplicate_gid_other_username', base_group,
+             base_passwd + 'other:x:1003:1003:Other:/home/other:/bin/bash\n', False),
+            ('passwd_user_wrong_primary_gid', base_group,
+             'tester:x:1003:9999:Tester:/home/tester:/bin/bash\n', False),
+        ]
+
+        for name, group_text, passwd_text, accepted in cases:
+            _group_file, _passwd_file, read = self._upg_trust_fixture(group_text, passwd_text)
+            with self.subTest(name=name), \
+                    mock.patch.object(connector.sys, 'platform', 'linux'), \
+                    mock.patch.object(connector.os, 'geteuid', return_value=user_uid), \
+                    mock.patch.object(connector.os, 'getegid', return_value=user_gid), \
+                    mock.patch('pwd.getpwuid', return_value=pw_entry):
+                if accepted:
+                    self.assertTrue(connector._private_group(user_gid, _read=read))
+                    connector._check_client_trust(path, _lstat=lstat, _read=read, _getxattr=no_acl)
+                else:
+                    self.assertFalse(connector._private_group(user_gid, _read=read))
+                    with self.assertRaises(ValueError) as caught:
+                        connector._check_client_trust(path, _lstat=lstat, _read=read, _getxattr=no_acl)
+                    self.assertEqual(str(caught.exception), expected_error)
+
+    def test_linux_upg_r2_xattr_acl_rules(self):
+        path = self.binary()
+        folder = os.path.dirname(path)
+        real_lstat = os.lstat
+        user_uid = 1003
+        user_gid = 1003
+        pw_entry = type('Passwd', (), {'pw_name': 'tester'})()
+        expected_error = 'The database client or a folder above it can be changed by other users.'
+        _group_file, _passwd_file, read = self._upg_trust_fixture(
+            'tester:x:1003:\n',
+            'tester:x:1003:1003:Tester:/home/tester:/bin/bash\n')
+
+        def make_lstat(folder_mode, file_mode, gid=user_gid):
+            def lstat(candidate):
+                info = real_lstat(candidate)
+                fields = list(info)
+                if fields[4] != 0:
+                    fields[4] = user_uid
+                    fields[5] = user_gid
+                if candidate == folder:
+                    fields[0] = stat.S_IFDIR | folder_mode
+                    fields[4] = user_uid
+                    fields[5] = gid
+                elif candidate == path:
+                    fields[0] = stat.S_IFREG | file_mode
+                    fields[4] = user_uid
+                    fields[5] = gid
+                return os.stat_result(fields)
+            return lstat
+
+        seen_calls = []
+
+        def acl_on_folder(candidate, attr, follow_symlinks=False):
+            seen_calls.append((candidate, attr, follow_symlinks))
+            if candidate == folder and attr == 'system.posix_acl_access':
+                return b'\x02\x00\x00\x00'
+            raise OSError(errno.ENODATA, 'no acl')
+
+        def nfs4_acl_on_file(candidate, attr, follow_symlinks=False):
+            seen_calls.append((candidate, attr, follow_symlinks))
+            if candidate == path and attr == 'system.nfs4_acl':
+                return b'\x00\x00\x00\x01'
+            raise OSError(errno.ENODATA, 'no acl')
+
+        def make_errno_reader(err_posix, err_nfs4):
+            def reader(candidate, attr, follow_symlinks=False):
+                seen_calls.append((candidate, attr, follow_symlinks))
+                code = err_posix if attr == 'system.posix_acl_access' else err_nfs4
+                raise OSError(code, os.strerror(code))
+            return reader
+
+        with mock.patch.object(connector.sys, 'platform', 'linux'), \
+                mock.patch.object(connector.os, 'geteuid', return_value=user_uid), \
+                mock.patch.object(connector.os, 'getegid', return_value=user_gid), \
+                mock.patch('pwd.getpwuid', return_value=pw_entry):
+            with self.assertRaises(ValueError) as caught:
+                connector._check_client_trust(path, _lstat=make_lstat(0o775, 0o755),
+                                              _read=read, _getxattr=acl_on_folder)
+            self.assertEqual(str(caught.exception), expected_error)
+            self.assertIn((folder, 'system.posix_acl_access', False), seen_calls)
+
+            seen_calls.clear()
+            with self.assertRaises(ValueError) as caught:
+                connector._check_client_trust(path, _lstat=make_lstat(0o755, 0o775),
+                                              _read=read, _getxattr=nfs4_acl_on_file)
+            self.assertEqual(str(caught.exception), expected_error)
+            self.assertIn((path, 'system.nfs4_acl', False), seen_calls)
+
+            for err_posix, err_nfs4 in ((errno.ENODATA, errno.ENODATA),
+                                        (errno.ENOTSUP, errno.ENOTSUP),
+                                        (errno.EOPNOTSUPP, errno.ENODATA)):
+                seen_calls.clear()
+                connector._check_client_trust(path, _lstat=make_lstat(0o775, 0o755),
+                                              _read=read,
+                                              _getxattr=make_errno_reader(err_posix, err_nfs4))
+                self.assertEqual(
+                    [(c, a, fl) for c, a, fl in seen_calls if c == folder],
+                    [(folder, 'system.posix_acl_access', False),
+                     (folder, 'system.nfs4_acl', False)])
+
+            for bad_errno in (errno.EACCES, errno.EIO):
+                with self.subTest(bad_errno=bad_errno), self.assertRaises(ValueError) as caught:
+                    connector._check_client_trust(path, _lstat=make_lstat(0o775, 0o755),
+                                                  _read=read,
+                                                  _getxattr=make_errno_reader(bad_errno, errno.ENODATA))
+                self.assertEqual(str(caught.exception), expected_error)
+
+            with mock.patch.object(connector.os, 'getxattr', None, create=True):
+                with self.assertRaises(ValueError) as caught:
+                    connector._check_client_trust(path, _lstat=make_lstat(0o775, 0o755), _read=read)
+                self.assertEqual(str(caught.exception), expected_error)
+
+        def fail_if_called(*_args, **_kwargs):
+            raise AssertionError('getxattr must never be called off Linux')
+
+        with mock.patch.object(connector.sys, 'platform', 'darwin'), \
+                mock.patch.object(connector.os, 'geteuid', return_value=user_uid), \
+                mock.patch.object(connector.os, 'getegid', return_value=user_gid), \
+                mock.patch('pwd.getpwuid', return_value=pw_entry):
+            connector._check_client_trust(path, _lstat=make_lstat(0o775, 0o755, gid=connector._MACOS_ADMIN_GID),
+                                          _read=read, _getxattr=fail_if_called)
+            with self.assertRaises(ValueError) as caught:
+                connector._check_client_trust(path, _lstat=make_lstat(0o775, 0o755, gid=user_gid),
+                                              _read=read, _getxattr=fail_if_called)
+            self.assertEqual(str(caught.exception), expected_error)
+
+    def test_client_trust_r2_symlink_bounce_and_loop_limit(self):
+        expected_error = 'The database client or a folder above it can be changed by other users.'
+        real_root = os.path.realpath(self.temp.name)
+        trusted_real = self.binary(folder='trusted-real')
+        bounce_dir = os.path.join(real_root, 'bounce-0777')
+        os.mkdir(bounce_dir)
+        os.chmod(bounce_dir, 0o777)
+        hop_link = os.path.join(bounce_dir, 'hop')
+        os.symlink(trusted_real, hop_link)
+        alias_dir = private_client_dir(os.path.join(real_root, 'trusted-alias'))
+        client_link = os.path.join(str(alias_dir), 'mysql')
+        os.symlink(hop_link, client_link)
+
+        self.assertEqual(os.path.realpath(client_link), trusted_real)
+        connector._check_client_trust(trusted_real)
+        with self.assertRaises(ValueError) as caught:
+            connector._check_client_trust(client_link)
+        self.assertEqual(str(caught.exception), expected_error)
+
+        # Intermediate directory bounce whose final realpath is trusted is also refused.
+        bounce_sub = os.path.join(bounce_dir, 'sub')
+        os.mkdir(bounce_sub, 0o755)
+        os.symlink(os.path.dirname(trusted_real), os.path.join(bounce_sub, 'back'))
+        dir_link = os.path.join(str(alias_dir), 'dirlink')
+        os.symlink(bounce_sub, dir_link)
+        bounced_via_dir = os.path.join(dir_link, 'back', 'mysql')
+        self.assertEqual(os.path.realpath(bounced_via_dir), trusted_real)
+        with self.assertRaises(ValueError) as caught:
+            connector._check_client_trust(bounced_via_dir)
+        self.assertEqual(str(caught.exception), expected_error)
+
+        # Intermediate symlink owned by another user is refused even if folder is 0755.
+        safe_hop_dir = private_client_dir(os.path.join(real_root, 'safe-hop'))
+        safe_hop_link = os.path.join(str(safe_hop_dir), 'hop')
+        os.symlink(trusted_real, safe_hop_link)
+        link_to_other_user_link = os.path.join(str(alias_dir), 'other-owner-hop')
+        os.symlink(safe_hop_link, link_to_other_user_link)
+        real_lstat = os.lstat
+
+        def other_owner_hop(candidate):
+            info = real_lstat(candidate)
+            if candidate == safe_hop_link:
+                return self._fake_stat(info, uid=os.geteuid() + 1)
+            return info
+
+        with self.assertRaises(ValueError) as caught:
+            connector._check_client_trust(link_to_other_user_link, _lstat=other_owner_hop)
+        self.assertEqual(str(caught.exception), expected_error)
+
+        # Symlink loop stops at 40 hops.
+        loop_dir = private_client_dir(os.path.join(real_root, 'loop-dir'))
+        loop_a = os.path.join(str(loop_dir), 'a')
+        loop_b = os.path.join(str(loop_dir), 'b')
+        os.symlink('b', loop_a)
+        os.symlink('a', loop_b)
+        readlink_calls = []
+
+        def counting_readlink(candidate):
+            readlink_calls.append(candidate)
+            return os.readlink(candidate)
+
+        with self.assertRaises(ValueError) as caught:
+            connector._check_client_trust(loop_a, _readlink=counting_readlink)
+        self.assertEqual(str(caught.exception), expected_error)
+        self.assertEqual(len(readlink_calls), 40)
+
+        # Exactly 40 chained symlinks pass; 41 chained symlinks fail at 40 readlinks.
+        chain_dir = private_client_dir(os.path.join(real_root, 'chain-dir'))
+        target_name = 'target'
+        chain_target = os.path.join(str(chain_dir), target_name)
+        with open(chain_target, 'w', encoding='utf-8') as handle:
+            handle.write('binary')
+        os.chmod(chain_target, 0o700)
+        prev_name = target_name
+        for index in range(41):
+            link_name = 'link-%02d' % index
+            os.symlink(prev_name, os.path.join(str(chain_dir), link_name))
+            prev_name = link_name
+
+        readlink_calls.clear()
+        connector._check_client_trust(os.path.join(str(chain_dir), 'link-39'), _readlink=counting_readlink)
+        self.assertEqual(len(readlink_calls), 40)
+
+        readlink_calls.clear()
+        with self.assertRaises(ValueError) as caught:
+            connector._check_client_trust(os.path.join(str(chain_dir), 'link-40'), _readlink=counting_readlink)
+        self.assertEqual(str(caught.exception), expected_error)
+        self.assertEqual(len(readlink_calls), 40)
 
     def test_a_mysql_link_to_a_versioned_file_is_a_valid_choice(self):
         # Code review D7: the name rule applies to the chosen path; the resolved
@@ -815,7 +1082,7 @@ class TestClientSelection(unittest.TestCase):
 
     def test_trust_checks_symlink_owner_and_both_alias_and_target_parents(self):
         path = self.binary(folder='target')
-        alias_folder = os.path.join(self.temp.name, 'alias')
+        alias_folder = os.path.join(os.path.realpath(self.temp.name), 'alias')
         private_client_dir(alias_folder)
         link = os.path.join(alias_folder, 'mysql')
         os.symlink(path, link)

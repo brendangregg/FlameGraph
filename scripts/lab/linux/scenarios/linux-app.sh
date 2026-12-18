@@ -69,6 +69,30 @@ else
   cant "tester has no graphical session (no $RUNTIME_DIR/wayland-0 and no X display :0)"
 fi
 sudo test -S "$RUNTIME_DIR/bus" || cant "tester has no session bus at $RUNTIME_DIR/bus"
+# A desktop launch inherits the session's variables (XDG_SESSION_TYPE, DISPLAY
+# and XAUTHORITY for Xwayland, ...); Electron picks Wayland or X11 from them.
+# Copy an allowlisted set from tester's systemd user manager, which GNOME and
+# Plasma fill for their clients (a compositor's own environment does not name
+# the socket it serves: Fedora KDE serves wayland-1).
+SESSION_ENV="$(sudo -n -u tester env -i XDG_RUNTIME_DIR="$RUNTIME_DIR" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNTIME_DIR/bus" systemctl --user show-environment 2>/dev/null \
+  | python3 -c 'import re, sys
+keep = ("XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
+        "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_DATA_DIRS")
+found = {}
+for line in sys.stdin:
+    key, sep, value = line.rstrip("\n").partition("=")
+    if sep and key in keep and re.fullmatch(r"[A-Za-z0-9_.:/@,+-]{1,512}", value):
+        found[key] = value
+if found.get("XDG_SESSION_TYPE"):
+    for key in keep:
+        if key in found:
+            print("%s=%s" % (key, found[key]))')" || SESSION_ENV=""
+if [ -n "$SESSION_ENV" ]; then
+  DISPLAY_VARS=()
+  while IFS= read -r line; do [ -n "$line" ] && DISPLAY_VARS+=("$line"); done <<<"$SESSION_ENV"
+  say "session environment: $(printf '%s ' "${DISPLAY_VARS[@]%%=*}")"
+fi
 SMOKE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$SMOKE_DIR/mysql-client.lock.json")" \
   || cant "mysql-client.lock.json has no version"
 if [ "$KIND" != appimage ]; then have node || cant "node is missing (provision.sh --role desktop installs nodejs)"; fi
@@ -137,6 +161,10 @@ for entry in os.listdir('/proc'):
     argv = [part.decode('utf-8', 'replace') for part in raw.split(b'\0') if part]
     if not argv:
         continue
+    # Chromium rewrites a child's process title into one space-separated string
+    # (no NULs), so --type= and any sandbox switch are found only after a split.
+    if len(argv) == 1 and ' ' in argv[0]:
+        argv = argv[0].split()
     exe = link('/proc/%d/exe' % pid) or ''
     if exe.endswith(' (deleted)'):
         exe = exe[:-10]

@@ -65,6 +65,6 @@
   "rpm": {
     "packageName": "myflames",
     "artifactName": "myflames-${version}-linux-x64.rpm",
-    "fpm": ["--rpm-tag", "Recommends: libsecret, zenity"]
+    "fpm": ["--rpm-tag", "Recommends: libsecret, zenity", "--directories", "/opt/myflames"]
   }
 }

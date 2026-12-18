@@ -54,9 +54,18 @@ const machineDirectory = createDataFolder(updater.machineDataRoot({ platform: pr
 // updater.cjs reads it back from this fixed folder only.
 const updatesDirectory = path.join(machineDirectory, 'updates');
 fs.mkdirSync(updatesDirectory, { recursive: true, mode: 0o700 });
-// mkdir leaves an existing folder's mode alone; updater.checkFolder refuses
-// one that is shared, owned by someone else or a link.
-try { if (!fs.lstatSync(updatesDirectory).isSymbolicLink()) fs.chmodSync(updatesDirectory, 0o700); } catch { /* checked before use */ }
+// mkdir leaves an existing folder's mode alone. Tighten it to 0700 only when
+// it is a real folder this user owns that nobody else could write (no group or
+// world write): a chmod of a folder another user could write would hide that
+// access, and the files they planted would pass for ours. Any other folder
+// stays as it is, so updater.checkFolder refuses it. Windows is unchanged.
+try {
+  const info = fs.lstatSync(updatesDirectory);
+  if (process.platform !== 'win32' && typeof process.geteuid === 'function' && !info.isSymbolicLink() &&
+      info.isDirectory() && info.uid === process.geteuid() && (info.mode & 0o022) === 0) {
+    fs.chmodSync(updatesDirectory, 0o700);
+  }
+} catch { /* checked before use */ }
 // Managed tools are optional: storage problems must not prevent app startup.
 // Never follow a tools link or chmod a folder owned by another user. The
 // backend checks the path again and reports the reason before any download.
@@ -64,7 +73,10 @@ function prepareToolsDirectory(dataDirectory) {
   const directory = path.join(dataDirectory, 'tools');
   try {
     const info = fs.lstatSync(directory);
-    if (!info.isSymbolicLink() && info.isDirectory() && process.platform !== 'win32' && info.uid === process.geteuid()) {
+    // Tighten only a folder nobody else could write (no group or world write):
+    // a chmod would hide earlier shared access. The backend refuses the rest.
+    if (!info.isSymbolicLink() && info.isDirectory() && process.platform !== 'win32' &&
+        typeof process.geteuid === 'function' && info.uid === process.geteuid() && (info.mode & 0o022) === 0) {
       fs.chmodSync(directory, 0o700);
     }
   } catch (error) {

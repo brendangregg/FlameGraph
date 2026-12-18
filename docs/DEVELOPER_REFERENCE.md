@@ -6,6 +6,7 @@ This is the detailed contract per feature; [AGENTS.md](../AGENTS.md) has the rul
 
 - [Feature contracts](#feature-contracts)
   - [Local UI](#local-ui)
+  - [Linux packaging](#linux-packaging)
   - [Release sync](#release-sync)
   - [Microsoft Store submission](#microsoft-store-submission)
   - [Release notes](#release-notes)
@@ -541,10 +542,15 @@ on their next resolution.
 
 Every discovered or chosen non-bundled copy must pass
 `connector.checked_program` before probing or receiving credentials. On POSIX,
-the file and every ancestor of both the chosen spelling and its realpath must
-be owned by the user or root, with no group/other write; symlink modes do not
-control replacement. Exceptions are root-owned sticky directories and, only on
-macOS, group write by the admin group (gid 80) without other write. Windows
+resolving symlinks component by component up to at most 40 hops (every symlink
+encountered at any depth must be owned by root or the effective uid, and every
+element of each symlink target's own ancestor chain must pass the same rule),
+the file and every ancestor must be owned by the user or root, with no
+group/other write; symlink modes do not control replacement. Exceptions are
+root-owned sticky directories, on macOS only group write by the admin group
+(gid 80) without other write, and on Linux only group write (`0o020`, never
+world write `0o002`) under the user-private-group rule (see
+[Linux packaging](#linux-packaging)). Windows
 accepts only local mysql.exe, mariadb.exe, mysqldump.exe, mariadb-dump.exe,
 mariadb-backup.exe or mysqlsh.exe under ProgramFiles, ProgramFiles(x86),
 ProgramW6432, LOCALAPPDATA or the user profile (MYFLAMES_USER_PROFILE or
@@ -952,8 +958,12 @@ the release's `<file>.sha256` (at most 1 KiB, one `<64 hex>  <name>` or
 redirect, host and 200 MiB rules as Download, within 900 seconds
 (`STAGE_DEADLINE`), checks size and SHA-256, publishes the file atomically into
 the desktop app's private updates folder (`MYFLAMES_UPDATES_DIR`, which
-`main.cjs` sets to the updates folder inside the desktop data folder and makes
-mode 0700; on Windows the updates, tools and runtime folders live in the
+`main.cjs` sets to the updates folder inside the desktop data folder; at start
+`main.cjs` creates a missing `updates` or `tools` folder with mode 0700 and, on
+macOS and Linux, tightens an existing `updates` or `tools` folder to 0700 only
+when it is a plain directory owned by the current effective user with no group
+or world write (`(mode & 0o022) === 0`), leaving any other folder as it is to be
+refused before use; on Windows the updates, tools and runtime folders live in the
 machine-local folder under `%LOCALAPPDATA%` instead, because the roaming data
 folder can be a redirected share whose owner cannot be checked (security audit
 SA2-4); `updater.trustedLocalAppData` accepts only a drive-absolute
@@ -973,7 +983,12 @@ be this release's own `/releases/download/<tag>/<name>`. The updates folder must
 be a plain folder, not a link, and on macOS and Linux owned by the user with no
 access for others (`app_update._updates_directory` and `updater.checkFolder`
 check the same rule); otherwise staging, the status record and startup cleanup
-refuse it and touch nothing.
+refuse it and touch nothing. On macOS and Linux, every staged update file
+(`staged-update.json` and the staged release archive) must also be a regular
+file owned by the current effective user with no group or world write
+(`(mode & 0o022) === 0`), verified after opening with `O_NOFOLLOW` by both
+`apps/desktop/updater.cjs` (`openPlain`) and `myflames/app_update.py`
+(`_open_regular`, when `owned=True`).
 `/api/app/update/status` (still never the network) adds `auto_check`,
 `staging` (that progress), `staged` (the verified record, or null) and
 `active_operations` (dump, restore and clone jobs queued or running). At
@@ -1453,6 +1468,227 @@ character-range bitmaps, preserving Python's ASCII whitespace semantics (for
 example non-breaking spaces inside identifiers). `test/test_startup_imports.py`
 verifies route-tuple parity and pins `ui._WRITE_PATHS` against the base
 release.
+
+### Linux packaging
+
+Linux x86_64 builds target glibc 2.34 or newer (RHEL, Rocky Linux, or AlmaLinux
+9+, Ubuntu 22.04+, Debian 12+, and current Fedora). `apps/desktop/electron-builder.json`
+declares three `x64` Linux targets with literal `x64` artifact names:
+`myflames-${version}-linux-x64.AppImage` (`appImage.executableArgs: []`,
+`toolsets.appimage: "1.0.3"`, static type 2 runtime with no host `libfuse2`
+dependency), `myflames-${version}-linux-x64.deb` (`deb.packageName: "myflames"`,
+`recommends`: `libsecret-tools`, `zenity`), and
+`myflames-${version}-linux-x64.rpm` (`rpm.packageName: "myflames"`, `fpm`:
+`Recommends: libsecret, zenity`, and `--directories /opt/myflames` so removing
+the rpm also removes its folders). Both `.deb` and `.rpm` install under the
+package name `myflames`, placing the application in `/opt/myflames`, the
+launcher link at `/usr/bin/myflames`, and the desktop entry at
+`/usr/share/applications/myflames.desktop`; removal uses
+`sudo apt remove myflames` (`.deb`) or `sudo dnf remove myflames` (`.rpm`).
+`linux.executableName` and
+`desktop.entry.StartupWMClass` are `myflames`, and `main.cjs` calls
+`app.setDesktopName('myflames.desktop')` on Linux before `ready`. `linux.files`
+ships `install-kind.cjs` in Linux packages only, and `linux.extraFiles` ships
+`build/AppRun` as `AppRun` (`package:linux` installs
+`build-resources/linux/AppRun` there at mode `0755`; `AppImageOptions` in
+electron-builder 26.18.0 has no `extraFiles`, so `AppRun` also lands root-owned
+in `.deb` and `.rpm`, unused by their desktop entries). `.deb` and `.rpm` keep
+electron-builder's default `afterInstall` hook
+(`app-builder-lib/templates/linux/after-install.tpl`), which sets
+`chrome-sandbox` SUID `4755` when unprivileged user namespaces are unavailable
+and adds an AppArmor profile only where AppArmor is enabled and
+`apparmor_parser` accepts the profile.
+
+- **AppRun contract (`apps/desktop/build-resources/linux/AppRun`).** Replaces
+  electron-builder's generated `AppRun`, which would otherwise add
+  `--no-sandbox` when `unshare -Ur true` fails. It runs `exec "$here/myflames" "$@"`
+  and never adds a sandbox-disabling switch. Because FUSE mounts an AppImage
+  with `nosuid` (disabling the setuid `chrome-sandbox` helper), `AppRun` checks
+  `unshare -Ur true` when `unshare` is available; if it fails (as on Ubuntu
+  24.04+ with `kernel.apparmor_restrict_unprivileged_userns=1`), `AppRun` exits
+  1 and shows the refusal through `zenity --error --no-markup`, else
+  `kdialog --error`, else stderr (non-printable characters in the displayed path
+  are replaced by `?`), offering either the `.deb`/`.rpm` package or an
+  AppArmor profile. When `unshare` is missing, `AppRun` starts the app anyway
+  and lets Chromium report its own error. The AppArmor profile commands
+  (`sudo tee /etc/apparmor.d/myflames-appimage <<'PROFILE'` and
+  `sudo apparmor_parser -r /etc/apparmor.d/myflames-appimage`) are printed only
+  when `profile_allowed` passes: `APPIMAGE` is an absolute path containing only
+  `[A-Za-z0-9._/+-]`, `readlink -f` equals itself (no symlinks), it is an
+  existing regular file owned by the current user, and every element up to `/`
+  is owned by root or the current user and neither group- nor world-writable
+  (no ancestor may be world-writable, sticky or not, because a root AppArmor
+  profile outlives the file), except a group-writable (never world-writable)
+  element accepted under the Linux user-private-group rule below
+  (`private_group`). Otherwise `AppRun` asks the user to move or rename the
+  AppImage to a simple path in a private folder such as
+  `~/Applications/myflames.AppImage`.
+- **Startup refusal of sandbox-disabling switches (`apps/desktop/main.cjs`).**
+  `refuseNoSandbox(app, process.platform)` refuses Linux launches that carry
+  any of `--no-sandbox`, `--disable-gpu-sandbox`,
+  `--disable-seccomp-filter-sandbox`, `--disable-namespace-sandbox`,
+  `--disable-setuid-sandbox`, `--no-zygote-sandbox`, or `--no-zygote`. When
+  matched, `main.cjs` writes `myflames runs only with the Chromium sandbox; start it without switches that disable it.`
+  to stderr, shows an error box once ready (`Could not open myflames`), and
+  exits 1 before starting any window or backend.
+- **Install kind detection (`apps/desktop/install-kind.cjs`).** Determined at
+  runtime on Linux with no build-time marker (`null` on other platforms):
+  `'dev'` when `!isPackaged`; `'appimage'` when packaged, `env.APPIMAGE` is an
+  absolute POSIX path ending in `.AppImage` pointing to an existing regular
+  file, `env.APPDIR` is an absolute POSIX path pointing to an existing
+  directory, and `path.posix.dirname(fs.realpathSync(execPath)) === fs.realpathSync(env.APPDIR)`;
+  and `'package'` otherwise (`.deb`, `.rpm`, or an unreadable AppImage). This
+  classification is not authorization to overwrite the AppImage; the updater
+  rechecks the target immediately before replacement.
+- **AppImage updates (`apps/desktop/updater.cjs`, `apps/desktop/main.cjs`, `myflames/app_update.py`).**
+  Only `'appimage'` installs update in place; `'package'` installs report
+  `Installed from a .deb or .rpm package: download the new version from https://github.com/vgrippa/myflames/releases/latest`.
+  Staging uses the same HTTPS, redirect, 200 MiB cap, `<file>.sha256`
+  verification, private `0700` updates folder, and `staged-update-1.0` manifest
+  checks as macOS and Windows, matching `myflames-<version>-linux-x64.AppImage`.
+  At start on macOS and Linux, `main.cjs` tightens an existing `updates` or
+  `tools` folder to `0700` only when it is a plain directory owned by the
+  current effective user with no group or world write (`(mode & 0o022) === 0`);
+  any other existing folder is left as it is and refused before use. Both
+  `updater.cjs` (`openPlain`) and `myflames/app_update.py` (`_open_regular`)
+  require every staged update file on macOS and Linux to be a regular file
+  belonging to the current effective user with no group or world write.
+  `updater.appImageTarget` requires `APPIMAGE` to be an absolute `*.AppImage`
+  regular file (never a symlink) in a plain writable directory (not a symlink),
+  bound to `APPDIR` through `installKind`, and accepted by `trustedPosixPath`.
+  `trustedPosixPath` resolves the path component by component (up to 40 symlink
+  hops, checking every symlink's ownership and each link target's ancestor
+  chain) for root or effective-UID ownership and no group/world write bits
+  (`0o022`), allowing root-owned sticky directories (`0o1000`) and, on Linux
+  only for group write (`0o020`, never world write `0o002`), the Linux
+  user-private-group rule below (`privateGroupVerdict`).
+  Both the AppImage path and the updates folder (`machineDirectory`) must pass
+  `trustedPosixPath`. `replaceAppImage` re-verifies `staged-update.json` and
+  hashes the staged file again, copies it to an exclusive `0o600` `.part` file
+  in the AppImage's directory (same filesystem) while hashing the copied bytes
+  once more, calls `fsync` and `fchmod(0o755)`, confirms neither the target
+  AppImage nor the `.part` file changed `(dev, ino)`, atomically renames over
+  `APPIMAGE`, confirms the replaced file's `(dev, ino)`, and best-effort syncs
+  the directory. **Restart to update** replaces the AppImage first (so a
+  refusal leaves the running copy untouched), quits to stop the backend,
+  releases the single-instance lock, verifies `(dev, ino)` still matches the
+  written file, and launches the replaced AppImage detached without a shell or
+  added Chromium switches while stripping `APPIMAGE`, `APPDIR`, `ARGV0`, and
+  `OWD` (`appImageEnvironment`). A normal quit after preparing an update
+  replaces the AppImage without relaunching.
+- **Linux user-private-group rule and path trust (`apps/desktop/updater.cjs`, `apps/desktop/build-resources/linux/AppRun`, `myflames/connector.py`).**
+  Applies only on Linux (never on macOS or Windows) and only to the group-write
+  bit (`0o020`; world write `0o002` is never excused by this rule). It is
+  enforced in three places: updater path checks (`updater.cjs`
+  `privateGroupVerdict` / `trustedPosixPath`), the AppImage AppArmor profile
+  offer (`AppRun` `private_group` / `profile_allowed`), and the database client
+  trust check (`connector.py` `_private_group` / `_check_client_trust`). A
+  group-writable path element is trusted under this exception only when all of
+  the following hold:
+  1. Its gid equals the current user's primary gid (`process.getegid()` in
+     Node, `id -g` in sh, `os.getegid()` in Python).
+  2. `/etc/group` and `/etc/passwd` are read directly as files with a bounded
+     read of at most 4 MiB (refusing unreadable files, files over 4 MiB, or a
+     gid absent from `/etc/group` such as LDAP- or sssd-only groups). Both
+     files fail closed if any non-empty, non-comment line begins with `+` or
+     `-` (NIS compat), and numeric uid and gid fields must be 1 to 10 decimal
+     digits in every implementation (JS, awk/sh, and Python).
+  3. `/etc/group` contains at least one line whose third field (gid) equals the
+     user's primary gid, and every such line has exactly 4 colon-separated
+     fields, a non-empty group name equal to the current user's username
+     (`os.userInfo().username`, `id -un`, `pwd.getpwuid(os.geteuid()).pw_name`),
+     and a member list (fourth field) equal to either `""` or exactly that
+     username.
+  4. `/etc/passwd` contains an entry with exactly 7 colon-separated fields
+     whose name, uid, and primary gid all match the current user, and no other
+     entry has that gid as its primary gid.
+  5. The element carries no extended ACL (an ACL causes group permission bits
+     to reflect the ACL mask rather than the group). In JS and sh, the check
+     runs `/bin/ls` by absolute path (never PATH lookup, no shell) with
+     environment exactly `LC_ALL=C` and `PATH=/usr/bin:/bin` and arguments
+     `-ld -- <element>`, accepting only when `/bin/ls --version`'s first line
+     contains `(GNU coreutils)` (checked once per process and cached) and the
+     first whitespace-separated token of the `-ld` output matches
+     `^[-dlcbps][-rwxsStT]{9}\.?$` (10 characters, or 11 ending in the SELinux
+     `.` marker); a `+` suffix, any other output, a non-zero exit, or a spawn
+     error refuses the exception. In Python, `os.getxattr(path,
+     "system.posix_acl_access", follow_symlinks=False)` and
+     `os.getxattr(path, "system.nfs4_acl", follow_symlinks=False)` must fail
+     with `ENODATA`, `ENOTSUP`, or `EOPNOTSUPP`; any returned value or other
+     error refuses the exception.
+
+  Related path-trust rules enforced alongside this exception:
+  - Sticky directories: in `AppRun` `profile_allowed` (where a root AppArmor
+    profile outlives the file), no ancestor may be world-writable, sticky or
+    not. The root-owned sticky directory (`0o1000`) exception applies only to
+    the moment-in-time checks (`updater.cjs` `trustedPosixPath` and
+    `connector.py` `_check_client_trust`), never to the persistent AppArmor
+    profile offer.
+  - Symlink hops: `updater.cjs` `trustedPosixPath` and `connector.py`
+    `_check_client_trust` resolve paths component by component up to at most
+    40 symlink hops in total. Every symlink encountered at any depth must be
+    owned by uid 0 or the effective uid, and every element of each symlink
+    target's own ancestor chain must pass the same element trust rule; a path
+    that traverses an untrusted folder is refused even when its final resolved
+    path is trusted.
+- **XDG data folders, credentials and pickers (`apps/desktop/main.cjs`, `apps/desktop/updater.cjs`, `myflames/secret_store.py`, `myflames/file_picker.py`, `myflames/folder_picker.py`).**
+  Default app data (`userData`) lives under Electron's `appData`
+  (`$XDG_CONFIG_HOME`, else `~/.config`) in `myflames-desktop` (or
+  `myflames-desktop-development` when unpackaged), unless `MYFLAMES_DESKTOP_DATA`
+  overrides the data root (`customDataFolder`). Executable storage (`updates`,
+  `tools`, `runtime`) lives in `machineDirectory`, selected by
+  `updater.machineDataRoot` in this order: when `MYFLAMES_DESKTOP_DATA` is set
+  (`customDataFolder` is true), `machineDirectory` stays under `dataDirectory`;
+  otherwise `machineDataRoot` first tries `$XDG_DATA_HOME/<folder>` (when
+  `$XDG_DATA_HOME` is an absolute POSIX path without `..` segments and
+  `trustedDataPath` accepts its nearest existing ancestor), next tries
+  `~/.local/share/<folder>` (when `os.homedir()` is an absolute POSIX path
+  without `..` segments and `trustedDataPath` accepts its nearest existing
+  ancestor), and finally falls back to `dataDirectory`. After creation,
+  `machineFolderLocal` verifies `trustedPosixPath(machineDirectory)` before
+  in-place updates. Saved passwords use Linux Secret
+  Service through `secret-tool` (secret on stdin), falling back to the local
+  encrypted vault when unavailable. Native open and folder choosers use
+  `zenity`; Save as uses `zenity` or `kdialog`.
+- **Bundled client and MySQL Shell (`apps/desktop/mysql-client.lock.json`, `apps/desktop/scripts/fetch-mysql-client.py`, `apps/desktop/backend.cjs`, `myflames/managed_shell.py`, `myflames/mysql-shell.lock.json`).**
+  `mysql-client.lock.json` pins `linux-x64` to Oracle's
+  `mysql-8.4.13-linux-glibc2.28-x86_64-minimal.tar.xz`. `fetch-mysql-client.py --platform linux-x64`
+  verifies size and SHA-256, extracts `bin/mysql` and `bin/mysqldump` plus the
+  ELF `DT_NEEDED` shared libraries they load into `lib/private/` (resolved via
+  `$ORIGIN/../lib/private`), and refuses libraries outside the archive and
+  `LINUX_SYSTEM_LIBS` or an interpreter other than
+  `/lib64/ld-linux-x86-64.so.2`. Packaged Linux builds bundle the client at
+  `<resources>/mysql-client/bin`, append it last on `PATH`, and set
+  `MYFLAMES_BUNDLED_CLIENT_DIR`. For **Get MySQL Shell**, `managed_shell.py`
+  maps Linux `x86_64`/`amd64` to `linux-x64`, downloads Oracle's pinned
+  `mysql-shell-9.7.0-linux-glibc2.28-x86-64bit.tar.gz` into `MYFLAMES_TOOLS_DIR`,
+  checks size and SHA-256, and verifies that `bin/mysqlsh` is a 64-bit
+  little-endian x86_64 ELF binary (`e_machine == 0x3e`, `e_type` 2 or 3).
+- **CI workflow (`.github/workflows/linux-desktop.yml`).** Runs on
+  `ubuntu-22.04`, builds the workspace UI and asserts a clean tree, compiles
+  the Python 3.14 backend inside a `rockylinux:9` container (asserting
+  `glibc 2.34`) with a SHA-256-verified `python-build-standalone` CPython 3.14
+  build and `--require-hashes`, runs `npm test` in `apps/desktop`, fetches the
+  cached `linux-x64` MySQL client, and builds all three packages with
+  `npm run package:linux -- --config.toolsets.appimage=1.0.3`. It then runs an
+  unpacked `xvfb-run` smoke, installs/verifies/smoke-tests/removes the `.deb`,
+  verifies the AppImage static type 2 ELF runtime (`AI\x02`, no `INTERP` or
+  `NEEDED`), checks that extracted `AppRun` and `.desktop` files contain no
+  `--no-sandbox`, smoke-tests the extracted AppImage with SUID `chrome-sandbox`,
+  verifies `.rpm` metadata and `Recommends` (`libsecret`, `zenity`), and
+  uploads all three packages, their `.sha256` files, and
+  `linux-install-evidence.json` as `myflames-linux-x64`.
+- **Contributor lab scenarios (`scripts/lab/linux`).** `scripts/lab/linux`
+  provisions x86_64 cloud-image VMs (Ubuntu 22.04/24.04, Debian 12, Rocky 9,
+  and current Fedora) into `db`, `desktop`, and `runner` roles. Its
+  `scenarios/` folder holds three JSON-reporting checks: `lab-selftest.sh`
+  verifies guest provisioning, `ops`/`nosudo` sudoers rules, database login,
+  and desktop session readiness; `ebpf-probe.sh` records host `bpftrace`,
+  kernel security, tracepoint/`kfunc` visibility, and stack sampling on `db`
+  guests; and `linux-app.sh` tests a `.deb`, `.rpm`, or `.AppImage` inside a
+  live `tester` graphical session (install, Ubuntu AppImage refusal and
+  AppArmor profile application, packaged smoke, live renderer `Seccomp: 2` and
+  namespace isolation with no `--no-sandbox`, and clean removal).
 
 ### Release sync
 
@@ -8983,8 +9219,10 @@ Its private `mysqlsh/` contains `.mysqlsh-download-*.part`, `.mysqlsh-stage-*`,
 versioned `mysqlsh-<version>-<platform>/` installs with `myflames-shell.json`,
 and the atomic `installed.json` pointer. Only the lock holder cleans stale
 download, stage, manifest, `.mysqlsh-probe-*` and `.retire-<32 hex digits>` entries,
-without following links. Desktop creates tools with mode 0700 or tightens an
-existing user-owned plain directory to 0700. Other storage errors never prevent
+without following links. Desktop creates tools with mode 0700 or, on macOS and
+Linux, tightens an existing user-owned plain directory to 0700 only when nobody
+else can write it (no group or world write); any other existing folder is left
+as it is and refused before use. Other storage errors never prevent
 app startup: the tools path is still passed to the backend, whose `status()`
 reports the private-folder refusal and whose installer refuses before network
 use. Windows refuses custom `MYFLAMES_DESKTOP_DATA`, reparse points in the tools

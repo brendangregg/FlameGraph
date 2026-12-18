@@ -27,13 +27,14 @@ here=$(dirname "$(readlink -f "$0")")
 
 # An administrator's path-based profile must not outlive our control of that
 # path. Check both spelling and ancestry; never offer shell text for a name
-# that needs escaping. Root-owned sticky directories follow the updater rule.
+# that needs escaping. Even root-owned sticky world-writable directories are
+# refused: a persistent profile could outlive the file or its parent folder.
 # A group-writable element (never a world-writable one) is also accepted when
 # its group is the user's private group, as in the updater's trustedPosixPath:
 # gid equal to `id -g`; /etc/group names that gid after the user with no other
 # member; no other /etc/passwd user has it as primary gid. A gid missing from
 # /etc/group, or an account file over 4 MiB or unreadable, is not accepted.
-private_group() (
+private_group() {
   LC_ALL=C
   export LC_ALL
   group_id=$(stat -c '%g' "$1") || return 1
@@ -44,6 +45,7 @@ private_group() (
   case "$my_gid" in ''|*[!0-9]*) return 1 ;; esac
   case "$my_uid" in ''|*[!0-9]*) return 1 ;; esac
   case "$my_name" in ''|*\\*) return 1 ;; esac
+  [ "${#group_id}" -le 10 ] && [ "${#my_gid}" -le 10 ] && [ "${#my_uid}" -le 10 ] || return 1
   [ "$group_id" = "$my_gid" ] || return 1
   for account_file in /etc/group /etc/passwd; do
     [ -f "$account_file" ] && [ -r "$account_file" ] || return 1
@@ -53,21 +55,50 @@ private_group() (
     [ "$size" -le 4194304 ] || return 1
   done
   awk -F: -v name="$my_name" -v gid="$my_gid" '
-    /^#/ || NF < 4 || $3 !~ /^[0-9]+$/ { next }
+    /^#/ || NF == 0 { next }
+    /^[+-]/ { bad = 1; next }
     $3 + 0 != gid + 0 { next }
-    $1 != name { bad = 1 }
     {
-      if ($4 != "" && $4 != name) bad = 1
+      if (NF != 4 || $3 !~ /^[0-9]+$/ || length($3) > 10 || $1 != name ||
+          ($4 != "" && $4 != name)) bad = 1
       found = 1
     }
     END { exit (bad || !found) ? 1 : 0 }
   ' /etc/group || return 1
-  awk -F: -v uid="$my_uid" -v gid="$my_gid" '
-    /^#/ || NF < 4 || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ { next }
-    $4 + 0 == gid + 0 && $3 + 0 != uid + 0 { bad = 1 }
-    END { exit bad ? 1 : 0 }
+  awk -F: -v name="$my_name" -v uid="$my_uid" -v gid="$my_gid" '
+    /^#/ || NF == 0 { next }
+    /^[+-]/ { bad = 1; next }
+    $4 + 0 != gid + 0 { next }
+    {
+      if (NF != 7 || $3 !~ /^[0-9]+$/ || length($3) > 10 ||
+          $4 !~ /^[0-9]+$/ || length($4) > 10 || $1 != name || $3 + 0 != uid + 0) bad = 1
+      found = 1
+    }
+    END { exit (bad || !found) ? 1 : 0 }
   ' /etc/passwd || return 1
-)
+
+  # The mode's group bits can be an ACL mask. Only GNU ls has the marker
+  # contract used here; probe it once, including failures, in this shell.
+  if [ "$private_group_ls_gnu" = unknown ]; then
+    private_group_ls_gnu=no
+    if ls_version=$(/usr/bin/env -i LC_ALL=C PATH=/usr/bin:/bin /bin/ls --version) &&
+        printf '%s\n' "$ls_version" | awk 'NR == 1 { ok = index($0, "(GNU coreutils)") } END { exit !ok }'; then
+      private_group_ls_gnu=yes
+    fi
+  fi
+  [ "$private_group_ls_gnu" = yes ] || return 1
+  ls_listing=$(/usr/bin/env -i LC_ALL=C PATH=/usr/bin:/bin /bin/ls -ld -- "$1") || return 1
+  # Nine mode characters written out: mawk before 1.3.4-20200717 (Debian 12,
+  # Ubuntu 22.04) has no {n} intervals and would refuse every listing.
+  printf '%s\n' "$ls_listing" | awk '
+    BEGIN { bad = 1 }
+    NF { bad = ($1 !~ /^[-dlcbps][-rwxsStT][-rwxsStT][-rwxsStT][-rwxsStT][-rwxsStT][-rwxsStT][-rwxsStT][-rwxsStT][-rwxsStT]\.?$/); exit }
+    END { exit bad }
+  '
+}
+# Never inherit a claimed GNU verdict from the launcher environment. The
+# function uses braces so this cache survives calls for subsequent elements.
+private_group_ls_gnu=unknown
 
 profile_allowed() (
   LC_ALL=C
@@ -87,13 +118,7 @@ profile_allowed() (
     [ "$uid" = 0 ] || [ "$uid" = "$owner" ] || return 1
     mode=$((0$permissions))
     if [ "$((mode & 022))" -ne 0 ]; then
-      if [ -d "$element" ] && [ "$uid" = 0 ] && [ "$((mode & 01000))" -ne 0 ]; then
-        :
-      elif [ "$((mode & 002))" -eq 0 ] && private_group "$element"; then
-        :
-      else
-        return 1
-      fi
+      [ "$((mode & 022))" -eq "$((020))" ] && private_group "$element" || return 1
     fi
     [ "$element" = / ] && break
     element=$(dirname "$element")

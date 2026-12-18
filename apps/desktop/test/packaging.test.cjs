@@ -152,6 +152,14 @@ test('deb and rpm install as the package myflames, the name apt and dnf remove',
   assert.equal(config.rpm.packageName, 'myflames');
 });
 
+test('the rpm owns /opt/myflames, so removing it leaves no empty folders', () => {
+  // fpm lists only files unless told which directories the package owns; without
+  // this, dnf remove left the empty /opt/myflames tree on Rocky 9 and Fedora.
+  const fpm = config.rpm.fpm;
+  const at = fpm.indexOf('--directories');
+  assert.ok(at >= 0 && fpm[at + 1] === '/opt/myflames', JSON.stringify(fpm));
+});
+
 test('Linux builds only x64 AppImage, deb and rpm with exact release asset names', () => {
   assert.deepEqual(config.linux.target, [
     { target: 'AppImage', arch: ['x64'] }, { target: 'deb', arch: ['x64'] }, { target: 'rpm', arch: ['x64'] },
@@ -187,7 +195,7 @@ test('Linux desktop identity matches Electron and uses the existing PNG icon', (
 test('Linux recommends native tools and preserves default dependencies and sandbox installer hooks', () => {
   assert.deepEqual(config.deb.recommends, ['libsecret-tools', 'zenity']);
   // FPM 1.17 supports arbitrary RPM tags, not --rpm-recommends.
-  assert.deepEqual(config.rpm.fpm, ['--rpm-tag', 'Recommends: libsecret, zenity']);
+  assert.deepEqual(config.rpm.fpm, ['--rpm-tag', 'Recommends: libsecret, zenity', '--directories', '/opt/myflames']);
   for (const options of [config, config.linux, config.deb, config.rpm, config.appImage]) {
     assert.equal(options.afterInstall, undefined, 'retain the default SUID and AppArmor installation');
     assert.equal(options.appArmorProfile, undefined);

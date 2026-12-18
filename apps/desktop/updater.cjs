@@ -41,7 +41,7 @@ const UNTRUSTED_DATA = 'myflames does not update in place from a data folder oth
 // missing from /etc/group, or an unreadable or oversized file, is not trusted.
 // World write is never excused by it.
 const MAX_ACCOUNT_FILE = 4 * 1024 * 1024;
-const DECIMAL = /^[0-9]+$/;
+const DECIMAL = /^[0-9]{1,10}$/;
 
 function privateGroupVerdict(fileSystem, euid, identity) {
   try {
@@ -60,7 +60,8 @@ function privateGroupVerdict(fileSystem, euid, identity) {
       } finally { fileSystem.closeSync(fd); }
     };
     const readFile = identity && identity.readFile ? identity.readFile : boundedRead;
-    if (!Number.isInteger(uid) || !Number.isInteger(gid) || typeof name !== 'string' || !name) return false;
+    if (!Number.isInteger(uid) || !Number.isInteger(gid) || !DECIMAL.test(String(uid)) ||
+        !DECIMAL.test(String(gid)) || typeof name !== 'string' || !name) return false;
     const lines = file => {
       const data = readFile(file);
       if (Buffer.byteLength(data) > MAX_ACCOUNT_FILE) throw new Error('too large');
@@ -69,22 +70,46 @@ function privateGroupVerdict(fileSystem, euid, identity) {
     let groups = 0;
     for (const line of lines('/etc/group')) {
       if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('+') || line.startsWith('-')) return false;
       const fields = line.split(':');
-      if (fields.length < 4 || !fields[0] || !DECIMAL.test(fields[2])) continue;
       if (Number(fields[2]) !== gid) continue;
-      if (fields[0] !== name) return false;
+      if (fields.length !== 4 || !DECIMAL.test(fields[2]) || fields[0] !== name) return false;
       // The member list is empty or exactly the user (upg-rule: no other member, no padding).
       if (fields[3] !== '' && fields[3] !== name) return false;
       groups += 1;
     }
     if (groups === 0) return false;
+    let userFound = false;
     for (const line of lines('/etc/passwd')) {
       if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('+') || line.startsWith('-')) return false;
       const fields = line.split(':');
-      if (fields.length < 4 || !fields[0] || !DECIMAL.test(fields[2]) || !DECIMAL.test(fields[3])) continue;
-      if (Number(fields[3]) === gid && Number(fields[2]) !== uid) return false;
+      if (Number(fields[3]) !== gid) continue;
+      if (fields.length !== 7 || fields[0] !== name || !DECIMAL.test(fields[2]) ||
+          !DECIMAL.test(fields[3]) || Number(fields[2]) !== uid) return false;
+      userFound = true;
     }
-    return true;
+    return userFound;
+  } catch { return false; }
+}
+
+// GNU ls reports an extended ACL with a '+' after its mode token. Cache the
+// implementation check per probe (the real spawnSync is shared process-wide).
+const gnuLsProbes = new WeakMap();
+function noExtendedAcl(element, probe = require('node:child_process').spawnSync) {
+  const options = { encoding: 'utf8', shell: false, env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' },
+    timeout: 3000, maxBuffer: 64 * 1024 };
+  try {
+    if (!gnuLsProbes.has(probe)) {
+      gnuLsProbes.set(probe, false); // failures, including throws, remain fail-closed
+      const version = probe('/bin/ls', ['--version'], options);
+      gnuLsProbes.set(probe, !version.error && version.status === 0 && typeof version.stdout === 'string' &&
+        version.stdout.split('\n', 1)[0].includes('(GNU coreutils)'));
+    }
+    if (!gnuLsProbes.get(probe)) return false;
+    const listing = probe('/bin/ls', ['-ld', '--', element], options);
+    return !listing.error && listing.status === 0 && typeof listing.stdout === 'string' &&
+      /^[-dlcbps][-rwxsStT]{9}\.?$/.test(listing.stdout.trimStart().split(/\s+/, 1)[0]);
   } catch { return false; }
 }
 
@@ -92,19 +117,75 @@ function trustedPosixPath(file, fileSystem = fs, euid = typeof process.geteuid =
   // No POSIX user (Windows): nothing is trusted here, and nothing throws.
   if (typeof file !== 'string' || !path.posix.isAbsolute(file) || !Number.isInteger(euid)) return false;
   let privateGroup; // computed at most once per call, only when a group-writable element needs it
-  const groupWritable = info => {
-    if (platform !== 'linux' || (info.mode & 0o002) || info.uid === undefined || info.gid === undefined) return false;
+  const aclChecked = new Set();
+  const groupWritable = (element, info) => {
+    if (platform !== 'linux' || (info.mode & 0o022) !== 0o020 || info.uid === undefined || info.gid === undefined ||
+        info.gid !== (identity && identity.gid !== undefined ? identity.gid : process.getegid())) return false;
     if (privateGroup === undefined) privateGroup = privateGroupVerdict(fileSystem, euid, identity);
-    return privateGroup && info.gid === (identity && identity.gid !== undefined ? identity.gid : process.getegid());
+    if (!privateGroup) return false;
+    if (!aclChecked.has(element)) {
+      if (!noExtendedAcl(element, identity && identity.aclProbe)) return false;
+      aclChecked.add(element);
+    }
+    return true;
+  };
+  const allowed = (element, info) => {
+    if (info.uid !== 0 && info.uid !== euid) return false;
+    return info.isSymbolicLink() || !(info.mode & 0o022) ||
+      (info.isDirectory() && info.uid === 0 && (info.mode & 0o1000)) || groupWritable(element, info);
   };
   try {
+    if (platform === 'linux') {
+      let links = 0;
+      // Do not normalize '..' before visiting it: a link can bounce through a
+      // writable directory even though its eventual realpath is private.
+      const walk = input => {
+        if (typeof input !== 'string' || !path.posix.isAbsolute(input)) return false;
+        let element = '/', info = fileSystem.lstatSync('/');
+        if (!allowed(element, info)) return false;
+        let pending = input.split('/');
+        while (pending.length) {
+          const component = pending.shift();
+          if (!component) continue;
+          if (!info.isDirectory()) return false;
+          if (component === '.') continue;
+          if (component === '..') {
+            element = path.posix.dirname(element);
+            info = fileSystem.lstatSync(element);
+            if (!allowed(element, info)) return false;
+            continue;
+          }
+          const next = path.posix.join(element, component);
+          const nextInfo = fileSystem.lstatSync(next);
+          if (!allowed(next, nextInfo)) return false;
+          if (nextInfo.isSymbolicLink()) {
+            if (links >= 40) return false;
+            links += 1;
+            const target = fileSystem.readlinkSync(next);
+            if (typeof target !== 'string' || !target) return false;
+            if (path.posix.isAbsolute(target)) {
+              element = '/';
+              info = fileSystem.lstatSync(element);
+              if (!allowed(element, info)) return false;
+            }
+            pending = target.split('/').concat(pending);
+          } else {
+            element = next;
+            info = nextInfo;
+          }
+        }
+        return true;
+      };
+      // Keep the resolved-path check as well, after the hop walk so loops are
+      // bounded here rather than delegated to realpath's platform limit.
+      if (!walk(file)) return false;
+      const resolved = fileSystem.realpathSync(file);
+      return resolved === file || walk(resolved);
+    }
     for (let element of [file, fileSystem.realpathSync(file)]) {
       while (true) {
         const info = fileSystem.lstatSync(element);
-        if (info.uid !== 0 && info.uid !== euid) return false;
-        if (!info.isSymbolicLink() && (info.mode & 0o022) &&
-            !(info.isDirectory() && info.uid === 0 && (info.mode & 0o1000)) &&
-            !((info.mode & 0o022) === 0o020 && groupWritable(info))) return false;
+        if (!allowed(element, info)) return false;
         const parent = path.posix.dirname(element);
         if (parent === element) break;
         element = parent;
@@ -151,6 +232,12 @@ function openPlain(file, fileSystem = fs) {
   const after = fileSystem.fstatSync(fd);
   if (!after.isFile() || after.ino !== before.ino || after.dev !== before.dev) {
     fileSystem.closeSync(fd); throw new Error('The staged update changed while it was read.');
+  }
+  // On macOS and Linux the staged files are written by this user's backend
+  // (mode 0600): a file owned by someone else, or one others could write, is
+  // never read, whatever the folder's mode says.
+  if (typeof process.geteuid === 'function' && (after.uid !== process.geteuid() || (after.mode & 0o022) !== 0)) {
+    fileSystem.closeSync(fd); throw new Error('The staged update is not private to this user.');
   }
   return { fd, size: after.size };
 }
@@ -552,4 +639,4 @@ function launchAppImage(file, run = spawn, env = process.env) {
 
 module.exports = { MANIFEST, FILE_NAME, RELEASES_PAGE, isNewer, checkFolder, readManifest, verifyStaged, removeStale, purgeLegacy, machineDataRoot, trustedLocalAppData, machineFolderLocal,
   unsupportedReason, isWorkspaceSender, serveOnce, prepareMac, windowsInstallerArgs, launchWindowsInstaller,
-  trustedPosixPath, appImageTarget, replaceAppImage, appImageEnvironment, launchAppImage };
+  trustedPosixPath, openPlain, appImageTarget, replaceAppImage, appImageEnvironment, launchAppImage };

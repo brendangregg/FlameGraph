@@ -1421,6 +1421,46 @@ class TestUpdateStaging(unittest.TestCase):
         self.assertEqual([p.name for p in documents.iterdir()], ['notes.txt'])
         self.opener.open.assert_not_called()
 
+    @unittest.skipUnless(hasattr(os, 'geteuid'), 'POSIX owner and mode checks')
+    def test_staged_files_must_belong_to_this_user_and_not_be_group_or_world_writable(self):
+        # A planted manifest or binary owned by another uid, or writable by
+        # others, is never reported as staged, whatever the folder mode says.
+        self.replies(declared=len(self.BODY))
+        self.assertEqual(self.finish()['state'], 'done')
+        self.assertIsNotNone(app_update.staged_update())
+        real_fstat = os.fstat
+        for name in ('staged-update.json', self.NAME):
+            planted = os.stat(str(self.updates / name)).st_ino
+
+            def foreign(fd, planted=planted):
+                info = real_fstat(fd)
+                if info.st_ino != planted:
+                    return info
+                fields = list(info)
+                fields[4] = info.st_uid + 1  # st_uid
+                return os.stat_result(fields)
+            with self.subTest(name=name, case='other owner'), patch.object(app_update.os, 'fstat', foreign):
+                self.assertIsNone(app_update.staged_update())
+            path = self.updates / name
+            for mode in (0o664, 0o602):
+                with self.subTest(name=name, case=oct(mode)):
+                    os.chmod(str(path), mode)
+                    self.assertIsNone(app_update.staged_update())
+                    os.chmod(str(path), 0o600)
+            self.assertIsNotNone(app_update.staged_update())
+
+    @unittest.skipUnless(hasattr(os, 'geteuid'), 'POSIX owner and mode checks')
+    def test_staged_files_the_app_writes_pass_under_a_group_writable_umask(self):
+        self.replies(declared=len(self.BODY))
+        previous = os.umask(0o002)
+        try:
+            self.assertEqual(self.finish()['state'], 'done')
+        finally:
+            os.umask(previous)
+        for name in ('staged-update.json', self.NAME):
+            self.assertEqual(os.stat(str(self.updates / name)).st_mode & 0o777, 0o600, name)
+        self.assertEqual(app_update.staged_update()['file'], self.NAME)
+
     def test_test_hook_is_ignored_by_the_packaged_backend(self):
         local = self.root / 'next.zip'
         local.write_bytes(self.BODY)

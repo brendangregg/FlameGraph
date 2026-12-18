@@ -21,7 +21,7 @@ KERNEL_SECURITY='{}'
 PROBES='{}'
 SUDO_RELAY='{}'
 DB='{}'
-FRAME_POINTERS='{"samples":null,"distinct_stacks":null,"median_user_stack_depth":null,"share_depth_le_3":null,"share_outermost_mysqld_mariadbd_symbol":null,"share_outermost_unresolved_address":null}'
+FRAME_POINTERS='{"samples":null,"distinct_stacks":null,"median_user_stack_depth":null,"share_depth_le_3":null,"share_outermost_mysqld_mariadbd_symbol":null,"share_outermost_unresolved_address":null,"sysbench_user":false}'
 NON_ROOT='{"proc_task":{"readable":false,"thread_count":null},"proc_task_tid_stat":{"readable":false},"proc_status":{"readable":false},"proc_limits":{"readable":false},"proc_io":{"readable":false},"pressure_cpu":{"readable":false},"pressure_memory":{"readable":false},"pressure_io":{"readable":false},"cgroup_v2_path":null,"cgroup_cpu_stat":{"readable":false},"cgroup_cpu_max":{"readable":false},"cgroup_memory_current":{"readable":false},"cgroup_memory_max":{"readable":false},"cgroup_memory_events":{"readable":false},"proc_net_snmp":{"readable":false},"proc_net_netstat":{"readable":false},"proc_diskstats":{"readable":false},"proc_self_mountinfo":{"readable":false},"proc_hidepid":null,"proc_stat_size_bytes":null}'
 BPF_PATH="$(command -v bpftrace 2>/dev/null || true)"
 WORK_DIR="${TMPDIR:-/tmp}"
@@ -32,8 +32,14 @@ RUN_LOG=""
 FRAME_OUTPUT=""
 BPF_TEST_OUT=""
 BPF_TEST_ERR=""
+BPF_BEGIN_OUT=""
+BPF_BEGIN_ERR=""
 TEMP_FILES=()
 SCHEMA_CREATED=0
+SB_USER_CREATED=0
+SYSBENCH_USER_DROPPED=false
+SYSBENCH_PASSWORD=""
+DB_SOCKET=""
 DB_CLI="$(command -v mysql 2>/dev/null || command -v mariadb 2>/dev/null || true)"
 DB_LOGIN=""
 DB_AUTH_CMD=()
@@ -79,6 +85,14 @@ capture() {
   printf -v "$status_name" '%s' "$status"
 }
 
+capture_stdout() {
+  local output_name="$1" status_name="$2" seconds="$3" output status
+  shift 3
+  if output="$(timeout "${seconds}s" "$@" 2>/dev/null)"; then status=0; else status=$?; fi
+  printf -v "$output_name" '%s' "$output"
+  printf -v "$status_name" '%s' "$status"
+}
+
 parse_bool() {
   python3 -c 'import json,sys
 try:
@@ -97,15 +111,35 @@ if [[ -n "$BPF_PATH" ]]; then
   fi
 fi
 
+drop_probe_resources() {
+  local report_errors="${1:-0}" drop_output
+  if [[ ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
+    if [[ "$SB_USER_CREATED" -eq 1 ]]; then
+      if drop_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names \
+          -e "DROP USER IF EXISTS 'lab_probe_sb'@'localhost'" 2>&1)"; then
+        SB_USER_CREATED=0
+        SYSBENCH_USER_DROPPED=true
+      elif [[ "$report_errors" == 1 ]]; then
+        set_error frame_pointers.sysbench_user_cleanup "$drop_output"
+      fi
+    fi
+    if [[ "$SCHEMA_CREATED" -eq 1 ]]; then
+      if drop_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names \
+          -e 'DROP DATABASE IF EXISTS lab_probe' 2>&1)"; then
+        SCHEMA_CREATED=0
+      elif [[ "$report_errors" == 1 ]]; then
+        set_error frame_pointers.cleanup "$drop_output"
+      fi
+    fi
+  fi
+}
+
 cleanup() {
   if [[ -n "$SYSBENCH_PID" ]] && kill -0 "$SYSBENCH_PID" >/dev/null 2>&1; then
     kill "$SYSBENCH_PID" >/dev/null 2>&1 || true
     wait "$SYSBENCH_PID" >/dev/null 2>&1 || true
   fi
-  if [[ "$SCHEMA_CREATED" -eq 1 && ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
-    timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names \
-      -e 'DROP DATABASE IF EXISTS lab_probe' >/dev/null 2>&1 || true
-  fi
+  drop_probe_resources 0 || true
   if [[ ${#TEMP_FILES[@]} -gt 0 ]]; then
     python3 -c 'import os,sys
 for path in sys.argv[1:]:
@@ -147,8 +181,10 @@ if [[ -z "$BPF_PATH" ]]; then
   set_json BPFTRACE version null
   set_json BPFTRACE json_output false
   set_json BPFTRACE stdin_program false
+  set_json BPFTRACE begin_probe false
   set_json BPFTRACE dry_run_flag false
   set_json BPFTRACE btf false
+  set_error bpftrace.begin_probe 'bpftrace is unavailable'
 else
   set_string BPFTRACE path "$BPF_PATH"
   bpf_version=""
@@ -168,9 +204,11 @@ else
   capture btf rc 2 test -r /sys/kernel/btf/vmlinux
   set_json BPFTRACE btf "$([[ "$rc" -eq 0 ]] && echo true || echo false)"
   if [[ "$rc" -ne 0 ]]; then set_error bpftrace.btf 'vmlinux BTF is not readable'; fi
-  if make_temp BPF_TEST_OUT ebpf-probe-bpftrace-stdout && make_temp BPF_TEST_ERR ebpf-probe-bpftrace-stderr; then
+  if make_temp BPF_TEST_OUT ebpf-probe-bpftrace-stdout && make_temp BPF_TEST_ERR ebpf-probe-bpftrace-stderr \
+      && make_temp BPF_BEGIN_OUT ebpf-probe-bpftrace-begin-stdout \
+      && make_temp BPF_BEGIN_ERR ebpf-probe-bpftrace-begin-stderr; then
     rc=0
-    printf 'BEGIN { printf("ok\\n"); exit(); }\n' | timeout 6 sudo -n -- "$BPF_PATH" -f json - >"$BPF_TEST_OUT" 2>"$BPF_TEST_ERR" || rc=$?
+    printf 'interval:ms:200 { printf("ok\\n"); exit(); }\n' | timeout 6 sudo -n -- "$BPF_PATH" -f json - >"$BPF_TEST_OUT" 2>"$BPF_TEST_ERR" || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       set_json BPFTRACE stdin_program true
       if parse_bool <"$BPF_TEST_OUT" | grep -qx true; then
@@ -185,10 +223,21 @@ else
       test_error="$(head -c 200 "$BPF_TEST_ERR" 2>/dev/null || true)"
       set_error bpftrace.stdin_program "${test_error:-bpftrace stdin test exited $rc}"
     fi
+    rc=0
+    printf 'BEGIN { printf("ok\\n"); exit(); }\n' | timeout 6 sudo -n -- "$BPF_PATH" -f json - >"$BPF_BEGIN_OUT" 2>"$BPF_BEGIN_ERR" || rc=$?
+    if [[ "$rc" -eq 0 ]] && parse_bool <"$BPF_BEGIN_OUT" | grep -qx true; then
+      set_json BPFTRACE begin_probe true
+    else
+      set_json BPFTRACE begin_probe false
+      begin_error="$(head -c 200 "$BPF_BEGIN_ERR" 2>/dev/null || true)"
+      set_error bpftrace.begin_probe "${begin_error:-bpftrace BEGIN test exited $rc or emitted no JSON printf record}"
+    fi
   else
     set_json BPFTRACE stdin_program false
     set_json BPFTRACE json_output false
+    set_json BPFTRACE begin_probe false
     set_error bpftrace.stdin_program 'could not create temporary files for stdin test'
+    set_error bpftrace.begin_probe 'could not create temporary files for BEGIN test'
   fi
 fi
 
@@ -311,7 +360,7 @@ log 'checking sudo relay behavior'
 if [[ -n "$BPF_PATH" ]]; then
   relay_start="$(python3 -c 'import time; print(time.monotonic())')"
   relay_program="${FUNC_RELAY_PROBE:-${FUNC_SYNTAX:-kfunc}:vfs_read} { @reads[comm] = count(); } interval:s:30 { exit(); }"
-  if relay_output="$(printf '%s\n' "$relay_program" | timeout 20 sudo -n -u ops -- timeout -s INT -k 10 8 sudo -n -- "$BPF_PATH" -f json - 2>&1)"; then relay_rc=0; else relay_rc=$?; fi
+  if relay_output="$(printf '%s\n' "$relay_program" | timeout 50 sudo -n -u ops -- timeout -s INT -k 10 8 sudo -n -- "$BPF_PATH" -f json - 2>&1)"; then relay_rc=0; else relay_rc=$?; fi
   relay_end="$(python3 -c 'import time; print(time.monotonic())')"
   relay_elapsed="$(python3 -c 'import sys; print(round(float(sys.argv[2])-float(sys.argv[1]),3))' "$relay_start" "$relay_end")"
   relay_map=false
@@ -324,11 +373,20 @@ raise SystemExit(1)' <<<"$relay_output"; then relay_map=true; fi
   set_json SUDO_RELAY map_json "$relay_map"
   set_json SUDO_RELAY exit_code "$relay_rc"
   set_json SUDO_RELAY elapsed_seconds "$relay_elapsed"
+  if [[ "$relay_rc" -eq 137 ]]; then
+    relay_ended_by='kill'
+  elif python3 -c 'import sys; elapsed=float(sys.argv[1]); raise SystemExit(0 if 29.5 <= elapsed < 45 else 1)' "$relay_elapsed"; then
+    relay_ended_by='program'
+  else
+    relay_ended_by='sigint'
+  fi
+  set_string SUDO_RELAY ended_by "$relay_ended_by"
   if [[ "$relay_rc" -ne 0 && "$relay_map" == false ]]; then set_error sudo_relay.bpftrace "${relay_output:0:200}"; fi
 else
   set_json SUDO_RELAY map_json false
   set_json SUDO_RELAY exit_code null
   set_json SUDO_RELAY elapsed_seconds null
+  set_json SUDO_RELAY ended_by null
   set_error sudo_relay.bpftrace 'bpftrace is unavailable'
 fi
 if [[ -n "$BPF_PATH" ]]; then
@@ -353,7 +411,7 @@ done
 if [[ -n "$DB_UNIT" ]]; then
   set_string DB unit "$DB_UNIT"
   main_pid=""
-  capture main_pid rc 2 systemctl show --property=MainPID --value "$DB_UNIT.service"
+  capture_stdout main_pid rc 2 systemctl show --property=MainPID --value "$DB_UNIT.service"
   if [[ "$rc" -eq 0 && "$main_pid" =~ ^[1-9][0-9]*$ ]]; then
     DB_PID="$main_pid"
     set_json DB pid "$DB_PID"
@@ -406,7 +464,7 @@ if not password: raise SystemExit("root password file is empty")
 escaped=password.replace("\\", "\\\\").replace("\"", "\\\"")
 fd=os.open(dest, os.O_WRONLY|os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("[client]\nuser=root\npassword=\""+escaped+"\"\n")' "$HOME/.lab-secrets/root.pw" "$OPTION_FILE"; then
-      capture db_version rc 5 "$DB_CLI" --defaults-extra-file="$OPTION_FILE" --batch --skip-column-names -e 'SELECT VERSION()'
+      capture_stdout db_version rc 5 "$DB_CLI" --defaults-extra-file="$OPTION_FILE" --batch --skip-column-names -e 'SELECT VERSION()'
       if [[ "$rc" -eq 0 && -n "$db_version" ]]; then
         DB_LOGIN=password
         DB_AUTH_CMD=("$DB_CLI" "--defaults-extra-file=$OPTION_FILE")
@@ -421,7 +479,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("[client]\nuser=root\npa
     DB_PASSWORD_ERROR='could not create temporary database option file'
   fi
   if [[ -z "$DB_LOGIN" ]]; then
-    capture db_version rc 5 sudo -n -- "$DB_CLI" --protocol=socket -uroot --batch --skip-column-names -e 'SELECT VERSION()'
+    capture_stdout db_version rc 5 sudo -n -- "$DB_CLI" --protocol=socket -uroot --batch --skip-column-names -e 'SELECT VERSION()'
     if [[ "$rc" -eq 0 && -n "$db_version" ]]; then
       DB_LOGIN=sudo_socket
       DB_AUTH_CMD=(sudo -n -- "$DB_CLI" --protocol=socket -uroot)
@@ -441,8 +499,8 @@ fi
 
 if [[ -n "$DB_PID" && ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
   if schema_exists="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names \
-      -e "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME='lab_probe'" 2>&1)"; then
-  if [[ -n "$schema_exists" ]]; then
+      -e "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME='lab_probe'" 2>/dev/null)"; then
+  if grep -Fxq 'lab_probe' <<<"$schema_exists"; then
     set_error frame_pointers.schema 'lab_probe already exists; left it untouched'
   elif [[ -n "$BPF_PATH" && -n "$(command -v sysbench 2>/dev/null || true)" ]]; then
     log 'preparing a disposable sysbench schema for a 10-second stack sample'
@@ -451,16 +509,39 @@ if [[ -n "$DB_PID" && ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
     if create_output="$(timeout 5 "${DB_AUTH_CMD[@]}" -e 'CREATE DATABASE lab_probe' 2>&1)"; then
       SCHEMA_CREATED=1
       if make_temp SYSBENCH_LOG ebpf-probe-sysbench && make_temp RUN_LOG ebpf-probe-sysbench-run; then
-        sysbench_cmd=("$sysbench_bin")
-        sysbench_auth_args=()
-        if [[ "$DB_LOGIN" == password ]]; then
-          sysbench_auth_args+=("--mysql-defaults-file=$OPTION_FILE")
+        sysbench_args=()
+        sysbench_run_args=()
+        capture_stdout DB_SOCKET rc 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names -e 'SELECT @@socket'
+        if [[ "$rc" -eq 0 && -n "$DB_SOCKET" ]]; then
+          SYSBENCH_PASSWORD="$(python3 -c 'import secrets,string
+lower=secrets.choice(string.ascii_lowercase)
+upper=secrets.choice(string.ascii_uppercase)
+digit=secrets.choice(string.digits)
+special=secrets.choice("-_.+")
+rest="".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(20))
+password=list(lower+upper+digit+special+rest)
+secrets.SystemRandom().shuffle(password)
+print("".join(password))')"
+          sb_create_sql="CREATE USER 'lab_probe_sb'@'localhost' IDENTIFIED BY '$SYSBENCH_PASSWORD'"
+          if create_user_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names -e "$sb_create_sql" 2>&1)"; then
+            SB_USER_CREATED=1
+            sb_grant_sql="GRANT ALL ON lab_probe.* TO 'lab_probe_sb'@'localhost'"
+            if grant_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names -e "$sb_grant_sql" 2>&1)"; then
+              sysbench_args=("$sysbench_bin" "--mysql-socket=$DB_SOCKET" --mysql-user=lab_probe_sb "--mysql-password=$SYSBENCH_PASSWORD" --mysql-db=lab_probe --tables=1 --table-size=10000)
+              sysbench_run_args=("$sysbench_bin" "--mysql-socket=$DB_SOCKET" --mysql-user=lab_probe_sb "--mysql-password=$SYSBENCH_PASSWORD" --mysql-db=lab_probe --tables=1 --time=15 --threads=4)
+            else
+              grant_output="${grant_output//"$SYSBENCH_PASSWORD"/[redacted]}"
+              set_error frame_pointers.sysbench_user "$grant_output"
+            fi
+          else
+            create_user_output="${create_user_output//"$SYSBENCH_PASSWORD"/[redacted]}"
+            set_error frame_pointers.sysbench_user "$create_user_output"
+          fi
         else
-          sysbench_cmd=(sudo -n -- "$sysbench_bin")
-          sysbench_auth_args+=(--mysql-user=root)
+          set_error frame_pointers.socket "${DB_SOCKET:-could not read @@socket}"
         fi
-        if timeout 30 "${sysbench_cmd[@]}" "${sysbench_auth_args[@]}" --mysql-db=lab_probe --tables=1 --table-size=10000 oltp_read_only prepare >"$SYSBENCH_LOG" 2>&1; then
-          timeout 18 "${sysbench_cmd[@]}" "${sysbench_auth_args[@]}" --mysql-db=lab_probe --tables=1 --time=15 --threads=4 oltp_read_only run >"$RUN_LOG" 2>&1 &
+        if [[ ${#sysbench_args[@]} -gt 0 ]] && timeout 30 "${sysbench_args[@]}" oltp_read_only prepare >"$SYSBENCH_LOG" 2>&1; then
+          timeout 18 "${sysbench_run_args[@]}" oltp_read_only run >"$RUN_LOG" 2>&1 &
           SYSBENCH_PID=$!
           sleep 1
           profile_program="profile:hz:49 /pid == $DB_PID/ { @[ustack(perf, 64)] = count(); }"
@@ -474,7 +555,8 @@ if [[ -n "$DB_PID" && ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
           wait "$SYSBENCH_PID" || sysbench_rc=$?
           SYSBENCH_PID=""
           if [[ ${sysbench_rc:-0} -ne 0 ]]; then
-            run_error="$(head -c 200 "$RUN_LOG" 2>/dev/null || true)"
+            run_error="$(cat -- "$RUN_LOG" 2>/dev/null || true)"
+            run_error="${run_error//"$SYSBENCH_PASSWORD"/[redacted]}"
             set_error frame_pointers.sysbench_run "${run_error:-sysbench run exited ${sysbench_rc:-1}}"
           fi
           if [[ -n "$FRAME_OUTPUT" && ( "$frame_rc" -eq 0 || -s "$FRAME_OUTPUT" ) ]]; then
@@ -555,7 +637,7 @@ for depth,count in depth_weights:
 middle_values=[next(depth for start,end,depth in positions if start<=index<=end) for index in middle] if samples else []
 median=sum(middle_values)/len(middle_values) if middle_values else None
 early=sum(count for stack,count in records if len(stack)<=3)
-            print(json.dumps({"samples":samples,"distinct_stacks":len(unique),"median_user_stack_depth":median,
+print(json.dumps({"samples":samples,"distinct_stacks":len(unique),"median_user_stack_depth":median,
  "share_depth_le_3":early/samples if samples else None,
  "share_outermost_mysqld_mariadbd_symbol":mysqld/samples if samples else None,
  "share_outermost_unresolved_address":unresolved/samples if samples else None}))' "$FRAME_OUTPUT")"; then
@@ -571,7 +653,11 @@ early=sum(count for stack,count in records if len(stack)<=3)
             set_error frame_pointers.sample "${sample_error:-bpftrace profile exited $frame_rc}"
           fi
         else
-          set_error frame_pointers.prepare "$(head -c 200 "$SYSBENCH_LOG" 2>/dev/null || true)"
+          if [[ ${#sysbench_args[@]} -gt 0 ]]; then
+            prepare_error="$(cat -- "$SYSBENCH_LOG" 2>/dev/null || true)"
+            prepare_error="${prepare_error//"$SYSBENCH_PASSWORD"/[redacted]}"
+            set_error frame_pointers.prepare "${prepare_error:-sysbench prepare failed}"
+          fi
         fi
       else
         set_error frame_pointers.prepare 'could not create sysbench log file'
@@ -593,14 +679,8 @@ else
   set_error frame_pointers.db 'database PID or usable root login is unavailable'
 fi
 
-if [[ "$SCHEMA_CREATED" -eq 1 ]]; then
-  drop_output=""
-  if drop_output="$(timeout 5 "${DB_AUTH_CMD[@]}" -e 'DROP DATABASE IF EXISTS lab_probe' 2>&1)"; then
-    SCHEMA_CREATED=0
-  else
-    set_error frame_pointers.cleanup "$drop_output"
-  fi
-fi
+drop_probe_resources 1
+set_json FRAME_POINTERS sysbench_user "$SYSBENCH_USER_DROPPED"
 
 log 'checking /proc and cgroup visibility as nosudo'
 if [[ -n "$DB_PID" ]]; then

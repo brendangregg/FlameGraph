@@ -656,15 +656,23 @@ def _owned_update_file(name):
             or (name.startswith(".myflames-stage-") and name.endswith(".part")))
 
 
-def _open_regular(path):
-    """Open a regular file without following a symlink or blocking on a FIFO."""
+def _open_regular(path, owned=True):
+    """Open a regular file without following a symlink or blocking on a FIFO.
+
+    On macOS and Linux a file this app staged must belong to this user and have
+    no group or world write (the app writes it with mkstemp, mode 0600, under
+    any umask); `owned=False` skips that check for the test-only source file,
+    which the app did not write."""
     if not stat.S_ISREG(os.lstat(str(path)).st_mode):
         raise ValueError("Expected a regular update file.")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError("Expected a regular update file.")
+        if owned and hasattr(os, "geteuid") and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+            raise ValueError("The staged update file is not private to this user.")
         return os.fdopen(fd, "rb")
     except Exception:
         os.close(fd)
@@ -762,7 +770,7 @@ def _stage_into(result, directory, expected_size, test_file):
         if test_file:
             if not os.path.isabs(test_file):
                 raise _DownloadError("The test update must be an absolute regular file.")
-            source = _open_regular(test_file)
+            source = _open_regular(test_file, owned=False)
             expected_size = os.fstat(source.fileno()).st_size
             expected_digest = None
         else:

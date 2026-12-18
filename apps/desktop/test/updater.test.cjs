@@ -19,8 +19,8 @@ function stage(dir, overrides = {}, platform = 'darwin') {
   const name = platform === 'darwin' ? 'myflames-3.4.0-macos-arm64.zip' : 'myflames-3.4.0-windows-x64-setup.exe';
   const record = { schema_version: 'staged-update-1.0', version: '3.4.0', platform, file: name,
     size: bytes.length, sha256: digest, staged_at: '2026-11-09T12:00:00Z', ...overrides };
-  fs.writeFileSync(path.join(dir, name), bytes);
-  fs.writeFileSync(path.join(dir, updater.MANIFEST), JSON.stringify(record));
+  fs.writeFileSync(path.join(dir, name), bytes, { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, updater.MANIFEST), JSON.stringify(record), { mode: 0o600 });
   return path.join(dir, name);
 }
 
@@ -532,4 +532,39 @@ test('the new AppImage starts with argv only, no shell and no sandbox switches',
     { cwd: '/home/dba/Apps', detached: true, stdio: 'ignore', shell: false, env: { HOME: '/home/dba', PATH: '/usr/bin' } }]);
   assert.equal(calls[1], 'unref');
   assert.ok(!JSON.stringify(calls).includes('no-sandbox'));
+});
+
+// Staged files are written by this user's backend (mode 0600); the folder mode
+// alone does not vouch for a file inside it.
+test('a staged manifest or binary owned by another user or writable by others is never read', { skip: process.platform === 'win32' }, () => {
+  const dir = folder();
+  const file = stage(dir);
+  const foreign = (target, change) => ({
+    ...fs,
+    fstatSync(fd) {
+      const info = fs.fstatSync(fd);
+      const planted = fs.statSync(target);
+      if (info.ino !== planted.ino) return info;
+      return Object.assign(Object.create(Object.getPrototypeOf(info)), info, change);
+    },
+  });
+  assert.deepEqual(updater.verifyStaged(dir, '3.3.3', 'darwin').file, file);
+  for (const [target, label] of [[path.join(dir, updater.MANIFEST), 'manifest'], [file, 'binary']]) {
+    for (const change of [{ uid: process.geteuid() + 1 }, { mode: (fs.statSync(target).mode & ~0o777) | 0o664 }, { mode: (fs.statSync(target).mode & ~0o777) | 0o602 }]) {
+      assert.throws(() => updater.openPlain(target, foreign(target, change)), /not private to this user/, label);
+    }
+    assert.doesNotThrow(() => fs.closeSync(updater.openPlain(target).fd), label);
+  }
+  fs.chmodSync(file, 0o664);
+  assert.throws(() => updater.verifyStaged(dir, '3.3.3', 'darwin'), /not private to this user/);
+  fs.chmodSync(file, 0o600);
+  fs.chmodSync(path.join(dir, updater.MANIFEST), 0o666);
+  assert.throws(() => updater.readManifest(dir, 'darwin'), /not private to this user/);
+});
+
+test('a staged AppImage owned by another user is refused before it is installed', { skip: process.platform === 'win32' }, () => {
+  const dir = folder();
+  const file = stage(dir);
+  const fake = { ...fs, fstatSync(fd) { const info = fs.fstatSync(fd); return Object.assign(Object.create(Object.getPrototypeOf(info)), info, { uid: process.geteuid() + 1 }); } };
+  assert.throws(() => updater.openPlain(file, fake), /not private to this user/);
 });
