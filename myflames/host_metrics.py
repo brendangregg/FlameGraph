@@ -69,6 +69,7 @@ import contextlib
 import datetime
 import posixpath
 import re
+import struct
 import time
 
 SCHEMA = 'host-1.0'
@@ -123,6 +124,8 @@ ALLOWED = tuple(re.compile(pattern) for pattern in (
 ALLOWED_LISTINGS = (re.compile(r'/proc/' + _PID + r'/task'),)
 ALLOWED_EXISTS = (re.compile(r'/sys/kernel/btf/vmlinux'),
                   re.compile('(?:' + '|'.join(re.escape(p) for p in BPFTRACE_PATHS) + ')'))
+ALLOWED_HEADS = (re.compile(r'/usr/bin/env'),
+                 re.compile('(?:' + '|'.join(re.escape(p) for p in BPFTRACE_PATHS) + ')'))
 
 _SYSCTLS = (
     ('vm.swappiness', '/proc/sys/vm/swappiness'),
@@ -1418,6 +1421,54 @@ def _run_text(run, argv):
     return result.get('exit_code'), str(result.get('output') or '')
 
 
+# ELF64 little-endian constants from include/uapi/linux/elf.h and
+# include/uapi/linux/elf-em.h: EI_CLASS=4 (ELFCLASS64=2), EI_DATA=5
+# (ELFDATA2LSB=1), EM_X86_64=62, EM_AARCH64=183.
+_ARCH_ELF_HEAD_BYTES = 20
+_ARCH_ELF_MACHINES = {
+    62: 'x86_64',
+    183: 'aarch64',
+}
+
+
+def _arch_from_elf(head):
+    if not isinstance(head, (bytes, bytearray)) or len(head) < _ARCH_ELF_HEAD_BYTES:
+        return None
+    if head[:4] != b'\x7fELF':
+        return None
+    if head[4] != 2 or head[5] != 1:
+        return None
+    machine = struct.unpack_from('<H', head, 18)[0]
+    return _ARCH_ELF_MACHINES.get(machine)
+
+
+def _arch_read_head(reader, path):
+    read_head = getattr(reader.remote, 'read_head', None)
+    if read_head is None or not reader._gate(path, ALLOWED_HEADS):
+        return None, None
+    try:
+        return read_head(path, _ARCH_ELF_HEAD_BYTES), None
+    except Exception as exc:
+        return None, _reason(exc)
+
+
+def _arch_detect(reader, bpftrace_path):
+    if bpftrace_path is not None:
+        head, err = _arch_read_head(reader, bpftrace_path)
+        if head is not None:
+            return _arch_from_elf(head)
+        if err != 'not_regular':
+            if err is not None:
+                reader.fail(bpftrace_path, err)
+            return None
+    head, err = _arch_read_head(reader, '/usr/bin/env')
+    if head is not None:
+        return _arch_from_elf(head)
+    if err is not None and (bpftrace_path is not None or err != 'missing'):
+        reader.fail('/usr/bin/env', err)
+    return None
+
+
 def readiness(remote, run, clock=time.time, user=None):
     """The "ebpf" section: bpftrace path and version, kernel switches, sudo and install command."""
     reader = _Reader(remote, 0, clock, SAMPLE_BUDGET_S)
@@ -1431,6 +1482,7 @@ def readiness(remote, run, clock=time.time, user=None):
         code, output = _run_text(run, (path, '--version'))
         found = re.search(r'bpftrace v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)', output)
         version = found.group(1) if code == 0 and found else None
+    arch = _arch_detect(reader, path)
     btf = reader.exists('/sys/kernel/btf/vmlinux')
     lockdown = reader.read('/sys/kernel/security/lockdown')
     mode = _bracketed(lockdown) if lockdown is not None else None
@@ -1454,7 +1506,7 @@ def readiness(remote, run, clock=time.time, user=None):
                     'detail': ('sudo -n needs a password for bpftrace.' if status == 'password_required'
                                else 'sudo -n does not allow bpftrace for this user.'),
                     'sudoers_line': '%s ALL=(root) NOPASSWD: %s -f json -' % (subject, path)}
-    return {'bpftrace': {'path': path, 'version': version}, 'btf': btf, 'lockdown': mode,
+    return {'bpftrace': {'path': path, 'version': version}, 'arch': arch, 'btf': btf, 'lockdown': mode,
             'unprivileged_bpf_disabled': sysctls['unprivileged_bpf_disabled'],
             'perf_event_paranoid': sysctls['perf_event_paranoid'], 'kptr_restrict': sysctls['kptr_restrict'],
             'sudo': sudo, 'root_login': (user == 'root') if isinstance(user, str) else None,

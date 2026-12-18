@@ -108,10 +108,10 @@ class Out2SyscallsArchTests(unittest.TestCase):
         table_unknown = ebpf_catalog._parse_syscalls_table(events, None)
         self.assertEqual({r["syscall"] for r in table_unknown["rows"]}, {"syscall 2", "syscall 202"})
 
-        table_arm = ebpf_catalog._parse_syscalls_table(events, {"arch": "aarch64"})
+        table_arm = ebpf_catalog._parse_syscalls_table(events, None, arch="aarch64")
         self.assertEqual({r["syscall"] for r in table_arm["rows"]}, {"syscall 2", "syscall 202"})
 
-        table_x86 = ebpf_catalog._parse_syscalls_table(events, {"arch": "x86_64"})
+        table_x86 = ebpf_catalog._parse_syscalls_table(events, None, arch="x86_64")
         self.assertEqual({r["syscall"] for r in table_x86["rows"]}, {"open", "futex"})
 
 

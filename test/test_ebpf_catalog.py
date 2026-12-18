@@ -600,7 +600,7 @@ class TestEbpfParse(unittest.TestCase):
         )
         with mock.patch.object(ebpf_catalog, "ebpf_output", _make_mock_output(sys_events)):
             res_sys_x86 = ebpf_catalog.parse(
-                "syscalls", "dummy", "0.26.0", threads={"arch": "x86_64"}
+                "syscalls", "dummy", "0.26.0", arch="x86_64"
             )
         self.assertEqual(res_sys_x86["rows"][0]["syscall"], "fsync")
 

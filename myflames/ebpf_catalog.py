@@ -2030,11 +2030,6 @@ def _parse_syscalls_table(
     threads: Optional[Any],
     arch: Optional[str] = None,
 ) -> Dict[str, Any]:
-    resolved_arch = arch
-    if resolved_arch is None and isinstance(threads, dict):
-        cand = threads.get("arch") if "arch" in threads else threads.get("machine")
-        if isinstance(cand, str):
-            resolved_arch = cand
     calls: Dict[Tuple[str, str], int] = {}
     total_us: Dict[Tuple[str, str], int] = {}
     errors: Dict[Tuple[str, str], int] = {}
@@ -2055,15 +2050,15 @@ def _parse_syscalls_table(
             if len(parts) == 3 and parts[0].strip().isdigit():
                 tid: Optional[int] = int(parts[0].strip())
                 comm = parts[1]
-                sc_name = _syscall_label(parts[2].strip(), arch=resolved_arch)
+                sc_name = _syscall_label(parts[2].strip(), arch=arch)
             elif len(parts) == 2:
                 tid = None
                 comm = parts[0]
-                sc_name = _syscall_label(parts[1].strip(), arch=resolved_arch)
+                sc_name = _syscall_label(parts[1].strip(), arch=arch)
             else:
                 tid = None
                 comm = ""
-                sc_name = _syscall_label(str(raw_key).strip(), arch=resolved_arch)
+                sc_name = _syscall_label(str(raw_key).strip(), arch=arch)
             kind = thread_kind(comm=comm, tid=tid, threads=threads)
             key = (kind, sc_name)
             if name == "@calls":
@@ -2091,7 +2086,7 @@ def _parse_syscalls_table(
             }
         )
     rows.sort(key=lambda r: (-float(r["total_ms"]), -int(r["calls"]), r["thread"], r["syscall"]))
-    return {
+    out: Dict[str, Any] = {
         "kind": "table",
         "columns": [
             {"key": "thread", "label": "Thread kind", "unit": ""},
@@ -2103,16 +2098,22 @@ def _parse_syscalls_table(
         ],
         "rows": rows,
     }
+    if not _is_x86_64_arch(arch):
+        out["notes"] = ["Syscall names are shown only for x86_64."]
+    return out
 
 
 def _parse_table(
-    entry: Entry, events: List[Dict[str, Any]], threads: Optional[Any]
+    entry: Entry,
+    events: List[Dict[str, Any]],
+    threads: Optional[Any],
+    arch: Optional[str] = None,
 ) -> Dict[str, Any]:
     if entry.id == "tcp_sessions":
         return _parse_tcp_sessions_table(events)
     if entry.id == "tcp_retransmits_drops":
         return _parse_tcp_retransmits_table(events)
-    return _parse_syscalls_table(events, threads)
+    return _parse_syscalls_table(events, threads, arch=arch)
 
 
 def _parse_slow_fs_line(line: str, threads: Optional[Any]) -> Optional[Dict[str, Any]]:
@@ -2273,6 +2274,7 @@ def parse(
     output_text: str,
     version: str,
     threads: Optional[Any] = None,
+    arch: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Parse bpftrace -f json output for entry_id into a SPEC result dict."""
     entry = get_entry(entry_id)
@@ -2357,7 +2359,9 @@ def parse(
         elif entry.kind == "histogram":
             result = _parse_histogram(entry, events, threads, output_mod)
         elif entry.kind == "table":
-            result = _parse_table(entry, events, threads)
+            result = _parse_table(entry, events, threads, arch=arch)
+            if isinstance(result, dict) and result.get("notes") and (warning_msgs or text_msgs):
+                warning_msgs = list(warning_msgs) + list(result["notes"])
         elif entry.kind == "events":
             result = _parse_events(entry, events, threads)
         if result is not None:

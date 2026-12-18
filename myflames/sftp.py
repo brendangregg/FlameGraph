@@ -982,6 +982,51 @@ class SftpSession(object):
                                'the data directory, often mysql, then read again.' % path)
                 raise SftpError(message, code=exc.code, reason=reason) from None
 
+    def read_head(self, path, size):
+        """Read up to ``size`` (1..64) leading bytes of a regular remote file without following symlinks."""
+        if (not isinstance(path, str) or not path.startswith('/') or '..' in path
+                or re.fullmatch(r'[A-Za-z0-9_./-]{1,4096}', path) is None):
+            raise SftpError('Use an absolute remote path without parent traversal or special characters.', reason='io')
+        if type(size) is not int or not 1 <= size <= 64:
+            raise ValueError('The head read size must be an integer between 1 and 64 bytes.')
+
+        with self.lock:
+            try:
+                before = self.lstat(path)
+                if before['mode'] is None or not statmod.S_ISREG(before['mode']):
+                    raise SftpError('The remote path must be a regular file.', reason='not_regular')
+                handle = self._handle(OPEN, _string(remote_path(path)) + _u32(1) + _u32(0))
+                try:
+                    read_cancel.check()
+                    try:
+                        packet = self._request(READ, _string(handle) + struct.pack('>QI', 0, size), DATA)
+                        chunk = packet.string()
+                        packet.end()
+                        if len(chunk) > size:
+                            raise SftpError('The SFTP server returned an oversized file chunk.', reason='io')
+                    except SftpError as exc:
+                        if exc.code == 1:
+                            chunk = b''
+                        else:
+                            raise
+                except BaseException:
+                    try:
+                        self._finish_handle(handle)
+                    except SftpError:
+                        pass
+                    raise
+                self._finish_handle(handle)
+                return bytes(chunk)
+            except SftpError as exc:
+                reason = {2: 'missing', 3: 'permission'}.get(exc.code, getattr(exc, 'reason', 'io'))
+                if reason not in ('missing', 'not_regular', 'too_large', 'changed', 'permission', 'io'):
+                    reason = 'io'
+                message = str(exc)
+                if reason == 'permission':
+                    message = ('The SSH user cannot read %s (permission denied). Add it to the group that owns '
+                               'the data directory, often mysql, then read again.' % path)
+                raise SftpError(message, code=exc.code, reason=reason) from None
+
     def statvfs(self, path):
         """Return OpenSSH statvfs fields when the server advertises support."""
         with self.lock:

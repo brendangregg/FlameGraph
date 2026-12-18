@@ -549,6 +549,8 @@ def plan(payload, workspace):
             _refuse((entry or {}).get('why_not') or 'This recording is unavailable.', 'unavailable')
         options = _options(entry, payload['options'])
         version = ready['ebpf']['bpftrace']['version']
+        raw_arch = ready['ebpf'].get('arch')
+        arch = raw_arch if isinstance(raw_arch, str) else None
         program = ebpf_catalog.program(entry['id'], options, version, ready['proof']['pid'])
         if not isinstance(program, str) or len(program.encode('utf-8')) > galera_host.TRACE_STDIN_CAP:
             _refuse('The catalog program exceeds the stdin limit.', 'invalid_program')
@@ -565,7 +567,7 @@ def plan(payload, workspace):
                    'pid': ready['proof']['pid'], 'pid_start_time': ready['proof']['start_time'],
                    'host_key_fingerprint': target['trust']['fingerprint'],
                    'link_revision': target['link']['revision'], 'proof': ready['proof'],
-                   'version': version, 'duration_s': duration, 'kill_budget_s': budget}
+                   'version': version, 'arch': arch, 'duration_s': duration, 'kill_budget_s': budget}
         _current(workspace, target)
     except (remote_actions.RemoteActionRefusal, ValueError, ConnectorError) as exc:
         _reraise_redacted(exc, known)
@@ -814,14 +816,16 @@ def _execute(workspace, job, audit):
                     safe_output = _redact_text(result.get('output') or '', known,
                                                truncated=bool(result.get('truncated')))
                     detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
-                                                             details['version']), known)
+                                                             details['version'],
+                                                             arch=details.get('arch')), known)
                     if isinstance(detail, dict) and isinstance(detail.get('error'), str) and detail['error']:
                         message = detail['error']
             else:
                 safe_output = _redact_text(result.get('output') or '', known,
                                            truncated=bool(result.get('truncated')))
                 parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
-                                                        details['version']), known)
+                                                        details['version'],
+                                                        arch=details.get('arch')), known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
                 if state == 'done':
