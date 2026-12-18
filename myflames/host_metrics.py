@@ -100,7 +100,9 @@ _CGROUP = r'/sys/fs/cgroup(?P<cg>(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*){0,16})'
 ALLOWED = tuple(re.compile(pattern) for pattern in (
     r'/proc/(stat|loadavg|uptime|meminfo|diskstats|vmstat)',
     r'/proc/pressure/(cpu|memory|io)',
-    r'/proc/net/(snmp|netstat|tcp|tcp6)',
+    r'/proc/net/(tcp|tcp6)',
+    r'/proc/' + _PID + r'/net/(snmp|netstat|tcp|tcp6)',
+    r'/proc/self/mountinfo',
     r'/proc/sys/kernel/(hostname|osrelease)',
     r'/proc/sys/kernel/(perf_event_paranoid|unprivileged_bpf_disabled|kptr_restrict)',
     r'/proc/sys/vm/(swappiness|dirty_ratio|dirty_background_ratio|dirty_bytes|'
@@ -216,10 +218,14 @@ class _Reader(object):
             self.fail(path, reason)
             return None
 
-    def statvfs(self, path, mounts):
-        """statvfs of a mount point taken from the kernel's own mountinfo."""
+    def statvfs(self, path, mounts, view=None):
+        """statvfs of a mount point taken from the kernel's own mountinfo, only
+        when that mount is the same filesystem in the reader's own view."""
         if path not in mounts or re.fullmatch(r'/[A-Za-z0-9_./-]{0,4000}', path) is None or '..' in path.split('/'):
             self.fail(path, 'not_allowed')
+            return None
+        if view != 'same':
+            self.note(_fxm1_capacity_note(path, view))
             return None
         if self.clock() >= self.deadline:
             self.fail(path, 'deadline')
@@ -229,6 +235,23 @@ class _Reader(object):
         except Exception as exc:
             self.fail(path, _reason(exc))
             return None
+
+    def realpath(self, path):
+        """SFTP REALPATH of a folder from SQL, within the sample budget; None
+        when it cannot be resolved (the caller keeps the given path)."""
+        real = getattr(self.remote, 'realpath', None)
+        if real is None:
+            return None
+        if self.clock() >= self.deadline:
+            self.fail(path[:200], 'deadline')
+            return None
+        try:
+            found = real(path)
+        except Exception:
+            return None
+        if not isinstance(found, str) or not found.startswith('/') or '\x00' in found or len(found) > 4096:
+            return None
+        return posixpath.normpath(found)
 
     def finish(self):
         """Unreadable list with the deadline skips summarized past a cap."""
@@ -377,8 +400,126 @@ def parse_diskstats(text):
     return out
 
 
+def _fxm1_capacity_note(mount, view):
+    reason = ('the database server sees a different filesystem there than the SSH login (another mount '
+              'namespace, such as a systemd private mount or a container)' if view == 'other' else
+              'the two mount tables could not be compared')
+    return 'Free space on %s is unknown: %s.' % (mount, reason)
+
+
+def _fxm1_table(reader, path, text):
+    """Parsed mount table, or None when unreadable or not fully parsed."""
+    if text is None:
+        return None
+    mounts = parse_mountinfo(text)
+    if not mounts or len(mounts) != len(text.splitlines()):
+        reader.fail(path, 'parse')
+        return None
+    return mounts
+
+
+def _fxm1_identity(mount):
+    return (mount['mount'], mount['dev'], mount['root'], mount['fs_type'])
+
+
+def _fxm1_mount_namespace(target, own):
+    """Whole-table comparison, reported as a fact. Capacity does not depend on
+    it: a systemd unit with ProtectSystem= or ProtectHome= (MariaDB's own unit,
+    support-files/mariadb.service.in) runs mysqld in a private mount namespace
+    whose data mounts are still the host's."""
+    if target is None or own is None:
+        return None
+    same = set(map(_fxm1_identity, target)) == set(map(_fxm1_identity, own))
+    return 'same' if same else 'other'
+
+
+def _fxm1_view(target, own, directory):
+    """'same' when ``directory`` resolves to the same mount (point, device,
+    root and type) in mysqld's table and the SFTP reader's table, 'other' when
+    it does not, None when either table is unknown."""
+    if target is None or own is None:
+        return None
+    mine, theirs = _best_mount(own, directory), _best_mount(target, directory)
+    if mine is None or theirs is None:
+        return 'other'
+    return 'same' if _fxm1_identity(mine) == _fxm1_identity(theirs) else 'other'
+
+
+def _fxm1_socket_inodes(text):
+    # net/ipv4/tcp_ipv4.c get_tcp4_sock: queues and timers each share a
+    # colon-delimited column. Inode is parts[9], before refcount and extras.
+    inodes = set()
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        inode = _int(parts[9]) if len(parts) >= 10 else None
+        if inode is not None and inode > 0:
+            inodes.add(inode)
+    return inodes
+
+
+def _fxm1_level_read(reader, path):
+    """A missing controller file contributes no restriction, not a read error."""
+    text = reader.read(path)
+    missing = {'path': path, 'reason': 'missing'}
+    if text is None and missing in reader.unreadable:
+        reader.unreadable.remove(missing)
+        reader._seen.discard((path, 'missing'))
+        return None, True
+    return text, False
+
+
+def _fxm1_limit(reader, path, cpu=False):
+    # Documentation/admin-guide/cgroup-v2.rst: interface files depend on
+    # parent subtree_control; a missing file differs from an unreadable one.
+    text, missing = _fxm1_level_read(reader, path)
+    if missing:
+        return {'value': None, 'state': 'unlimited'}
+    if text is None:
+        return {'value': None, 'state': 'unknown'}
+    parts = text.split()
+    if cpu:
+        valid = len(parts) == 2 and (_int(parts[1]) or 0) > 0
+        unlimited = valid and parts[0] == 'max'
+        valid = valid and (unlimited or (_int(parts[0]) or 0) > 0)
+        value = _cpu_max(text) if valid and not unlimited else None
+    else:
+        unlimited = parts == ['max']
+        value = _cgroup_limit(text)
+        valid = unlimited or (len(parts) == 1 and value is not None and value >= 0)
+    if not valid:
+        reader.fail(path, 'parse')
+    return {'value': value if valid else None,
+            'state': 'unlimited' if unlimited else 'limit' if valid else 'unknown'}
+
+
+def _fxm1_effective(levels, key):
+    """Find the tightest known limit, retaining every unreadable level."""
+    value, source, unknown = None, None, []
+    for level in levels or []:
+        limit = level[key]
+        if limit['state'] == 'unknown':
+            unknown.append(level['path'])
+        elif limit['state'] == 'limit':
+            candidate = limit['value']
+            # Compare exact quota ratios, not their rounded display CPUs.
+            tighter = (candidate['quota_us'] * value['period_us'] < value['quota_us'] * candidate['period_us']
+                       if key == 'cpu_max' and value is not None else value is None or candidate < value)
+            if tighter:
+                value, source = candidate, level['path']
+    state = 'limit' if value is not None else 'unknown' if levels is None or unknown else 'unlimited'
+    return value, state, source, unknown
+
+
+def _fxm1_throttling(before, after, seconds):
+    a, b = (before or {}).get('cpu_stat') or {}, (after or {}).get('cpu_stat') or {}
+    return {'throttled_periods': _delta(a.get('nr_throttled'), b.get('nr_throttled')),
+            'throttled_usec': _delta(a.get('throttled_usec'), b.get('throttled_usec')),
+            'throttled_periods_per_s': _rate(a.get('nr_throttled'), b.get('nr_throttled'), seconds),
+            'throttled_ms_per_s': _rate(a.get('throttled_usec'), b.get('throttled_usec'), seconds, 0.001)}
+
+
 def parse_mountinfo(text):
-    """proc_pid_mountinfo(5): list of {dev, mount, options, fs_type}."""
+    """proc_pid_mountinfo(5): list of {dev, root, mount, options, fs_type}."""
     out = []
     for line in text.splitlines():
         parts = line.split()
@@ -387,7 +528,8 @@ def parse_mountinfo(text):
         sep = parts.index('-', 6)
         if len(parts) < sep + 3:
             continue
-        out.append({'dev': parts[2], 'mount': parts[4], 'options': parts[5], 'fs_type': parts[sep + 1]})
+        out.append({'dev': parts[2], 'root': parts[3], 'mount': parts[4],
+                    'options': parts[5], 'fs_type': parts[sep + 1]})
     return out
 
 
@@ -407,7 +549,7 @@ def parse_listen(text, port):
     The tcp6 layout (net/ipv6/tcp_ipv6.c) is not in the references and is
     assumed to use the same columns with longer addresses.
     """
-    queue = None
+    listener = None
     for line in text.splitlines()[1:]:
         parts = line.split()
         if len(parts) < 5 or parts[3] != '0A':
@@ -416,8 +558,11 @@ def parse_listen(text, port):
         rx = parts[4].partition(':')[2]
         if (re.fullmatch(r'[0-9A-Fa-f]{1,8}', local) and re.fullmatch(r'[0-9A-Fa-f]{1,8}', rx)
                 and int(local, 16) == port):
-            queue = max(queue or 0, int(rx, 16))
-    return queue
+            queue = int(rx, 16)
+            inode = _int(parts[9]) if len(parts) >= 10 else None
+            if listener is None or queue > listener['queue']:
+                listener = {'queue': queue, 'inode': inode if inode is not None and inode > 0 else None}
+    return listener
 
 
 def parse_os_release(text):
@@ -505,7 +650,7 @@ def _role_paths(paths):
     datadir = paths.get('datadir')
     for role in ROLES:
         value = paths.get(role)
-        if not isinstance(value, str) or not value or '\x00' in value:
+        if not isinstance(value, str) or not value or '\x00' in value or len(value) > 4096:
             continue
         if role == 'binlog' and not value.endswith('/'):
             value = posixpath.dirname(value) or '.'  # @@log_bin_basename is a file prefix.
@@ -549,6 +694,8 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
     status = reader.read(base + '/status')
     status = parse_kv(status) if status is not None else {}
     sample['status'] = {'rss_anon_bytes': _kb(status.get('RssAnon')), 'rss_file_bytes': _kb(status.get('RssFile')),
+                        # proc_pid_status(5): VmRSS includes all three resident components.
+                        'rss_shmem_bytes': _kb(status.get('RssShmem')), 'vm_rss_bytes': _kb(status.get('VmRSS')),
                         'swap_bytes': _kb(status.get('VmSwap'))}
     score = reader.read(base + '/oom_score_adj')
     sample['oom_score_adj'] = _single_int(score)
@@ -569,7 +716,9 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
     sample['sysctls'] = {name: _single_int(reader.read(path)) for name, path in _SYSCTLS}
 
     # Network.
-    snmp, netstat = reader.read('/proc/net/snmp'), reader.read('/proc/net/netstat')
+    # net/ipv4/proc.c registers these per network namespace. fs/proc/base.c
+    # exposes the target's net directory without requiring its owner-only ns links.
+    snmp, netstat = reader.read(base + '/net/snmp'), reader.read(base + '/net/netstat')
     tcp = parse_pairs(snmp, 'Tcp') if snmp is not None else {}
     ext = parse_pairs(netstat, 'TcpExt') if netstat is not None else {}
     sample['net'] = {'retrans_segs': tcp.get('RetransSegs'), 'out_segs': tcp.get('OutSegs'),
@@ -578,22 +727,29 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
     port = port if type(port) is int and 0 < port < 65536 else 3306
     if not (isinstance(paths, dict) and type(paths.get('port')) is int):
         reader.note('The MySQL port was not supplied, so the listen queue is read for port 3306.')
-    queue = None
-    for name in ('/proc/net/tcp', '/proc/net/tcp6'):
-        text = reader.read(name)
+    listener = None
+    target_views = [reader.read(base + '/net/' + name) for name in ('tcp', 'tcp6')]
+    own_views = [reader.read('/proc/net/' + name) for name in ('tcp', 'tcp6')]
+    for text in target_views:
         if text is not None:
             found = parse_listen(text, port)
-            if found is not None:
-                queue = max(queue or 0, found)
-    sample['listen'] = {'port': port, 'queue': queue}
+            if found is not None and (listener is None or found['queue'] > listener['queue']):
+                listener = found
+    sample['listen'] = {'port': port, 'queue': listener['queue'] if listener else None}
+    namespace = None
+    if listener and listener['inode'] is not None and all(text is not None for text in target_views + own_views):
+        inodes = set().union(*(_fxm1_socket_inodes(text) for text in own_views))
+        namespace = 'same' if listener['inode'] in inodes else 'other'
+    sample['net']['namespace'] = namespace
 
     # Mounts, cgroup and disks.
-    mounts_text = reader.read(base + '/mountinfo')
-    mounts = parse_mountinfo(mounts_text) if mounts_text is not None else []
+    mounts = _fxm1_table(reader, base + '/mountinfo', reader.read(base + '/mountinfo'))
+    own_mounts = _fxm1_table(reader, '/proc/self/mountinfo', reader.read('/proc/self/mountinfo'))
+    sample['mount_namespace'] = _fxm1_mount_namespace(mounts, own_mounts)
     cgroup_text = reader.read(base + '/cgroup')
     path, version = _cgroup_path(cgroup_text) if cgroup_text is not None else (None, None)
-    sample['cgroup'] = _read_cgroup(reader, path, version, mounts)
-    sample['disks'] = _read_disks(reader, remote, mounts, _role_paths(paths))
+    sample['cgroup'] = _read_cgroup(reader, path, version, own_mounts or [])
+    sample['disks'] = _read_disks(reader, mounts or [], own_mounts, _role_paths(paths))
 
     sample['threads'], sample['threads_truncated'] = _read_threads(reader, base, sample['proc'])
     sample['unreadable'] = reader.finish()
@@ -603,29 +759,42 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
 
 
 def _read_cgroup(reader, path, version, mounts):
-    result = {'path': path, 'version': version, 'cpu_stat': None, 'cpu_max': None, 'memory': None, 'events': None}
+    result = {'path': path, 'version': version, 'cpu_stat': None, 'cpu_max': None,
+              'memory': None, 'events': None, 'levels': None}
     if version == 1:
         reader.note('The server runs under cgroup v1, whose limits are not read.')
         return result
     if path is None:
         return result
     if not any(m['fs_type'] == 'cgroup2' and m['mount'] == '/sys/fs/cgroup' for m in mounts):
-        reader.note('No cgroup v2 filesystem is mounted at /sys/fs/cgroup in the server\'s mount table, '
+        reader.note('No cgroup v2 filesystem is mounted at /sys/fs/cgroup in the SFTP reader\'s mount table, '
                     'so its cgroup files were not read.')
         return result
     folder = _cgroup_dir(path)
-    if folder is None:
+    if folder is None or _allowed(folder + '/cpu.max') is None:
         reader.fail('/sys/fs/cgroup' + path[:200], 'not_allowed')
         return result
-    text = reader.read(folder + '/cpu.stat')
-    result['cpu_stat'] = _flat_keys(text) if text is not None else None
-    text = reader.read(folder + '/cpu.max')
-    result['cpu_max'] = {'value': _cpu_max(text)} if text is not None else None
-    memory = {}
-    for key in ('current', 'max', 'high'):
-        text = reader.read(folder + '/memory.' + key)
-        memory[key] = (_int(text.strip()) if key == 'current' else _cgroup_limit(text)) if text is not None else None
-    result['memory'] = memory
+    # cgroup-v2.rst: restrictions are hierarchical; cpu.stat's throttling
+    # counters are not. Read each non-root level separately, leaf first.
+    levels = []
+    current = folder
+    while current != '/sys/fs/cgroup':
+        text, _missing = _fxm1_level_read(reader, current + '/cpu.stat')
+        level = {'path': current[len('/sys/fs/cgroup'):],
+                 'cpu_stat': _flat_keys(text) if text is not None else None,
+                 'cpu_max': _fxm1_limit(reader, current + '/cpu.max', cpu=True),
+                 'memory_max': _fxm1_limit(reader, current + '/memory.max'),
+                 'memory_high': _fxm1_limit(reader, current + '/memory.high')}
+        levels.append(level)
+        current = posixpath.dirname(current)
+    result['levels'] = levels
+    leaf = levels[0] if levels else {}
+    result['cpu_stat'] = leaf.get('cpu_stat')
+    result['cpu_max'] = leaf.get('cpu_max')
+    text = reader.read(folder + '/memory.current')
+    result['memory'] = {'current': _single_int(text),
+                        'max': (leaf.get('memory_max') or {}).get('value'),
+                        'high': (leaf.get('memory_high') or {}).get('value')}
     text = reader.read(folder + '/memory.events')
     result['events'] = _flat_keys(text) if text is not None else None
     return result
@@ -636,12 +805,12 @@ def _best_mount(mounts, directory):
     for item in mounts:
         mount = item['mount']
         if directory == mount or directory.startswith(mount.rstrip('/') + '/'):
-            if best is None or len(mount) > len(best['mount']):
+            if best is None or len(mount) >= len(best['mount']):
                 best = item
     return best
 
 
-def _read_disks(reader, remote, mounts, roles):
+def _read_disks(reader, mounts, own_mounts, roles):
     if not roles:
         reader.note('No data directory paths were supplied, so no disk was read.')
         return []
@@ -657,12 +826,14 @@ def _read_disks(reader, remote, mounts, roles):
         if role not in roles:
             continue
         directory = roles[role]
-        real = getattr(remote, 'realpath', None)
-        if real is not None:
-            try:
-                directory = real(directory)
-            except Exception:
+        # The SQL path is mysqld's view. SFTP REALPATH resolves in the SSH
+        # login's view, so it is used only where both views agree.
+        if _fxm1_view(mounts, own_mounts, directory) == 'same':
+            real = reader.realpath(directory)
+            if real is None:
                 reader.note('The real path of the %s folder could not be resolved; its given path was used.' % role)
+            else:
+                directory = real
         item = _best_mount(mounts, directory)
         if item is None:
             reader.fail(roles[role], 'unmapped')
@@ -675,15 +846,17 @@ def _read_disks(reader, remote, mounts, roles):
         name = by_dev.get(item['dev'])
         parent = _parent_disk(name) if name else None
         device = parent or name
+        view = _fxm1_view(mounts, own_mounts, mount)
         row = {'device': device, 'partition': name if parent else None, 'name': name, 'mount': mount,
                'fs_type': item['fs_type'], 'mount_options': item['options'], 'roles': grouped[mount]['roles'],
-               'stats': diskstats[name]['f'] if name else None, 'queue': {}, 'vfs': None}
+               'stats': diskstats[name]['f'] if name else None, 'queue': {}, 'vfs': None,
+               'filesystem_view': view}
         if name is None:
             reader.fail(mount, 'unmapped')
         else:
             for key in ('scheduler', 'rotational', 'read_ahead_kb', 'write_cache'):
                 row['queue'][key] = reader.read('/sys/block/%s/queue/%s' % (device, key))
-        vfs = reader.statvfs(mount, mount_points)
+        vfs = reader.statvfs(mount, mount_points, view)
         if vfs is not None:
             frsize = vfs.get('frsize') or vfs.get('bsize')
             # total_inodes 0: no fixed inode table (btrfs leaves f_files at
@@ -788,6 +961,7 @@ def compare(first, second):
         'pressure': _pressure(first, second, seconds),
         'memory': _memory(first, second, seconds, notes),
         'cgroup': _cgroup(first, second, seconds),
+        'mount_namespace': second.get('mount_namespace'),
         'network': _network(first, second, seconds, notes),
         'kernel': dict((name, second.get('sysctls', {}).get(name)) for name, _ in _SYSCTLS),
         'ebpf': None,
@@ -797,6 +971,11 @@ def compare(first, second):
     threads, by_name = _threads(first, second, seconds, restarted)
     report['threads'], report['threads_by_name'] = threads, by_name
     report['disks'] = _disks(first, second, seconds, notes)
+    if report['network']['namespace'] == 'other':
+        for key in ('net.core.somaxconn', 'net.ipv4.tcp_keepalive_time'):
+            report['kernel'][key] = None
+        notes.append('The server listener is in another network namespace, so net.core.somaxconn and '
+                     'net.ipv4.tcp_keepalive_time from the SSH namespace are unknown for the server.')
     report['mysqld']['cgroup'] = report['cgroup']['path']
     if proc is None:
         report['mysqld']['pid'] = second['pid']
@@ -809,6 +988,7 @@ def _mysqld(first, second, seconds, restarted):
     out = {'pid': second['pid'], 'start_ticks': proc.get('starttime'), 'comm': proc.get('comm'),
            'threads': proc.get('num_threads'), 'threads_truncated': bool(second.get('threads_truncated')),
            'rss_anon_bytes': status.get('rss_anon_bytes'), 'rss_file_bytes': status.get('rss_file_bytes'),
+           'rss_shmem_bytes': status.get('rss_shmem_bytes'), 'vm_rss_bytes': status.get('vm_rss_bytes'),
            'swap_bytes': status.get('swap_bytes'), 'oom_score_adj': second.get('oom_score_adj'),
            'cgroup': None,
            'limits': {'open_files': (second.get('limits') or {}).get('open_files'),
@@ -883,20 +1063,27 @@ def _memory(first, second, seconds, notes):
 def _cgroup(first, second, seconds):
     a, b = first.get('cgroup') or {}, second.get('cgroup') or {}
     out = {'path': b.get('path'), 'version': b.get('version'),
-           'cpu': {'periods_per_s': None, 'throttled_periods_per_s': None, 'throttled_ms_per_s': None, 'max': None},
+           'cpu': {'periods_per_s': None, 'ancestors': []},
            'memory': {'current_bytes': None, 'max_bytes': None, 'high_bytes': None,
                       'events': {'oom': None, 'oom_kill': None, 'max': None, 'high': None}}}
+    out['cpu'].update(_fxm1_throttling(a if a.get('path') == b.get('path') else None, b, seconds))
     if b.get('cpu_stat') and a.get('cpu_stat') and a.get('path') == b.get('path'):
         s1, s2 = a['cpu_stat'], b['cpu_stat']
         out['cpu']['periods_per_s'] = _rate(s1.get('nr_periods'), s2.get('nr_periods'), seconds)
-        out['cpu']['throttled_periods_per_s'] = _rate(s1.get('nr_throttled'), s2.get('nr_throttled'), seconds)
-        out['cpu']['throttled_ms_per_s'] = _rate(s1.get('throttled_usec'), s2.get('throttled_usec'), seconds, 0.001)
-    if b.get('cpu_max'):
-        out['cpu']['max'] = b['cpu_max']['value']
+    value, state, source, unknown = _fxm1_effective(b.get('levels'), 'cpu_max')
+    out['cpu'].update({'max': value, 'max_state': state, 'max_source': source, 'unknown_levels': unknown})
+    previous = {level['path']: level for level in a.get('levels') or []}
+    for level in (b.get('levels') or [])[1:]:
+        ancestor = {'path': level['path'], 'max': level['cpu_max']['value'],
+                    'max_state': level['cpu_max']['state']}
+        ancestor.update(_fxm1_throttling(previous.get(level['path']), level, seconds))
+        out['cpu']['ancestors'].append(ancestor)
+    for key in ('max', 'high'):
+        value, state, source, unknown = _fxm1_effective(b.get('levels'), 'memory_' + key)
+        out['memory'].update({key + '_bytes': value, key + '_state': state,
+                              key + '_source': source, key + '_unknown_levels': unknown})
     if b.get('memory'):
         out['memory']['current_bytes'] = b['memory']['current']
-        out['memory']['max_bytes'] = b['memory']['max']
-        out['memory']['high_bytes'] = b['memory']['high']
     if b.get('events'):  # Cumulative since the cgroup was created, not per window.
         for key in ('oom', 'oom_kill', 'max', 'high'):
             out['memory']['events'][key] = b['events'].get(key)
@@ -910,7 +1097,8 @@ def _network(first, second, seconds, notes):
     listen = second.get('listen') or {'port': None, 'queue': None}
     notes.append('The listen queue is the current accept queue length; the kernel does not expose the backlog '
                  'limit, so compare it with min(back_log, net.core.somaxconn).')
-    return {'listen_overflows': _delta(a.get('listen_overflows'), b.get('listen_overflows')),
+    return {'namespace': b.get('namespace'),
+            'listen_overflows': _delta(a.get('listen_overflows'), b.get('listen_overflows')),
             'listen_drops': _delta(a.get('listen_drops'), b.get('listen_drops')),
             'listen_overflows_total': b.get('listen_overflows'), 'listen_drops_total': b.get('listen_drops'),
             'retrans_segs_per_s': _rate(a.get('retrans_segs'), b.get('retrans_segs'), seconds, digits=2),
@@ -962,6 +1150,7 @@ def _disks(first, second, seconds, notes):
         item['total_bytes'], item['free_bytes'] = vfs.get('total_bytes'), vfs.get('free_bytes')
         item['free_inodes'] = vfs.get('free_inodes')
         item['total_inodes'] = vfs.get('total_inodes')
+        item['filesystem_view'] = row.get('filesystem_view')
         s2, s1 = row.get('stats'), (old or {}).get('stats')
         if s2 and s1 and len(s1) >= 11 and len(s2) >= 11 and seconds:
             ios_r, ios_w = _delta(s1[0], s2[0]), _delta(s1[4], s2[4])
@@ -1070,12 +1259,12 @@ def readiness(remote, run, clock=time.time, user=None):
             sudo['detail'] = 'The sudo check could not run.'
         else:
             subject = user if isinstance(user, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,31}', user) \
-                and user != 'ALL' else '<ssh user>'
+                and user.casefold() != 'all' else '<ssh user>'
             status = 'password_required' if 'password is required' in output else 'not_allowed'
             sudo = {'status': status,
                     'detail': ('sudo -n needs a password for bpftrace.' if status == 'password_required'
                                else 'sudo -n does not allow bpftrace for this user.'),
-                    'sudoers_line': '%s ALL=(root) NOPASSWD: %s' % (subject, path)}
+                    'sudoers_line': '%s ALL=(root) NOPASSWD: %s -f json -' % (subject, path)}
     return {'bpftrace': {'path': path, 'version': version}, 'btf': btf, 'lockdown': mode,
             'unprivileged_bpf_disabled': sysctls['unprivileged_bpf_disabled'],
             'perf_event_paranoid': sysctls['perf_event_paranoid'], 'kptr_restrict': sysctls['kptr_restrict'],

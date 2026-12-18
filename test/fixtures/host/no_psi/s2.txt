@@ -33,6 +33,8 @@ RssFile:	51200 kB
 VmSwap:	0 kB
 voluntary_ctxt_switches:	150
 nonvoluntary_ctxt_switches:	545
+RssShmem:	1024 kB
+VmRSS:	4246528 kB
 === /proc/1234/oom_score_adj
 0
 === /proc/1234/limits
@@ -163,3 +165,31 @@ nonvoluntary_ctxt_switches:	90
 Name:	ib_pg_flush_co
 voluntary_ctxt_switches:	2200
 nonvoluntary_ctxt_switches:	90
+
+=== /proc/self/mountinfo
+36 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
+40 36 0:25 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:5 - cgroup2 cgroup2 rw
+=== /proc/1234/net/snmp
+Ip: Forwarding
+Ip: 1
+Tcp: RtoAlgorithm ActiveOpens RetransSegs OutSegs
+Tcp: 1 5 103 5024000
+=== /proc/1234/net/netstat
+TcpExt: SyncookiesSent ListenOverflows ListenDrops
+TcpExt: 0 6 6
+=== /proc/1234/net/tcp
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0CEA 00000000:0000 0A 00000000:00000003 00:00000000 00000000   110        0 12345 1 0 100 5 0 10 0
+   1: 0100007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   101        0 777 1 0 100 5 0 10 0
+=== /proc/1234/net/tcp6
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+=== /sys/fs/cgroup/system.slice/cpu.max
+max 100000
+=== /sys/fs/cgroup/system.slice/cpu.stat
+nr_periods 0
+nr_throttled 0
+throttled_usec 0
+=== /sys/fs/cgroup/system.slice/memory.max
+max
+=== /sys/fs/cgroup/system.slice/memory.high
+max

@@ -218,8 +218,7 @@ class TestPlainVm(unittest.TestCase):
     def test_process_io_rates(self):
         self.assertEqual(self.report['mysqld']['io']['read_bytes_per_s'], 204800.0)
         self.assertEqual(self.report['mysqld']['io']['write_bytes_per_s'], 10000000.0)
-        self.assertEqual(self.report['unreadable'], [{'path': '/sys/fs/cgroup/system.slice/mysql.service/cpu.max',
-                                                      'reason': 'missing'}])
+        self.assertEqual(self.report['unreadable'], [])
 
     def test_every_path_read_is_allowed_and_nothing_else(self):
         self.assertTrue(self.remote.reads)
@@ -444,7 +443,7 @@ class TestParsers(unittest.TestCase):
         text = ('header\n  0: 00000000:0CEA 00000000:0000 0A 00000000:00000007 00:0 0 0 0 1\n'
                 '  1: 00000000:0050 00000000:0000 0A 00000000:00000009 00:0 0 0 0 1\n'
                 '  2: 0100007F:0CEA 0100007F:C000 01 00000000:00000005 00:0 0 0 0 1\n')
-        self.assertEqual(hm.parse_listen(text, 3306), 7)
+        self.assertEqual(hm.parse_listen(text, 3306), {'queue': 7, 'inode': 1})
         self.assertIsNone(hm.parse_listen(text, 5432))
 
     def test_short_partition_counter_line_gives_null_latency(self):
@@ -511,9 +510,9 @@ class TestReadiness(unittest.TestCase):
             return {'exit_code': 1, 'output': 'sudo: a password is required'}
         result = hm.readiness(self.remote(), run, user='ops')
         self.assertEqual(result['sudo']['status'], 'password_required')
-        self.assertEqual(result['sudo']['sudoers_line'], 'ops ALL=(root) NOPASSWD: /usr/bin/bpftrace')
+        self.assertEqual(result['sudo']['sudoers_line'], 'ops ALL=(root) NOPASSWD: /usr/bin/bpftrace -f json -')
         self.assertEqual(hm.readiness(self.remote(), run, user='ALL')['sudo']['sudoers_line'],
-                         '<ssh user> ALL=(root) NOPASSWD: /usr/bin/bpftrace')
+                         '<ssh user> ALL=(root) NOPASSWD: /usr/bin/bpftrace -f json -')
         self.assertTrue(hm.readiness(self.remote(), run, user='root')['root_login'])
 
     def test_bpftrace_missing_gives_install_command_and_no_sudo_call(self):

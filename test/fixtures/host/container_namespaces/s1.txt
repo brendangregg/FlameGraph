@@ -1,0 +1,204 @@
+=== /proc/stat
+cpu  1000000 500 200000 5000000 100000 1000 5000 3000 0 0
+cpu0 1 1 1 1 1 1 1 1 0 0
+cpu1 1 1 1 1 1 1 1 1 0 0
+cpu2 1 1 1 1 1 1 1 1 0 0
+cpu3 1 1 1 1 1 1 1 1 0 0
+intr 1
+ctxt 90000000
+btime 1
+processes 99
+procs_running 3
+procs_blocked 1
+=== /proc/loadavg
+2.10 1.80 1.50 3/200 4321
+=== /proc/uptime
+86400.50 300000.00
+=== /proc/meminfo
+MemTotal:        8127932 kB
+MemFree:          100000 kB
+MemAvailable:    2097152 kB
+SwapTotal:       2097148 kB
+SwapFree:        2097148 kB
+=== /proc/pressure/cpu
+some avg10=4.20 avg60=3.00 avg300=2.00 total=1000000
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+=== /proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=5000
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+=== /proc/pressure/io
+some avg10=12.50 avg60=9.00 avg300=5.00 total=2000000
+full avg10=8.10 avg60=6.00 avg300=3.00 total=900000
+=== /proc/1234/stat
+1234 (mysqld) S 1 1234 1234 0 -1 4194560 100 0 7 0 500000 100000 0 0 20 0 4 0 5678901 1000000000 1000 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 1 0 0 0 0 0
+=== /proc/1234/status
+Name:	mysqld
+Threads:	4
+RssAnon:	4194304 kB
+RssFile:	51200 kB
+VmSwap:	0 kB
+voluntary_ctxt_switches:	150
+nonvoluntary_ctxt_switches:	545
+RssShmem:	1024 kB
+VmRSS:	4246528 kB
+=== /proc/1234/oom_score_adj
+0
+=== /proc/1234/limits
+Limit                     Soft Limit           Hard Limit           Units     
+Max cpu time              unlimited            unlimited            seconds   
+Max processes             31452                31452                processes 
+Max open files            10000                10000                files     
+=== /proc/1234/io
+rchar: 1
+wchar: 2
+syscr: 1000
+syscw: 2000
+read_bytes: 1000000
+write_bytes: 5000000
+cancelled_write_bytes: 0
+=== /proc/sys/kernel/hostname
+db1
+=== /proc/sys/kernel/osrelease
+6.8.0-51-generic
+=== /etc/os-release
+NAME="Ubuntu"
+VERSION_ID="24.04"
+ID=ubuntu
+PRETTY_NAME="Ubuntu 24.04.1 LTS"
+=== /sys/kernel/mm/transparent_hugepage/enabled
+always [madvise] never
+=== /sys/kernel/mm/transparent_hugepage/defrag
+always defer defer+madvise [madvise] never
+=== /proc/sys/vm/swappiness
+60
+=== /proc/sys/vm/dirty_ratio
+20
+=== /proc/sys/vm/dirty_background_ratio
+10
+=== /proc/sys/vm/dirty_bytes
+0
+=== /proc/sys/vm/dirty_background_bytes
+0
+=== /proc/sys/vm/overcommit_memory
+0
+=== /proc/sys/vm/overcommit_ratio
+50
+=== /proc/sys/net/core/somaxconn
+4096
+=== /proc/sys/net/ipv4/tcp_keepalive_time
+7200
+=== /proc/net/snmp
+Tcp: RetransSegs OutSegs
+Tcp: 0 0
+=== /proc/net/netstat
+TcpExt: ListenOverflows ListenDrops
+TcpExt: 0 0
+=== /proc/net/tcp
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0CEA 00000000:0000 0A 00000000:00000003 00:00000000 00000000   110        0 54321 1 0 100 5 0 10 0
+   1: 0100007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   101        0 777 1 0 100 5 0 10 0
+=== /proc/net/tcp6
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+=== /proc/1234/mountinfo
+36 1 8:2 /containers/mysql / rw,relatime shared:1 - ext4 /dev/sda2 rw
+40 36 0:25 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:5 - cgroup2 cgroup2 rw
+=== /proc/1234/cgroup
+0::/system.slice/mysql.service
+=== /sys/fs/cgroup/system.slice/mysql.service/cpu.stat
+usage_usec 1
+user_usec 1
+system_usec 1
+nr_periods 1000
+nr_throttled 0
+throttled_usec 0
+nr_bursts 0
+burst_usec 0
+=!= /sys/fs/cgroup/system.slice/mysql.service/cpu.max missing
+=== /sys/fs/cgroup/system.slice/mysql.service/memory.current
+4400000000
+=== /sys/fs/cgroup/system.slice/mysql.service/memory.max
+max
+=== /sys/fs/cgroup/system.slice/mysql.service/memory.high
+max
+=== /sys/fs/cgroup/system.slice/mysql.service/memory.events
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+=== /proc/diskstats
+   8       0 sda 1 0 1 1 1 0 1 1 0 1 1 0 0 0 0 0 0
+   8       2 sda2 120 0 4096 96 200 0 1000000 480 0 1000 2000 0 0 0 0 0 0
+=== /sys/block/sda/queue/scheduler
+[mq-deadline] none
+=== /sys/block/sda/queue/rotational
+0
+=== /sys/block/sda/queue/read_ahead_kb
+128
+=== /sys/block/sda/queue/write_cache
+write back
+=v= / 4096 4096 26214400 7864320 7864320 6553600 6000000 6000000
+=x= /sys/kernel/btf/vmlinux
+=p= /var/lib/mysql/ /var/lib/mysql
+=d= /proc/1234/task
+1234
+1301
+1302
+1250
+=== /proc/1234/task/1234/stat
+1234 (mysqld) S 1 1 1 0 -1 0 5 0 0 0 1000 10 0 0 20 0 4 0 5678901 1 1 1 1 1 1 1 1 1 1 1 1 1 17 1 0 0 0 0 0
+=== /proc/1234/task/1234/status
+Name:	mysqld
+voluntary_ctxt_switches:	1000
+nonvoluntary_ctxt_switches:	10
+=== /proc/1234/task/1301/stat
+1301 (connection) S 1 1 1 0 -1 0 5 0 0 0 1000 10 0 0 20 0 4 0 5678901 1 1 1 1 1 1 1 1 1 1 1 1 1 17 1 0 0 0 0 0
+=== /proc/1234/task/1301/status
+Name:	connection
+voluntary_ctxt_switches:	1000
+nonvoluntary_ctxt_switches:	10
+=== /proc/1234/task/1302/stat
+1302 (connection) S 1 1 1 0 -1 0 5 0 0 0 1000 10 0 0 20 0 4 0 5678901 1 1 1 1 1 1 1 1 1 1 1 1 1 17 1 0 0 0 0 0
+=== /proc/1234/task/1302/status
+Name:	connection
+voluntary_ctxt_switches:	1000
+nonvoluntary_ctxt_switches:	10
+=== /proc/1234/task/1250/stat
+1250 (ib_pg_flush_co) S 1 1 1 0 -1 0 5 0 0 0 1000 10 0 0 20 0 4 0 5678901 1 1 1 1 1 1 1 1 1 1 1 1 1 17 1 0 0 0 0 0
+=== /proc/1234/task/1250/status
+Name:	ib_pg_flush_co
+voluntary_ctxt_switches:	1000
+nonvoluntary_ctxt_switches:	10
+=== /proc/vmstat
+nr_free_pages 12345
+pswpin 1000
+pswpout 2000
+pgmajfault 9
+
+=== /proc/self/mountinfo
+36 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
+40 36 0:25 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:5 - cgroup2 cgroup2 rw
+=== /proc/1234/net/snmp
+Ip: Forwarding
+Ip: 1
+Tcp: RtoAlgorithm ActiveOpens RetransSegs OutSegs
+Tcp: 1 5 100 5000000
+=== /proc/1234/net/netstat
+TcpExt: SyncookiesSent ListenOverflows ListenDrops
+TcpExt: 0 4 4
+=== /proc/1234/net/tcp
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0CEA 00000000:0000 0A 00000000:00000003 00:00000000 00000000   110        0 12345 1 0 100 5 0 10 0
+   1: 0100007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   101        0 777 1 0 100 5 0 10 0
+=== /proc/1234/net/tcp6
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+=== /sys/fs/cgroup/system.slice/cpu.max
+max 100000
+=== /sys/fs/cgroup/system.slice/cpu.stat
+nr_periods 0
+nr_throttled 0
+throttled_usec 0
+=== /sys/fs/cgroup/system.slice/memory.max
+max
+=== /sys/fs/cgroup/system.slice/memory.high
+max
