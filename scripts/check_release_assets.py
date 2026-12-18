@@ -416,6 +416,8 @@ def verify_linux_evidence_signature(public_key, evidence_bytes, signature_bytes)
             signer_fpr, sig_ts, validsig_primary = parsed
             if validsig_primary != primary_fpr:
                 return False
+            if not _valid_gpg_expiry(primary_expiry, max(now, sig_ts)):
+                return False
             signer_record = keys.get(signer_fpr)
             if signer_record is None:
                 return False

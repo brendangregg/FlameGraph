@@ -15,6 +15,7 @@ Supported guests (x86_64): Ubuntu 24.04 and 22.04, Debian 12, Rocky 9, Fedora (c
 | `tools.sh` | bpftrace, sysbench, perf, jq, python3 |
 | `engines/{mysql,percona,mariadb}.sh` | Database install and lab configuration |
 | `scenarios/ebpf-probe.sh` | eBPF Phase 0 capability and visibility report |
+| `scenarios/lab-selftest.sh` | Provisioned guest check: accounts, role services (db logins or desktop session) |
 | `scenarios/linux-app.sh` | Desktop app package: install, sandbox, smoke, remove |
 | `lib.sh`, `engines/common.sh` | Shared helpers (not run directly) |
 
@@ -102,6 +103,6 @@ Required checks (`checks`, failures listed in `failed`): install ok; `chrome-san
 
 The rules live in `/etc/sudoers.d/ops` and are checked with `visudo` before they are installed. `bpftrace` can run arbitrary commands, so `ops` is effectively root on a host that has it: this is a lab-only setup, never use these accounts or this sudoers file on a shared or production machine. Password logins are off for every account (`/etc/ssh/sshd_config.d/10-lab.conf`).
 
-## Verified and not verified
+## Verified
 
-The scripts were syntax-checked (`bash -n`) and linted (`shellcheck`) and the lock file parses as JSON. They were not run on a guest yet; the repository URLs, key fingerprints and image checksums were read from the vendor sites on 2026-12-18. First runs on each distribution are expected to need small fixes, in particular the MySQL and Percona root login on a fresh install (socket or temporary password) and the Fedora desktop package names.
+The scripts are syntax-checked (`bash -n`) and linted (`shellcheck`), and `images.lock.json` parses as JSON. Provisioning and scenarios have been verified on all 11 lab VMs: `scenarios/lab-selftest.sh` on every provisioned guest, `scenarios/ebpf-probe.sh` on the database guests, and `scenarios/linux-app.sh` on the three desktop guests.

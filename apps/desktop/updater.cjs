@@ -623,10 +623,31 @@ function appImageEnvironment(env = process.env) {
   return copy;
 }
 // Start the replaced AppImage: argv only, no shell, no added Chromium switches.
-function launchAppImage(file, run = spawn, env = process.env) {
-  const child = run(file, [], { cwd: path.posix.dirname(file), detached: true, stdio: 'ignore', shell: false, env: appImageEnvironment(env) });
-  child.unref();
-  return child;
+// A failed start (noexec mount, no process slots) arrives as the child's
+// 'error' event, after spawn returns: the promise settles on 'spawn' or
+// 'error' (or after *wait* ms), so the caller can report it before quitting.
+function launchAppImage(file, run = spawn, env = process.env, wait = 10000) {
+  const failed = code => new Error('myflames installed the update but could not start it'
+    + (typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? ' (' + code + ')' : '')
+    + '. Open myflames again from ' + file);
+  let child;
+  try { child = run(file, [], { cwd: path.posix.dirname(file), detached: true, stdio: 'ignore', shell: false, env: appImageEnvironment(env) }); }
+  catch (error) { return Promise.reject(failed(error && error.code)); }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) { reject(error); return; }
+      child.unref();
+      resolve(child);
+    };
+    const timer = setTimeout(() => settle(failed('ETIMEDOUT')), wait);
+    child.once('spawn', () => settle(null));
+    // Kept after a successful start too: a later 'error' must never become an uncaught exception.
+    child.on('error', error => settle(failed(error && error.code)));
+  });
 }
 
 module.exports = { MANIFEST, FILE_NAME, RELEASES_PAGE, isNewer, checkFolder, readManifest, verifyStaged, removeStale, purgeLegacy, machineDataRoot, trustedLocalAppData, machineFolderLocal,

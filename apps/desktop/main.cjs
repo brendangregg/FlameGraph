@@ -146,7 +146,8 @@ else {
     if (quitting) return;
     quitting = true;
     starting.close();
-    stopBackend().finally(() => { installOnQuit(); app.exit(fatal ? 1 : 0); });
+    // installOnQuit settles before the exit: a Linux relaunch reports a failed start.
+    stopBackend().finally(async () => { try { await installOnQuit(); } finally { app.exit(fatal ? 1 : 0); } });
   });
   app.whenReady().then(start).catch(fail);
 }
@@ -182,7 +183,10 @@ function updateSupport() {
     customDataFolder: !!process.env.MYFLAMES_DESKTOP_DATA,
     machineLocal: updater.machineFolderLocal({ platform: process.platform, machineDirectory, dataDirectory }), windowsStore,
     ...(process.platform === 'linux' ? { installKind: linuxInstall, appImageProblem: appImageProblem() } : {}) });
-  return { ok: true, supported: !reason, reason, ready: preparedUpdate ? preparedUpdate.version : null, store: windowsStore };
+  // releasePage: a .deb or .rpm copy is updated from the release page, never
+  // by the AppImage that Download update would otherwise save.
+  return { ok: true, supported: !reason, reason, ready: preparedUpdate ? preparedUpdate.version : null, store: windowsStore,
+    releasePage: process.platform === 'linux' && linuxInstall === 'package' };
 }
 // Linux AppImage: why it cannot be replaced (updater.appImageTarget), or null.
 function appImageProblem() {
@@ -232,7 +236,7 @@ async function restartToUpdate() {
 // Windows installs a prepared update when the app quits, after the backend
 // stopped: silently, and starting the new version after Restart to update.
 function installOnQuit() {
-  if (process.platform === 'linux') { replaceAppImageOnQuit(); return; }
+  if (process.platform === 'linux') return replaceAppImageOnQuit();
   if (process.platform !== 'win32' || !preparedUpdate || fatal) return;
   try {
     const staged = updater.verifyStaged(updatesDirectory, app.getVersion());
@@ -240,8 +244,9 @@ function installOnQuit() {
   } catch { /* offered again at the next start */ }
 }
 // Linux AppImage: a prepared update replaces the AppImage when the app quits
-// (already done by Restart to update), and Restart to update starts it.
-function replaceAppImageOnQuit() {
+// (already done by Restart to update), and Restart to update starts it; the
+// app exits only after the new copy started or its failure was shown.
+async function replaceAppImageOnQuit() {
   if (linuxInstall !== 'appimage' || !preparedUpdate || fatal) return;
   try {
     if (!preparedUpdate.replaced) {
@@ -255,7 +260,7 @@ function replaceAppImageOnQuit() {
       if (target.file !== written.file || target.dev !== written.dev || target.ino !== written.ino) {
         throw new Error('The AppImage changed after the update, so it will not be relaunched.');
       }
-      updater.launchAppImage(target.file);
+      await updater.launchAppImage(target.file);
     }
   } catch (error) {
     dialog.showErrorBox('Could not update myflames', error instanceof Error ? error.message : 'The AppImage update could not be installed or relaunched.');

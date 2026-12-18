@@ -10,7 +10,9 @@ Developer ID and notarized by Apple) and Windows x64, in the
 `9NS0NZGL63LF`, Windows 10 version 1809 / build 17763 or later, signed by
 Microsoft) and as an unsigned GitHub installer for PCs without the Store. There
 is no browser version; the app starts the backend (`myflames/backend.py`, its
-`ui` mode) internally. Linux distribution is deferred. The Windows installer is
+`ui` mode) internally. Linux x86_64 ships as GPG-signed `.deb`, `.rpm` and
+AppImage packages built and smoke-tested in CI
+([Linux build](../apps/desktop/README.md#build-the-linux-packages)). The Windows installer is
 built and smoke-tested in CI and attached to releases unsigned
 ([Windows build](../apps/desktop/README.md#build-the-windows-installer)),
 and the Store `.appx` package is built beside it for Store submission
@@ -25,6 +27,26 @@ Releases before 3.3.0 were unsigned zips: Control-click those and choose Open
 the first time. App data lives
 under `~/Library/Application Support/myflames-desktop`, separate from a
 source-checkout backend's `~/.myflames`. The minimum window size is 720 by 520 pixels.
+
+On Linux x86_64 (glibc 2.34 or newer: Ubuntu 22.04+, Debian 12+, RHEL, Rocky
+Linux or AlmaLinux 9+, and current Fedora), download the GPG-signed `.deb`,
+`.rpm` or AppImage from GitHub Releases: install with
+`sudo apt install ./myflames-<version>-linux-x64.deb` or
+`sudo dnf install ./myflames-<version>-linux-x64.rpm`, or make the AppImage
+executable and run it (`chmod +x myflames-<version>-linux-x64.AppImage && ./myflames-<version>-linux-x64.AppImage`).
+An AppImage updates itself in place (verifying the release SHA-256 and replacing
+itself on restart); `.deb` and `.rpm` copies check for new versions and show an
+update notice with a link to the release page. myflames runs only with the
+Chromium sandbox enabled and refuses sandbox-disabling switches: on systems
+where AppArmor restricts unprivileged user namespaces (Ubuntu 24.04 and later),
+the `.deb` and `.rpm` install script adds an AppArmor profile during
+installation, and an AppImage prints the profile commands for an accepted path
+(or asks to move it to a private folder such as `~/Applications`). Configuration
+and workspace data follow XDG under `$XDG_CONFIG_HOME/myflames-desktop` (default
+`~/.config/myflames-desktop`), while updates, downloaded tools and runtime files
+use a trusted absolute `$XDG_DATA_HOME/myflames-desktop`, then a trusted
+`~/.local/share/myflames-desktop`, and finally the app's data folder, unless
+`MYFLAMES_DESKTOP_DATA` overrides the data root.
 
 `apps/desktop` is the development foundation. It opens the real workspace.
 The working workspace now uses this design direction: compact neutral

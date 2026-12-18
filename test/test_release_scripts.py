@@ -884,6 +884,11 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         self.assertEqual(run_with(colon_row("pub", caps="sc"), primary_status)[0], primary_fpr)
         current_colons = colon_row("pub", caps="cSC") + colon_row("sub", expiry="3000", caps="s", fpr=sub_fpr)
         self.assertEqual(run_with(current_colons, valid_status, now=2000)[0], primary_fpr)
+        # A signature timestamp after the primary key expires is refused, even in the future.
+        future_status = f"[GNUPG:] VALIDSIG {sub_fpr} 2030-01-01 3000 0 4 0 22 10 00 {primary_fpr}\n"
+        expired_primary = (colon_row("pub", expiry="2500", caps="cSC")
+                           + colon_row("sub", caps="s", fpr=sub_fpr))
+        self.assertIs(run_with(expired_primary, future_status, now=2000)[0], False)
         # A signature dated before the subkey expired is refused once it has expired: the
         # creation time is chosen by the signer, so a backdated signature proves nothing.
         for validity in ("e", ""):
@@ -1058,7 +1063,7 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         for name in self.linux_names:
             self.assertIn(f"Missing release file {name}.", problems)
 
-    @unittest.skipUnless(shutil.which("gpg"), "needs gpg")
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "needs gpg and gpgv")
     def test_cli_reads_exact_evidence_and_returns_failure_for_bad_chain(self):
         self.sign_with_test_key()
         (self.root / "signing.asc").write_bytes(self.signature)
@@ -1881,7 +1886,7 @@ class DocsSyncWorkflowTest(unittest.TestCase):
     WORKFLOW_HEADER_SHA256 = "77d50414aa52fac83918236d18bbfdfa8d168ab2591f5a3f21085992aace1fd9"
     # Pin the whole Linux workflow, including the manual-only header and master
     # gate, so the signing exception cannot admit secrets in any other job.
-    LINUX_WORKFLOW_SHA256 = "74e983da1609ed2ca52f1a1e4a884d4b3543a37c09213d5e29353c003be31f5c"
+    LINUX_WORKFLOW_SHA256 = "e24cae5f4c5fc8444892cca190900176107b21f487c03ab2a831e8123c23791a"
 
     # Whole source lines that legitimately contain "environment" outside
     # store-submit.yml. They are removed before any normalization, so a

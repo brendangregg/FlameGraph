@@ -1613,6 +1613,38 @@ class TestUpdateStaging(unittest.TestCase):
                     self.browser.assert_called_once_with(app_update.GITHUB_RELEASES_URL + '/latest')
                 self.assertEqual(list(self.downloads.iterdir()), [])
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX file modes')
+    def test_manual_appimage_download_is_executable_only_after_its_checksum(self):
+        # PR #157 review R1: a saved AppImage could not be started (0600).
+        # It is made executable for its owner only when it matched the
+        # published checksum; without a checksum it stays 0600.
+        name = 'myflames-99.0.0-linux-x64.AppImage'
+        url = 'https://github.com/vgrippa/myflames/releases/download/v99.0.0/' + name
+        digest = hashlib.sha256(self.BODY).hexdigest()
+        for checksum_url, mode in ((url + '.sha256', 0o700), (None, 0o600)):
+            with self.subTest(checksum=bool(checksum_url)):
+                self.checked.update(asset_name=name, asset_url=url, asset_checksum_url=checksum_url)
+                responses = [self.Response(self.BODY, url)]
+                if checksum_url:
+                    responses.insert(0, self.Response((digest + '  ' + name + '\n').encode(), checksum_url))
+                self.opener.open.side_effect = responses
+                with patch.object(app_update.sys, 'platform', 'linux'):
+                    result = download_binary_update(url)
+                self.assertEqual(result['status'], 'downloaded', result)
+                path = Path(result['download_path'])
+                self.assertEqual(path.name, name)
+                self.assertEqual(path.read_bytes(), self.BODY)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+                path.unlink()
+                self.assertEqual(list(self.downloads.iterdir()), [])
+        # Other files keep 0600 even with a checksum.
+        self.checked.update(asset_name=self.NAME, asset_url=self.URL, asset_checksum_url=self.URL + '.sha256')
+        self.replies()
+        with patch.object(app_update.subprocess, 'run'):
+            result = download_binary_update(self.URL)
+        self.assertEqual(stat.S_IMODE(Path(result['download_path']).stat().st_mode), 0o600)
+        Path(result['download_path']).unlink()
+
     def test_manual_download_marks_the_saved_file_for_the_operating_system(self):
         # Security audit SA2-2: the saved file gets the macOS quarantine
         # attribute (this class patches sys.platform to darwin); a marking

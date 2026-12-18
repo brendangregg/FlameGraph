@@ -1008,6 +1008,10 @@ def download_binary_update(asset_url=None, release_url=None):
             raise socket.timeout("The update download took too long.")
         if filename.endswith(".tar.gz"):
             stem, extension = filename[:-7], ".tar.gz"
+        # An AppImage runs only when executable: a copy that matched its
+        # published checksum is saved for this user to start (owner only).
+        if extension == ".AppImage" and expected_digest is not None and os.name == "posix":
+            os.chmod(temporary, 0o700)
         dest_file = downloads_dir / filename
         index = 0
         while True:

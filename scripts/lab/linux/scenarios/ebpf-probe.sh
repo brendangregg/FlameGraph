@@ -28,6 +28,7 @@ WORK_DIR="${TMPDIR:-/tmp}"
 OPTION_FILE=""
 SYSBENCH_PID=""
 SYSBENCH_LOG=""
+SYSBENCH_CONFIG=""
 RUN_LOG=""
 FRAME_OUTPUT=""
 BPF_TEST_OUT=""
@@ -508,7 +509,8 @@ if [[ -n "$DB_PID" && ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
     create_output=""
     if create_output="$(timeout 5 "${DB_AUTH_CMD[@]}" -e 'CREATE DATABASE lab_probe' 2>&1)"; then
       SCHEMA_CREATED=1
-      if make_temp SYSBENCH_LOG ebpf-probe-sysbench && make_temp RUN_LOG ebpf-probe-sysbench-run; then
+      if make_temp SYSBENCH_LOG ebpf-probe-sysbench && make_temp RUN_LOG ebpf-probe-sysbench-run \
+         && make_temp SYSBENCH_CONFIG ebpf-probe-sysbench-config; then
         sysbench_args=()
         sysbench_run_args=()
         capture_stdout DB_SOCKET rc 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names -e 'SELECT @@socket'
@@ -522,13 +524,17 @@ rest="".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(2
 password=list(lower+upper+digit+special+rest)
 secrets.SystemRandom().shuffle(password)
 print("".join(password))')"
-          sb_create_sql="CREATE USER 'lab_probe_sb'@'localhost' IDENTIFIED BY '$SYSBENCH_PASSWORD'"
-          if create_user_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names -e "$sb_create_sql" 2>&1)"; then
-            SB_USER_CREATED=1
+          # make_temp uses umask 077 and registers this config for cleanup.
+          printf 'mysql-password=%s\n' "$SYSBENCH_PASSWORD" > "$SYSBENCH_CONFIG"
+          sb_create_sql="DROP USER IF EXISTS 'lab_probe_sb'@'localhost';
+CREATE USER 'lab_probe_sb'@'localhost' IDENTIFIED BY '$SYSBENCH_PASSWORD';"
+          # A timeout can occur after CREATE succeeds, so arm cleanup first.
+          SB_USER_CREATED=1
+          if create_user_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names <<<"$sb_create_sql" 2>&1)"; then
             sb_grant_sql="GRANT ALL ON lab_probe.* TO 'lab_probe_sb'@'localhost'"
-            if grant_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names -e "$sb_grant_sql" 2>&1)"; then
-              sysbench_args=("$sysbench_bin" "--mysql-socket=$DB_SOCKET" --mysql-user=lab_probe_sb "--mysql-password=$SYSBENCH_PASSWORD" --mysql-db=lab_probe --tables=1 --table-size=10000)
-              sysbench_run_args=("$sysbench_bin" "--mysql-socket=$DB_SOCKET" --mysql-user=lab_probe_sb "--mysql-password=$SYSBENCH_PASSWORD" --mysql-db=lab_probe --tables=1 --time=15 --threads=4)
+            if grant_output="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names <<<"$sb_grant_sql" 2>&1)"; then
+              sysbench_args=("$sysbench_bin" "--config-file=$SYSBENCH_CONFIG" "--mysql-socket=$DB_SOCKET" --mysql-user=lab_probe_sb --mysql-db=lab_probe --tables=1 --table-size=10000)
+              sysbench_run_args=("$sysbench_bin" "--config-file=$SYSBENCH_CONFIG" "--mysql-socket=$DB_SOCKET" --mysql-user=lab_probe_sb --mysql-db=lab_probe --tables=1 --time=15 --threads=4)
             else
               grant_output="${grant_output//"$SYSBENCH_PASSWORD"/[redacted]}"
               set_error frame_pointers.sysbench_user "$grant_output"

@@ -100,13 +100,36 @@ SMOKE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))
   || cant "mysql-client.lock.json has no version"
 if [ "$KIND" != appimage ]; then have node || cant "node is missing (provision.sh --role desktop installs nodejs)"; fi
 
+APP_PATH=""        # what step 5 starts: /opt/myflames/myflames or the AppImage
+APPIMAGE_DEST="$TESTER_HOME/Applications/myflames.AppImage"
+PROFILE_PATH=""    # AppArmor profile the scenario installed for the AppImage
+DATA=""
+PACKAGE_INSTALL_ATTEMPTED=false
+APPIMAGE_CREATED=false
+PROFILE_CREATED=false
+REMOVE_COMPLETED=false
+
+# Refuse existing installations: removal must only touch this run's files.
+if [ "$KIND" = appimage ]; then
+  if sudo test -e "$APPIMAGE_DEST" || sudo test -L "$APPIMAGE_DEST"; then
+    cant "AppImage destination already exists: $APPIMAGE_DEST"
+  fi
+else
+  if { [ "$KIND" = deb ] && dpkg-query -W myflames >/dev/null 2>&1; } \
+     || { [ "$KIND" = rpm ] && rpm -q myflames >/dev/null 2>&1; }; then
+    cant "myflames package already exists"
+  fi
+  for path in /opt/myflames /usr/share/applications/myflames.desktop /etc/apparmor.d/myflames; do
+    if sudo test -e "$path" || sudo test -L "$path"; then
+      cant "installation path already exists: $path"
+    fi
+  done
+fi
+
 WORK="$(mktemp -d /tmp/myflames-linux-app.XXXXXX)"
 chmod 0755 "$WORK"
 RES="$WORK/results.jsonl"
 : > "$RES"
-APP_PATH=""        # what step 5 starts: /opt/myflames/myflames or the AppImage
-APPIMAGE_DEST="$TESTER_HOME/Applications/myflames.AppImage"
-PROFILE_PATH=""    # AppArmor profile the scenario installed for the AppImage
 
 # put KEY TYPE VALUE: one result, KEY dotted (install.exit_code), TYPE s|i|b|file.
 put() {
@@ -245,11 +268,32 @@ wait_app() {
 }
 
 cleanup() {
-  kill_app KILL
+  local status=$?
+  kill_app KILL || true
   pkill -P $$ >/dev/null 2>&1 || true
+  if [ "$REMOVE_COMPLETED" != true ]; then
+    if [ "$PACKAGE_INSTALL_ATTEMPTED" = true ]; then
+      if [ "$KIND" = deb ]; then
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y myflames > "$WORK/remove.out" 2>&1 || true
+      else
+        sudo dnf remove -y myflames > "$WORK/remove.out" 2>&1 || true
+      fi
+    fi
+    if [ "$APPIMAGE_CREATED" = true ]; then
+      sudo rm -f "$APPIMAGE_DEST" 2>/dev/null || true
+    fi
+    if [ "$PROFILE_CREATED" = true ]; then
+      sudo apparmor_parser -R "$PROFILE_PATH" >/dev/null 2>&1 || true
+      sudo rm -f "$PROFILE_PATH" 2>/dev/null || true
+    fi
+  fi
+  if [ -n "$DATA" ]; then sudo rm -rf "$DATA" 2>/dev/null || true; fi
   sudo rm -rf "$WORK" 2>/dev/null || true
+  return "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 put os.id s "$OS_ID"
 put os.version s "$OS_VERSION"
@@ -270,6 +314,8 @@ INSTALL_OK=false
 if [ "$KIND" = appimage ]; then
   # The AppImage runtime refuses a file the user cannot read; copy into a
   # private ~/Applications as the user would, owned by tester.
+  # Mark before copying so a partial install is also removed on failure.
+  APPIMAGE_CREATED=true
   if sudo -n -u tester mkdir -p "$TESTER_HOME/Applications" \
      && sudo -n -u tester chmod 0755 "$TESTER_HOME/Applications" \
      && sudo install -o tester -g "$(id -gn tester)" -m 0755 "$PKG_FILE" "$APPIMAGE_DEST"; then
@@ -284,6 +330,7 @@ else
   cp "$PKG_FILE" "$WORK/"
   chmod 0644 "$WORK/${PKG_FILE##*/}"
   # apt's _apt sandbox user reads the file from WORK (0755).
+  PACKAGE_INSTALL_ATTEMPTED=true
   set +e
   if [ "$KIND" = deb ]; then
     sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$WORK/${PKG_FILE##*/}" > "$WORK/install.out" 2>&1
@@ -367,8 +414,12 @@ PY
     put refusal.profile_commands_offered b true
     name="$(cat "$WORK/profile.name")"
     PROFILE_PATH="/etc/apparmor.d/$name"
+    if sudo test -e "$PROFILE_PATH" || sudo test -L "$PROFILE_PATH"; then
+      cant "AppArmor profile already exists: $PROFILE_PATH"
+    fi
     put refusal.profile_path s "$PROFILE_PATH"
     applied=false
+    PROFILE_CREATED=true
     if sudo tee "$PROFILE_PATH" < "$WORK/profile.body" >/dev/null && sudo apparmor_parser -r "$PROFILE_PATH" >&2; then
       applied=true
     fi
@@ -446,6 +497,7 @@ PY
     then SMOKE_PASS=true; else SMOKE_PASS=false; fi
     put smoke.problems s "$(cat "$WORK/smoke.check")"
     sudo rm -rf "$DATA"
+    DATA=""
   else
     say "smoke: node smoke.cjs /opt/myflames (up to 180 s)"
     # smoke.cjs writes ../smoke-results next to itself: give tester its own copy.
@@ -508,6 +560,7 @@ print(json.dumps(['sandbox.process_types', sorted({p['type'] or 'browser' for p 
 print(json.dumps(['sandbox.no_sandbox_processes', [p['pid'] for p in procs if p['no_sandbox']]]))
 PY
   sudo rm -rf "$DATA"
+  DATA=""
 fi
 
 # 6. remove -----------------------------------------------------------------------
@@ -515,11 +568,12 @@ say "remove"
 if [ "$KIND" = appimage ]; then
   sudo rm -f "$APPIMAGE_DEST"
   put remove.appimage_gone b "$(sudo test -e "$APPIMAGE_DEST" && echo false || echo true)"
-  if [ -n "$PROFILE_PATH" ]; then
+  if [ "$PROFILE_CREATED" = true ]; then
     sudo apparmor_parser -R "$PROFILE_PATH" >/dev/null 2>&1 || true
     sudo rm -f "$PROFILE_PATH"
     put remove.profile_gone b "$({ [ -e "$PROFILE_PATH" ] || sudo aa-status 2>/dev/null | grep -Eq "^[[:space:]]+${PROFILE_PATH##*/}\$"; } && echo false || echo true)"
   fi
+  REMOVE_COMPLETED=true
 else
   set +e
   if [ "$KIND" = deb ]; then
@@ -540,6 +594,7 @@ else
   if [ "$OS_ID" = ubuntu ]; then
     put remove.apparmor_profile_gone b "$({ [ -e /etc/apparmor.d/myflames ] || sudo aa-status 2>/dev/null | grep -Eq '^[[:space:]]+myflames$'; } && echo false || echo true)"
   fi
+  [ "$code" -ne 0 ] || REMOVE_COMPLETED=true
 fi
 
 # 7. pass ---------------------------------------------------------------------------
@@ -579,6 +634,10 @@ checks['smoke_pass'] = smoke.get('pass') is True
 renderers = sandbox.get('renderers') or []
 checks['renderer_running'] = len(renderers) >= 1
 checks['renderer_seccomp_2'] = bool(renderers) and all(r.get('seccomp') == '2' for r in renderers)
+checks['renderer_pid_ns_isolated'] = bool(renderers) and all(r.get('pid_ns_differs') is True for r in renderers)
+# The packaged SUID sandbox isolates PIDs without creating a user namespace.
+if not (kind in ('deb', 'rpm') and install.get('chrome_sandbox', {}).get('mode') == '4755'):
+    checks['renderer_user_ns_isolated'] = bool(renderers) and all(r.get('user_ns_differs') is True for r in renderers)
 checks['no_no_sandbox_process'] = 'no_sandbox_processes' in sandbox and not sandbox['no_sandbox_processes']
 if kind == 'appimage':
     checks['removal_clean'] = remove.get('appimage_gone') is True and remove.get('profile_gone', True) is True

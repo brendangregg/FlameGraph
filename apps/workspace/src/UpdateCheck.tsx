@@ -5,7 +5,7 @@
 import { useEffect, useRef } from "react";
 import { UpdateOpenError, useMinuteClock } from "./UpdateBadge";
 import {
-  checkForUpdates, checkedWhen, loadUpdateStatus, openUpdateDialog, updateStatusText,
+  checkForUpdates, checkedWhen, loadUpdateStatus, openUpdateDialog, releasePageOnly, updateStatusText,
   useUpdateStatus,
 } from "./updateStatus";
 
@@ -20,9 +20,10 @@ export function UpdateCheckStatus() {
   const stale = !!s.last && (!when || when.stale);
   const outcome = s.checking ? "checking" : s.ready ? "ready" : s.last?.outcome || (s.loaded ? "never" : s.loadFailed ? "unknown" : "loading");
   const available = !!s.ready || s.installing || (s.last?.outcome === "available" && !stale);
-  // A Microsoft Store copy is updated by the Store: the dialog explains it, with no download.
+  // A Microsoft Store copy is updated by the Store, and a Linux .deb or .rpm
+  // copy from the release page: the dialog explains it, with no download.
   const next = s.ready ? "Restart to update…" : s.installing ? "Updating…" : s.support?.supported ? "Update…"
-    : s.support?.store ? "Details…" : "Download…";
+    : s.support?.store || releasePageOnly(s.support) ? "Details…" : "Download…";
   return (
     <>
       <span className="update-check" data-outcome={outcome} data-stale={stale || undefined} role="status" aria-live="polite">

@@ -143,6 +143,15 @@ test('Linux workflow parses and every run block has valid Bash syntax', { skip: 
   }
 });
 
+test('Linux workflow path filters track the packaged icon and the workspace logo, and omit nonexistent test paths', () => {
+  for (const event of ['push', 'pull_request']) {
+    const paths = workflow.on[event].paths;
+    assert.ok(paths.includes('docs/brand/myflames-app-icon.png'));
+    assert.ok(paths.includes('docs/brand/myflames-app-logo.png'));
+    assert.ok(!paths.includes('test/test_linux_*.py'));
+  }
+});
+
 test('signing requires protected manual dispatch on master with read-only contents', () => {
   assert.equal(workflow.on.workflow_dispatch.inputs.sign.type, 'boolean');
   assert.equal(workflow.on.workflow_dispatch.inputs.sign.default, false);
@@ -161,11 +170,20 @@ test('signing requires protected manual dispatch on master with read-only conten
   assert.equal(upload.with.name, 'myflames-linux-x64-signed-unverified');
   assert.equal(upload.with['retention-days'], 1);
   assert.equal(upload.with['if-no-files-found'], 'error');
-  for (const suffix of ['AppImage', 'AppImage.sha256', 'AppImage.asc', 'deb', 'deb.sha256', 'rpm', 'rpm.sha256']) {
-    assert.ok(upload.with.path.includes(`myflames-*-linux-x64.${suffix}\n`));
-  }
-  for (const name of ['myflames-*-linux-x64-SHA256SUMS', 'myflames-*-linux-x64-SHA256SUMS.asc',
-    'linux-install-evidence.json', 'linux-signing-evidence.json', 'linux-signing-evidence.json.asc']) assert.ok(upload.with.path.includes(name));
+  assert.deepEqual(upload.with.path.split('\n').map(line => line.trim()).filter(Boolean), [
+    'signed-linux/myflames-*-linux-x64.AppImage',
+    'signed-linux/myflames-*-linux-x64.AppImage.sha256',
+    'signed-linux/myflames-*-linux-x64.AppImage.asc',
+    'signed-linux/myflames-*-linux-x64.deb',
+    'signed-linux/myflames-*-linux-x64.deb.sha256',
+    'signed-linux/myflames-*-linux-x64.rpm',
+    'signed-linux/myflames-*-linux-x64.rpm.sha256',
+    'signed-linux/myflames-*-linux-x64-SHA256SUMS',
+    'signed-linux/myflames-*-linux-x64-SHA256SUMS.asc',
+    'signed-linux/linux-install-evidence.json',
+    'signed-linux/linux-signing-evidence.json',
+    'signed-linux/linux-signing-evidence.json.asc',
+  ]);
 });
 
 test('signing secrets exist only in the key-import step env of the sign job', () => {
@@ -276,13 +294,20 @@ test('signing evidence is signed and verified before private key removal, with i
   assert.equal(verifiedUpload.uses, 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
   assert.equal(verifiedUpload.with.name, 'myflames-linux-x64-signed');
   assert.equal(verifiedUpload.with['if-no-files-found'], 'error');
-  for (const suffix of ['AppImage', 'AppImage.sha256', 'AppImage.asc', 'deb', 'deb.sha256', 'rpm', 'rpm.sha256']) {
-    assert.ok(verifiedUpload.with.path.includes(`myflames-*-linux-x64.${suffix}\n`));
-  }
-  for (const name of ['myflames-*-linux-x64-SHA256SUMS', 'myflames-*-linux-x64-SHA256SUMS.asc',
-    'linux-install-evidence.json', 'linux-signing-evidence.json', 'linux-signing-evidence.json.asc']) {
-    assert.ok(verifiedUpload.with.path.includes(name));
-  }
+  assert.deepEqual(verifiedUpload.with.path.split('\n').map(line => line.trim()).filter(Boolean), [
+    'signed-linux/myflames-*-linux-x64.AppImage',
+    'signed-linux/myflames-*-linux-x64.AppImage.sha256',
+    'signed-linux/myflames-*-linux-x64.AppImage.asc',
+    'signed-linux/myflames-*-linux-x64.deb',
+    'signed-linux/myflames-*-linux-x64.deb.sha256',
+    'signed-linux/myflames-*-linux-x64.rpm',
+    'signed-linux/myflames-*-linux-x64.rpm.sha256',
+    'signed-linux/myflames-*-linux-x64-SHA256SUMS',
+    'signed-linux/myflames-*-linux-x64-SHA256SUMS.asc',
+    'signed-linux/linux-install-evidence.json',
+    'signed-linux/linux-signing-evidence.json',
+    'signed-linux/linux-signing-evidence.json.asc',
+  ]);
   assert.ok(verify.steps.indexOf(checks) < verify.steps.indexOf(verifiedUpload));
   assert.ok(verify.steps.findIndex(item => item.id === 'deb-install') < verify.steps.indexOf(verifiedUpload));
   assert.ok(verify.steps.findIndex(item => item.id === 'rpm-query') < verify.steps.indexOf(verifiedUpload));

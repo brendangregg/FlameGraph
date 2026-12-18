@@ -953,8 +953,9 @@ The Software update dialog's **Update** button stages the release's update file
 (`POST /api/app/update/stage`, `app-update-stage-1.0`): the backend first reads
 the release's `<file>.sha256` (at most 1 KiB, one `<64 hex>  <name>` or
 `<64 hex> *<name>` line naming exactly that file), then downloads
-`myflames-<version>-macos-arm64.zip` on macOS or
-`myflames-<version>-windows-x64-setup.exe` on Windows with the same HTTPS,
+`myflames-<version>-macos-arm64.zip` on macOS,
+`myflames-<version>-windows-x64-setup.exe` on Windows or
+`myflames-<version>-linux-x64.AppImage` on Linux with the same HTTPS,
 redirect, host and 200 MiB rules as Download, within 900 seconds
 (`STAGE_DEADLINE`), checks size and SHA-256, publishes the file atomically into
 the desktop app's private updates folder (`MYFLAMES_UPDATES_DIR`, which
@@ -977,8 +978,11 @@ release file names and `.myflames-stage-*.part`; anything else stays) and writes
 `staged_at`) atomically. Staging answers at once and runs in a background
 thread, one at a time; its state is `running` | `done` | `failed`, with
 `version`, `received`, `total` and `reason`. The update file must be named
-`myflames-<tag version>-(macos|windows)-(arm64|x64|universal)[-setup].(zip|exe)`
-and match the platform (zip on macOS, `-setup.exe` on Windows), and its URL must
+`myflames-<tag version>-(macos|windows|linux)-(arm64|x64|universal)[-setup].(zip|exe|AppImage)`
+and match the platform (zip on macOS, `-setup.exe` on Windows, `-linux-x64.AppImage`
+on Linux; checked by `_UPDATE_ASSET_REGEX` and `_valid_update_name` in
+`myflames/app_update.py` and by `FILE_NAME` and `PLATFORM_FILE` in
+`apps/desktop/updater.cjs`), and its URL must
 be this release's own `/releases/download/<tag>/<name>`. The updates folder must
 be a plain folder, not a link, and on macOS and Linux owned by the user with no
 access for others (`app_update._updates_directory` and `updater.checkFolder`
@@ -1056,6 +1060,23 @@ the Store package from the release commit's push run on master through
 `scripts/fetch_store_package.py`; see
 [Microsoft Store submission](#microsoft-store-submission)). Packaging and the
 Store identity: `apps/desktop/README.md`, "Build the Microsoft Store package".
+On Linux, only an AppImage updates in place (see
+[Linux packaging](#linux-packaging) for `appImageTarget` and `replaceAppImage`);
+a `.deb` or `.rpm` copy never updates in place (`updateSupport()` in
+`apps/desktop/main.cjs` returns `releasePage: true` with the release-page reason
+from `unsupportedReason`, the Software update dialog in
+`apps/workspace/src/UpdateDialog.tsx` offers **Open download page** to open the
+release page instead of downloading a file, and Settings names the next step
+**Details…** in `apps/workspace/src/UpdateCheck.tsx`). A Linux copy whose
+update-support answer could not be read is treated the same way
+(`releasePageOnly` in `apps/workspace/src/updateStatus.ts`): its install kind
+is unknown, so it is never sent the AppImage. A manual **Download
+update** of an AppImage that matched its published checksum is saved with mode
+0700 on POSIX (`download_binary_update` in `myflames/app_update.py`); other
+downloads stay 0600. After an AppImage is replaced during **Restart to update**,
+`replaceAppImageOnQuit` in `apps/desktop/main.cjs` waits for `launchAppImage` to
+settle on the child's `spawn` or `error` event (10 s at most) and shows the
+error before exiting if starting the new copy fails.
 When a dump, restore or clone is running, **Restart to
 update** first says "A dump is running. Restarting stops it before it
 finishes." and offers **Restart anyway**; other work in progress (an open
@@ -1542,7 +1563,10 @@ and adds an AppArmor profile only where AppArmor is enabled and
   rechecks the target immediately before replacement.
 - **AppImage updates (`apps/desktop/updater.cjs`, `apps/desktop/main.cjs`, `myflames/app_update.py`).**
   Only `'appimage'` installs update in place; `'package'` installs report
-  `Installed from a .deb or .rpm package: download the new version from https://github.com/vgrippa/myflames/releases/latest`.
+  `Installed from a .deb or .rpm package: download the new version from https://github.com/vgrippa/myflames/releases/latest`
+  with `releasePage: true` from `updateSupport()` so the dialog offers **Open
+  download page** (`UpdateDialog.tsx`) and Settings names the next step
+  **Details…** (`UpdateCheck.tsx`).
   Staging uses the same HTTPS, redirect, 200 MiB cap, `<file>.sha256`
   verification, private `0700` updates folder, and `staged-update-1.0` manifest
   checks as macOS and Windows, matching `myflames-<version>-linux-x64.AppImage`.
@@ -1574,8 +1598,10 @@ and adds an AppArmor profile only where AppArmor is enabled and
   releases the single-instance lock, verifies `(dev, ino)` still matches the
   written file, and launches the replaced AppImage detached without a shell or
   added Chromium switches while stripping `APPIMAGE`, `APPDIR`, `ARGV0`, and
-  `OWD` (`appImageEnvironment`). A normal quit after preparing an update
-  replaces the AppImage without relaunching.
+  `OWD` (`appImageEnvironment`); `launchAppImage` settles on the child's
+  `spawn` or `error` event (10 s at most), and `replaceAppImageOnQuit` shows
+  an error box before exiting if starting the new copy fails. A normal quit
+  after preparing an update replaces the AppImage without relaunching.
 - **Linux user-private-group rule and path trust (`apps/desktop/updater.cjs`, `apps/desktop/build-resources/linux/AppRun`, `myflames/connector.py`).**
   Applies only on Linux (never on macOS or Windows) and only to the group-write
   bit (`0o020`; world write `0o002` is never excused by this rule). It is
@@ -1862,7 +1888,14 @@ are the contracts of the tools that check them.
   `windows-install-evidence.json` from the tag commit's Windows desktop run:
   its recorded commit must be the tag commit and its sha256 the attached
   installer's digest, so the installer on the release is the one whose CI
-  install checks passed. When
+  install checks passed. From 3.7.3 (`LINUX_SINCE` in
+  `scripts/check_release_assets.py`), a release also carries the 12 Linux
+  files: `myflames-X.Y.Z-linux-x64.AppImage`, `myflames-X.Y.Z-linux-x64.deb`
+  and `myflames-X.Y.Z-linux-x64.rpm`, each with its `.sha256`;
+  `myflames-X.Y.Z-linux-x64.AppImage.asc`;
+  `myflames-X.Y.Z-linux-x64-SHA256SUMS` and
+  `myflames-X.Y.Z-linux-x64-SHA256SUMS.asc`; `linux-install-evidence.json`;
+  and `linux-signing-evidence.json` and `linux-signing-evidence.json.asc`. When
   `apps/desktop/mysql-client.lock.json` pins a bundled client, the release
   also carries the unmodified source archive its `source.archive` names
   (`mysql-<version>.tar.gz`) and that file's `.sha256`, as NOTICE promises.
@@ -1905,7 +1938,11 @@ are the contracts of the tools that check them.
   `gh release create` uploads its files in parallel, so the zip and its
   `.sha256` go up with a separate `gh release upload` after the create ends.
   `scripts/check_release_assets.py X.Y.Z RELEASE_JSON --evidence
-  windows-install-evidence.json --commit TAG_COMMIT` (RELEASE_JSON is the
+  windows-install-evidence.json --commit TAG_COMMIT` (from 3.7.3, also pass
+  `--linux-evidence linux-install-evidence.json`,
+  `--linux-signing-evidence linux-signing-evidence.json` and
+  `--linux-signing-evidence-sig linux-signing-evidence.json.asc`; see the
+  Signing paragraph under [Linux packaging](#linux-packaging); RELEASE_JSON is the
   `gh api repos/vgrippa/myflames/releases/tags/vX.Y.Z` answer, which carries
   each asset's `digest`; for a draft, which has no tag yet, select the draft
   object from `gh api repos/vgrippa/myflames/releases`, reading asset numbers

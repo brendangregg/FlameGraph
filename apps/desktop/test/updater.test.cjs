@@ -523,11 +523,14 @@ test('the AppImage is never replaced from a folder it cannot write, through a li
   untouched(target);
 });
 
-test('the new AppImage starts with argv only, no shell and no sandbox switches', () => {
+test('the new AppImage starts with argv only, no shell and no sandbox switches', async () => {
   const calls = [];
   const env = { APPIMAGE: '/home/dba/Apps/myflames.AppImage', APPDIR: '/tmp/.mount_x', ARGV0: 'x', OWD: '/home/dba', HOME: '/home/dba', PATH: '/usr/bin' };
-  const child = updater.launchAppImage('/home/dba/Apps/myflames.AppImage', (...args) => { calls.push(args); return { unref() { calls.push('unref'); } }; }, env);
-  assert.ok(child);
+  const started = new (require('node:events').EventEmitter)();
+  started.unref = () => calls.push('unref');
+  process.nextTick(() => started.emit('spawn'));
+  const child = await updater.launchAppImage('/home/dba/Apps/myflames.AppImage', (...args) => { calls.push(args); return started; }, env);
+  assert.equal(child, started);
   assert.deepEqual(calls[0], ['/home/dba/Apps/myflames.AppImage', [],
     { cwd: '/home/dba/Apps', detached: true, stdio: 'ignore', shell: false, env: { HOME: '/home/dba', PATH: '/usr/bin' } }]);
   assert.equal(calls[1], 'unref');

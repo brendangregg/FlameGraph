@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
 const updater = require('../updater.cjs');
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
 const posix = { skip: process.platform === 'win32' };
@@ -386,23 +387,35 @@ test('AppImage target rejects inherited APPIMAGE outside APPDIR and missing APPD
   assert.throws(() => updater.replaceAppImage({ ...target.options, execPath: '/opt/myflames/myflames', fileSystem }), /APPDIR does not contain/);
 });
 
-function mainUpdates(target, fileSystem = fs) {
+// A spawned child as Node reports it: 'spawn' after a start, 'error' (with
+// its code) after a failed one, both after spawn() returned.
+function fakeChild(errorCode = null) {
+  const child = new EventEmitter();
+  child.unref = () => { child.unrefed = true; };
+  process.nextTick(() => {
+    if (errorCode) child.emit('error', Object.assign(new Error('spawn failed'), { code: errorCode }));
+    else child.emit('spawn');
+  });
+  return child;
+}
+
+function mainUpdates(target, fileSystem = fs, { install = 'appimage', spawnError = null } = {}) {
   const calls = { spawn: [], errors: [], released: 0, replaced: 0 };
   const api = vm.runInNewContext(`
     let preparedUpdate = { version: '3.4.0', relaunch: false }, quitting = false, fatal = false;
-    const linuxInstall = 'appimage';
+    const linuxInstall = ${JSON.stringify(install)}, windowsStore = false, machineDirectory = null, dataDirectory = null;
     ${main.slice(main.indexOf('function bundleWritable()'), main.indexOf('function fail(error)'))}
-    ({ restartToUpdate, replaceAppImageOnQuit })`, {
+    ({ restartToUpdate, replaceAppImageOnQuit, installOnQuit, updateSupport })`, {
     process: { platform: 'linux', env: target.env, execPath: target.execPath }, fs: fileSystem, path, Error,
     updatesDirectory: target.updates,
     dialog: { showErrorBox(title, message) { calls.errors.push(message); } },
-    app: { getVersion: () => '3.3.3', quit() {}, releaseSingleInstanceLock() { calls.released += 1; } },
-    updater: { ...updater, replaceAppImage(options) {
+    app: { isPackaged: true, getVersion: () => '3.3.3', quit() {}, releaseSingleInstanceLock() { calls.released += 1; } },
+    updater: { ...updater, machineFolderLocal: () => true, replaceAppImage(options) {
       assert.equal(options.execPath, target.execPath);
       calls.replaced += 1;
       return updater.replaceAppImage({ ...options, env: target.env, fileSystem });
     }, launchAppImage(file) {
-      updater.launchAppImage(file, (...args) => { calls.spawn.push(args); return { unref() {} }; }, target.env);
+      return updater.launchAppImage(file, (...args) => { calls.spawn.push(args); return fakeChild(spawnError); }, target.env);
     } },
   });
   return { api, calls };
@@ -424,7 +437,7 @@ test('Linux relaunch refuses changed dev, ino, links or ancestry after replaceme
     const { api, calls } = mainUpdates(target, fileSystem);
     assert.equal((await api.restartToUpdate()).ok, true);
     changed = true;
-    api.replaceAppImageOnQuit();
+    await api.replaceAppImageOnQuit();
     assert.equal(calls.spawn.length, change === 'none' ? 1 : 0, change);
     assert.equal(calls.replaced, 1, 'quit does not replace an already installed update');
     assert.equal(calls.errors.length, change === 'none' ? 0 : 1);
@@ -432,6 +445,50 @@ test('Linux relaunch refuses changed dev, ino, links or ancestry after replaceme
     if (change === 'ancestor') assert.equal(calls.errors[0], untrustedImage);
     if (change === 'none') assert.equal(calls.spawn[0][0], target.file);
   }
+});
+
+test('a failed AppImage relaunch is shown before the app exits', posix, async () => {
+  // PR #157 review R1: spawn reports a failed start as a later 'error'
+  // event, so the quit path waits for 'spawn' or 'error' before app.exit.
+  for (const code of ['EACCES', 'EAGAIN']) {
+    const target = fixture();
+    const { api, calls } = mainUpdates(target, fs, { spawnError: code });
+    assert.equal((await api.restartToUpdate()).ok, true);
+    await api.installOnQuit();
+    assert.equal(calls.spawn.length, 1);
+    assert.equal(calls.errors.length, 1);
+    assert.equal(calls.errors[0], 'myflames installed the update but could not start it (' + code + '). Open myflames again from ' + target.file);
+  }
+  assert.match(main, /stopBackend\(\)\.finally\(async \(\) => \{ try \{ await installOnQuit\(\); \} finally \{ app\.exit\(fatal \? 1 : 0\); \} \}\)/,
+    'the quit path waits for installOnQuit before it exits');
+});
+
+test('launchAppImage settles on spawn, error, a throw or no answer', posix, async () => {
+  const file = '/home/me/Applications/myflames.AppImage';
+  const started = fakeChild();
+  assert.equal(await updater.launchAppImage(file, () => started, {}), started);
+  assert.equal(started.unrefed, true);
+  started.emit('error', new Error('later'));  // never an uncaught exception after a start
+  await assert.rejects(updater.launchAppImage(file, () => fakeChild('ENOENT'), {}),
+    { message: 'myflames installed the update but could not start it (ENOENT). Open myflames again from ' + file });
+  await assert.rejects(updater.launchAppImage(file, () => { throw Object.assign(new Error('x'), { code: 'EMFILE' }); }, {}),
+    /could not start it \(EMFILE\)/);
+  const silent = new EventEmitter();
+  silent.unref = () => {};
+  await assert.rejects(updater.launchAppImage(file, () => silent, {}, 20), /could not start it \(ETIMEDOUT\)/);
+  // Only a plain error code is shown.
+  await assert.rejects(updater.launchAppImage(file, () => fakeChild('bad code\n'), {}),
+    { message: 'myflames installed the update but could not start it. Open myflames again from ' + file });
+});
+
+test('deb and rpm copies are sent to the release page, AppImages are not', posix, () => {
+  const target = fixture();
+  const packaged = mainUpdates(target, fs, { install: 'package' }).api.updateSupport();
+  assert.equal(packaged.supported, false);
+  assert.equal(packaged.releasePage, true);
+  assert.match(packaged.reason, /^Installed from a \.deb or \.rpm package/);
+  const image = mainUpdates(target, fs, { install: 'appimage' }).api.updateSupport();
+  assert.equal(image.releasePage, false);
 });
 
 test('each sandbox-disabling switch refuses Linux startup only', () => {

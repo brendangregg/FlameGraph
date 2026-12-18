@@ -17,8 +17,8 @@ on:
       - "myflames/**"
       - "apps/workspace/**"
       - "docs/brand/myflames-app-logo.png"
+      - "docs/brand/myflames-app-icon.png"
       - "scripts/check_ui_assets.py"
-      - "test/test_linux_*.py"
       - ".github/workflows/linux-desktop.yml"
   pull_request:
     branches: [master]
@@ -27,8 +27,8 @@ on:
       - "myflames/**"
       - "apps/workspace/**"
       - "docs/brand/myflames-app-logo.png"
+      - "docs/brand/myflames-app-icon.png"
       - "scripts/check_ui_assets.py"
-      - "test/test_linux_*.py"
       - ".github/workflows/linux-desktop.yml"
 
 permissions:
