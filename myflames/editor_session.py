@@ -119,6 +119,7 @@ from . import request_secrets
 from .connector import ConnectorError, MySQLConnection
 from .server_info import identity_from_version, parse_version_tuple, product_identity
 from .editor_insights import EditorInsights
+from .parser import load_explain_json
 
 SCHEMA_VERSION = "editor-session-1.0"
 RUN_SCHEMA_VERSION = "editor-run-1.0"
@@ -2757,8 +2758,12 @@ class EditorSession(EditorInsights):
                 raise EditorError("The server did not return a single JSON plan.", "plan_failed")
             raw = rows[0]["rows"][0][0]
             try:
-                json.loads(raw)
-            except (ValueError, TypeError):
+                # The plan parser's loader: MariaDB writes SQL text into JSON
+                # strings without escaping, which plain json.loads rejects.
+                if not isinstance(raw, str):
+                    raise TypeError("The plan cell is not text.")
+                load_explain_json(raw)
+            except (ValueError, TypeError, RecursionError):
                 raise EditorError(self._helper_problem(step) or "The server did not return valid JSON.", "plan_failed")
             units[0]["status"] = "ok"
         except (EditorError, ConnectorError, ValueError) as exc:
@@ -2791,7 +2796,11 @@ class EditorSession(EditorInsights):
             self.run_lock.release()
         if problem is not None:
             text = client_error_text(str(problem), mode, self.server_version, self.engine == "mariadb")
-            raise EditorError(dbops.redact(text, password), getattr(problem, "code", "plan_failed"))
+            error = EditorError(dbops.redact(text, password), getattr(problem, "code", "plan_failed"))
+            from .live import ALISQL_DUCKDB_PLAN_ERROR
+            if text == ALISQL_DUCKDB_PLAN_ERROR:
+                error.details = dbops.redact(str(problem), password)[:1500]
+            raise error
         return raw
 
     def busy(self):
@@ -3278,6 +3287,14 @@ class EditorSession(EditorInsights):
                         "position": error_position(error.get("message"), unit, offsets) if run.kind == "run" and
                         not (run.guard_failure and run.guard_failure["statement_index"] == unit["index"])
                         else None}
+                if unit.get("explain_prefix") and not interrupted:
+                    from .live import client_error_text, ALISQL_DUCKDB_PLAN_ERROR
+                    raw = error.get("message") or ""
+                    diagnostic = "ERROR %s (%s): %s" % (error.get("code"), error.get("sqlstate") or "HY000", raw)
+                    mapped = client_error_text(diagnostic, "explain", self.server_version, self.engine == "mariadb")
+                    if mapped == ALISQL_DUCKDB_PLAN_ERROR:
+                        item["detail"] = diagnostic
+                        item["message"] = mapped
                 if error.get("code") == 9006 and re.search(
                         r"ProxySQL Error: connection is locked to hostgroup \d+ but trying to reach hostgroup \d+",
                         error.get("message") or "", re.I):
@@ -4929,7 +4946,13 @@ def _alter_review(plan, session):
             step = session._helper(sql)
             if not step.marker or step.real_errors() or session.ended:
                 raise ConnectorError(session._helper_problem(step) or "Preflight read did not complete.")
-            return [row for entry in step.entries if entry["type"] == "rows" for row in entry["rows"]]
+            rows = []
+            for entry in step.entries:
+                if entry["type"] == "rows":
+                    if entry.get("truncated") or entry.get("complete") is False:
+                        raise ConnectorError("Preflight read result was truncated or incomplete.")
+                    rows.extend(entry["rows"])
+            return rows
 
     if not session._acquire_run_lock():
         raise EditorError("A statement is already running in this tab. Wait for it or press Stop.", "busy")
@@ -4958,6 +4981,11 @@ def _alter_review(plan, session):
                                     "concurrent_dml": None, "summary": None, "text": None, "clauses": [],
                                     "notes": [], "needs": [], "source": "",
                                     "reason": "Not predicted: %s." % exc.__class__.__name__}
+        duckdb = review["prediction"].get("duckdb", {})
+        review["warnings"].extend("DuckDB will refuse this ALTER: " + item["text"]
+                                  for item in duckdb.get("blockers", []))
+        review["prediction"]["notes"].extend("On DuckDB: " + item["text"]
+                                              for item in duckdb.get("changes", []))
         if review["prediction"].get("algorithm") == "INSTANT":
             # On MySQL, ALGORITHM=INPLACE turns an instant ADD/DROP COLUMN into
             # a rebuild (handler0alter.cc:1053-1056), so never suggest it here.
@@ -5002,6 +5030,12 @@ def _setting(name, value):
             return int(value)
         except (TypeError, ValueError):
             return None
+    if name == "lower_case_table_names":
+        try:
+            n = int(value)
+            return n if n in (0, 1, 2) else None
+        except (TypeError, ValueError):
+            return None
     return str(value)
 
 
@@ -5010,7 +5044,8 @@ def _alter_prediction(reader, send, schema, table, engine, version):
     CREATE TABLE and the session's settings. Read-only and bounded: SHOW
     CREATE TABLE, one SELECT of settings, then only the facts the prediction
     asks for (InnoDB's dictionary row of the table, the columns other tables'
-    foreign keys reference, the default collations). A failed read leaves its
+    foreign keys reference, the default collations, DuckDB global variables).
+    A failed read leaves its
     facts unknown; a statement that depends on them is not predicted."""
     from . import alter_algorithm
     from .locks import _lit
@@ -5035,8 +5070,10 @@ def _alter_prediction(reader, send, schema, table, engine, version):
     ddl = rows[0][1]
     facts = {}
     names = list(_PREDICTION_SETTINGS[engine])
-    if engine == "mariadb" and server_version_tuple(version or "") < (11, 5, 0):
-        names.append("alter_algorithm")
+    if engine == "mariadb":
+        if server_version_tuple(version or "") < (11, 5, 0):
+            names.append("alter_algorithm")
+        names.append("lower_case_table_names")
     try:
         row = reader.query_lock_rows(TAG + "SELECT " + ", ".join("@@" + name for name in names))
         if row:
@@ -5046,6 +5083,19 @@ def _alter_prediction(reader, send, schema, table, engine, version):
     prediction = alter_algorithm.predict(send, ddl, engine, version, facts)
     needs = set(prediction.get("needs") or [])
     more = False
+    if "duckdb_variables" in needs:
+        try:
+            # Fixed prefix without backslash escape so NO_BACKSLASH_ESCAPES
+            # cannot turn LIKE into a zero-row match; filter to duckdb_* below.
+            # Reject oversized or malformed results rather than mistaking them
+            # for an unloaded plugin.
+            found = reader.query_lock_rows(TAG + "SHOW GLOBAL VARIABLES LIKE 'duckdb%'")
+            if len(found) <= 1000 and all(len(r) == 2 and isinstance(r[0], str) and
+                                          r[0].lower().startswith("duckdb") and r[1] is not None for r in found):
+                facts["duckdb_variables"] = {r[0].lower(): r[1] for r in found if r[0].lower().startswith("duckdb_")}
+                more = True
+        except ConnectorError:
+            pass
     if needs & {"total_row_versions", "fts_doc_id_index", "system_tablespace"} and _PLAIN_NAME.match(schema) \
             and _PLAIN_NAME.match(table):
         # InnoDB names a table "db/table" (lowercase with lower_case_table_names);
@@ -5076,6 +5126,7 @@ def _alter_prediction(reader, send, schema, table, engine, version):
             except (TypeError, ValueError):
                 pass
     if "referenced_columns" in needs:
+        exact_name = None
         if engine == "mysql":
             sql = ("SELECT DISTINCT REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE "
                    "WHERE REFERENCED_TABLE_SCHEMA = %s AND REFERENCED_TABLE_NAME = %s LIMIT 1001"
@@ -5083,16 +5134,50 @@ def _alter_prediction(reader, send, schema, table, engine, version):
         elif _PLAIN_NAME.match(schema) and _PLAIN_NAME.match(table):
             # InnoDB's own dictionary, rather than an information_schema scan of every table.
             name = "%s/%s" % (schema, table)
-            sql = ("SELECT DISTINCT c.REF_COL_NAME FROM information_schema.INNODB_SYS_FOREIGN f "
-                   "JOIN information_schema.INNODB_SYS_FOREIGN_COLS c ON c.ID = f.ID WHERE f.REF_NAME IN (%s) "
-                   "LIMIT 1001" % ", ".join(_lit(n) for n in sorted({name, name.lower()})))
+            lctn = facts.get("lower_case_table_names")
+            if lctn is None:
+                try:
+                    lctn_rows = reader.query_lock_rows(TAG + "SELECT @@lower_case_table_names")
+                    if lctn_rows and lctn_rows[0]:
+                        lctn = _setting("lower_case_table_names", lctn_rows[0][0])
+                        if lctn is not None:
+                            facts["lower_case_table_names"] = lctn
+                except ConnectorError:
+                    pass
+            if lctn == 0:
+                # information_schema.INNODB_SYS_FOREIGN.REF_NAME uses system_charset_info
+                # (utf8mb3_general_ci), so compare as BINARY when case-sensitive.
+                sql = ("SELECT DISTINCT c.REF_COL_NAME FROM information_schema.INNODB_SYS_FOREIGN f "
+                       "JOIN information_schema.INNODB_SYS_FOREIGN_COLS c ON c.ID = f.ID "
+                       "WHERE BINARY f.REF_NAME = BINARY %s LIMIT 1001" % _lit(name))
+            elif lctn is None:
+                # Unknown case rules: the case-insensitive match also returns
+                # REF_NAME, so an exact match blocks and a case-only match
+                # (possibly another table on a case-sensitive server) is a
+                # conditional note, whatever the case of this table's name.
+                exact_name = name
+                targets = sorted({name, name.lower()})
+                sql = ("SELECT DISTINCT c.REF_COL_NAME, f.REF_NAME FROM information_schema.INNODB_SYS_FOREIGN f "
+                       "JOIN information_schema.INNODB_SYS_FOREIGN_COLS c ON c.ID = f.ID WHERE f.REF_NAME IN (%s) "
+                       "LIMIT 1001" % ", ".join(_lit(n) for n in targets))
+            else:
+                targets = sorted({name, name.lower()})
+                sql = ("SELECT DISTINCT c.REF_COL_NAME FROM information_schema.INNODB_SYS_FOREIGN f "
+                       "JOIN information_schema.INNODB_SYS_FOREIGN_COLS c ON c.ID = f.ID WHERE f.REF_NAME IN (%s) "
+                       "LIMIT 1001" % ", ".join(_lit(n) for n in targets))
         else:
             sql = None
         if sql:
             try:
                 found = reader.query_lock_rows(TAG + sql)
                 if len(found) <= 1000:
-                    facts["referenced_columns"] = [r[0] for r in found if r and r[0]]
+                    columns = []
+                    for r in found:
+                        if r and r[0] and r[0] not in columns:
+                            columns.append(r[0])
+                    facts["referenced_columns"] = columns
+                    if exact_name is not None and any(len(r) < 2 or r[1] != exact_name for r in found if r):
+                        facts["referenced_columns_case_uncertain"] = True
                     more = True
             except ConnectorError:
                 pass

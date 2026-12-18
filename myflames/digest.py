@@ -296,19 +296,21 @@ def build_digest(payload):
 # Prompt builders — the two things you'd actually paste into an AI
 # ---------------------------------------------------------------------------
 
-def build_raw_prompt(raw_plan_text, question=DEFAULT_QUESTION):
+def build_raw_prompt(raw_plan_text, question=DEFAULT_QUESTION, engine=None):
     """The 'before': the raw EXPLAIN JSON plus the user's question."""
+    subject = "a DuckDB query profile (DuckDB running inside MariaDB or AliSQL)" if engine == "duckdb" or '"engine": "duckdb"' in (raw_plan_text or "").lower() else "a MySQL/MariaDB query"
     return (
-        "Here is the EXPLAIN ANALYZE FORMAT=JSON output for a MySQL/MariaDB query.\n"
+        "Here is the EXPLAIN ANALYZE FORMAT=JSON output for {}.\n".format(subject)
         + question.strip() + "\n\n"
         + (raw_plan_text or "").strip() + "\n"
     )
 
 
-def build_digest_prompt(digest_text, question=DEFAULT_QUESTION):
+def build_digest_prompt(digest_text, question=DEFAULT_QUESTION, engine=None):
     """The 'after': the myflames digest plus the same question."""
+    subject = "a DuckDB query profile (DuckDB running inside MariaDB or AliSQL)" if engine == "duckdb" or "engine duckdb" in (digest_text or "").lower() else "a MySQL/MariaDB query plan"
     return (
-        "Here is a myflames analysis of a MySQL/MariaDB query plan.\n"
+        "Here is a myflames analysis of {}.\n".format(subject)
         + question.strip() + "\n\n"
         + (digest_text or "").strip() + "\n"
     )

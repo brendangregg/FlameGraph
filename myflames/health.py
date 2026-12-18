@@ -355,7 +355,8 @@ VARIABLES = ("version", "version_comment", "max_connections", "table_open_cache"
              "table_definition_cache", "thread_cache_size", "thread_handling", "log_bin",
              "binlog_cache_size", "binlog_stmt_cache_size", "open_files_limit", "sort_buffer_size",
              "tmp_table_size", "max_heap_table_size", "temptable_max_ram", "tmp_memory_table_size",
-             "tmp_disk_table_size", "villagesql_server_version")
+             "tmp_disk_table_size", "villagesql_server_version", "duckdb_memory_limit", "duckdb_max_threads",
+             "duckdb_threads", "duckdb_mode")
 #: Read in a second statement only under thread_handling=pool-of-threads
 #: (Percona Server and MariaDB's thread pool; see _thread_pool).
 POOL_VARIABLES = ("thread_pool_size", "thread_pool_max_threads")
@@ -2113,6 +2114,57 @@ def _diagnostics(w, metrics):
             _diag_tmp_tables(w, metrics), _diag_sorts(w, metrics)]
 
 
+def _duckdb(w):
+    """Report only counters actually exposed by the server."""
+    if w.flavor == "alisql" and str(w.vars.get("duckdb_mode") or "").strip().upper() != "ON":
+        return []
+    counters = (
+        ("commit", "Transactions committed", "DuckDB transactions committed per second."),
+        ("rollback", "Transactions rolled back", "DuckDB transactions rolled back per second; investigate repeated rollbacks."),
+        ("rows_insert", "Rows inserted", "Rows inserted into DuckDB per second."),
+        ("rows_update", "Rows updated", "Rows updated in DuckDB per second."),
+        ("rows_delete", "Rows deleted", "Rows deleted from DuckDB per second."),
+        ("rows_insert_in_batch", "Rows inserted in batches", "Rows inserted into DuckDB in batches per second."),
+        ("rows_update_in_batch", "Rows updated in batches", "Rows updated in DuckDB in batches per second."),
+        ("rows_delete_in_batch", "Rows deleted in batches", "Rows deleted from DuckDB in batches per second."),
+    )
+    present = [(suffix, label, explain) for suffix, label, explain in counters
+               if "Duckdb_" + suffix in w.a or "Duckdb_" + suffix in w.b]
+    if not present:
+        return []
+    out = [_counter_metric(w, "duckdb_" + suffix, "duckdb", label, explain,
+                           ("Duckdb_" + suffix,), "none", None)
+           for suffix, label, explain in present]
+    # 0 means DuckDB chooses: MariaDB ha_duckdb.cc:1524-1528,1543-1546 (memory
+    # auto is 80% of RAM not used by InnoDB, at least 1 GB); AliSQL
+    # sql/sys_vars_ext.cc:53-57 ("0 means auto") and :74-79 (duckdb_threads,
+    # 0 means auto).
+    thread_var = ("duckdb_threads" if w.flavor == "alisql" else
+                  "duckdb_max_threads" if w.engine == "mariadb" else None)
+    settings = [("duckdb_memory_limit", "Memory limit", "bytes")]
+    if thread_var is not None:
+        settings.append((thread_var, "Threads", "threads"))
+    else:
+        settings.extend((("duckdb_threads", "Threads", "threads"),
+                         ("duckdb_max_threads", "Threads", "threads")))
+    for name, label, unit in settings:
+        if name in w.vars:
+            value = w.var(name)
+            if value == 0:
+                out.append(_metric(name, "duckdb", label, "DuckDB setting %s is 0: DuckDB chooses the %s." %
+                                   (name, "memory limit" if name == "duckdb_memory_limit" else "number of threads"),
+                                   unit, (name,), value=None, detail="0 (automatic)"))
+            else:
+                out.append(_metric(name, "duckdb", label, "DuckDB setting " + name + ".", unit,
+                                   (name,), value=value, detail=str(w.vars[name])))
+    if w.b.get("Duckdb_version"):
+        version = str(w.b["Duckdb_version"])
+        out.append(_metric("duckdb_version", "duckdb", "DuckDB version: " + version,
+                           "DuckDB library version reported by the server.", "", ("Duckdb_version",),
+                           detail=version))
+    return out
+
+
 def compute_health(first, second, variables, interval=DEFAULT_INTERVAL):
     """The ``health-1.0`` report from two samples and the variables. Pure.
 
@@ -2121,7 +2173,7 @@ def compute_health(first, second, variables, interval=DEFAULT_INTERVAL):
     """
     w = _Window(first, second, variables, interval)
     metrics = (_throughput(w) + _connections(w) + _buffer_pool(w) + _row_locks(w)
-               + _temp_sorts(w) + _table_cache(w) + _redo_io(w))
+               + _temp_sorts(w) + _table_cache(w) + _redo_io(w) + _duckdb(w))
     diagnostics = _diagnostics(w, metrics)
     notes = []
     if w.restarted:
@@ -2178,7 +2230,8 @@ def compute_health(first, second, variables, interval=DEFAULT_INTERVAL):
             "redo_capacity_bytes": _redo_capacity(w)[0],
         },
         "summary": summary,
-        "groups": [{"key": key, "label": label} for key, label in GROUPS],
+        "groups": [{"key": key, "label": label} for key, label in GROUPS] +
+                  ([{"key": "duckdb", "label": "DuckDB"}] if any(m["group"] == "duckdb" for m in metrics) else []),
         "diagnostics": diagnostics,
         "metrics": metrics,
         "notes": notes,
@@ -2205,9 +2258,13 @@ def format_value(metric):
     """The headline value with its unit, as the text report prints it."""
     value, unit = metric["value"], metric["unit"]
     if value is None:
+        if metric.get("status") != "unknown" and metric.get("detail"):
+            return metric["detail"]
         return "—"
     if unit == "%":
         return "%.1f%%" % value
+    if unit in ("bytes", "B"):
+        return _bytes_text(value)
     if unit == "B/s":
         return _bytes_text(value) + "/s"
     if unit == "/s":
@@ -2234,10 +2291,11 @@ def format_text(report):
         status += "; diagnostics: %d problem, %d watch, %d ok" % (counts["problem"], counts["watch"], counts["ok"])
     lines = [head, status + ")", ""]
     lines += _diagnostics_text(report.get("diagnostics") or [])
-    rows = [(m["group"], _MARK[m["status"]], m["label"], format_value(m), m["detail"] or "")
+    rows = [(m["group"], _MARK[m["status"]], m["label"], format_value(m),
+             "" if m["value"] is None and m.get("status") != "unknown" and m.get("detail") else (m["detail"] or ""))
             for m in report["metrics"]]
     widths = [max(len(r[i]) for r in rows) for i in range(1, 4)]
-    labels = dict(GROUPS)
+    labels = dict(GROUPS + (("duckdb", "DuckDB"),))
     group = None
     for g, mark, label, value, detail in rows:
         if g != group:

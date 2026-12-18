@@ -444,6 +444,18 @@ class TestCaptureProtocol(unittest.TestCase):
             except ConnectorError as exc:
                 return job, procs, exc
 
+    def test_empty_output_error_uses_capture_engine_and_mode(self):
+        import sys
+        job = LiveJob(payload(mode='analyze'))
+        job._capture_version, job._capture_maria = '11.8.10-MariaDB', True
+        conn = MagicMock()
+        conn._build_argv.return_value = [sys.executable, '-c',
+            "import sys; sys.stderr.write('ERROR 7501 (HY000): [DuckDB] Parser Error'); sys.exit(1)", 'x', 'y']
+        with self.assertRaises(ConnectorError) as caught:
+            job._run_script_isolated(conn, 'SELECT 1;', 'mk', dict(os.environ), None)
+        self.assertIn('MySQL client failed:', str(caught.exception))
+        self.assertNotIn('AliSQL sends', str(caught.exception))
+
     def test_script_output_over_the_byte_limit_is_refused_and_reaped(self):
         flood = "import sys\nwhile True: sys.stdout.buffer.write(b'x' * 4096)"
         with patch('myflames.live.MAX_STDOUT_BYTES', 100000):

@@ -1,0 +1,186 @@
+run_in_duckdb('EXPLAIN (ANALYZE, FORMAT JSON) SELECT kind, COUNT(*) AS n, AVG(value) AS avg_value FROM "duck_lab"."events" GROUP BY kind')
+explain_key	explain_value	
+VARCHAR	VARCHAR	
+[ Rows: 1]
+analyzed_plan	{
+    "io": {
+        "total_bytes_read": 0,
+        "total_bytes_written": 0,
+        "total_read_operations": 0,
+        "total_read_time": 0.0,
+        "total_write_operations": 0,
+        "total_write_time": 0.0
+    },
+    "operator": [
+        {
+            "extra_info": {},
+            "intermediate_rows": 0,
+            "intermediate_size_bytes": 0,
+            "name": "RESULT_COLLECTOR",
+            "timing": 0.0,
+            "type": "RESULT_COLLECTOR",
+            "children": [
+                {
+                    "extra_info": {},
+                    "intermediate_rows": 0,
+                    "intermediate_size_bytes": 0,
+                    "name": "EXPLAIN_ANALYZE",
+                    "timing": 5.41e-7,
+                    "type": "EXPLAIN_ANALYZE",
+                    "children": [
+                        {
+                            "extra_info": {
+                                "Projections": [
+                                    "#1",
+                                    "#2",
+                                    "\"/\"(#3, CAST(#2 AS DOUBLE))"
+                                ],
+                                "Estimated Cardinality": "100000"
+                            },
+                            "intermediate_rows": 4,
+                            "intermediate_size_bytes": 128,
+                            "name": "PROJECTION",
+                            "timing": 0.000080584,
+                            "type": "PROJECTION",
+                            "children": [
+                                {
+                                    "extra_info": {
+                                        "Groups": "#0",
+                                        "Aggregates": [
+                                            "__collated_group",
+                                            "count_star()",
+                                            "sum(#2)"
+                                        ],
+                                        "Estimated Cardinality": "100000"
+                                    },
+                                    "intermediate_rows": 4,
+                                    "intermediate_size_bytes": 192,
+                                    "name": "HASH_GROUP_BY",
+                                    "timing": 0.0032490819999999995,
+                                    "type": "HASH_GROUP_BY",
+                                    "children": [
+                                        {
+                                            "extra_info": {
+                                                "Projections": [
+                                                    "kind",
+                                                    "kind",
+                                                    "value"
+                                                ],
+                                                "Estimated Cardinality": "200000"
+                                            },
+                                            "intermediate_rows": 200000,
+                                            "intermediate_size_bytes": 8049664,
+                                            "name": "PROJECTION",
+                                            "timing": 0.00015650400000000007,
+                                            "type": "PROJECTION",
+                                            "children": [
+                                                {
+                                                    "extra_info": {
+                                                        "Table": "__duckdb.duck_lab.events",
+                                                        "Type": "Sequential Scan",
+                                                        "Projections": [
+                                                            "kind",
+                                                            "value"
+                                                        ],
+                                                        "Estimated Cardinality": "200000"
+                                                    },
+                                                    "intermediate_rows": 200000,
+                                                    "intermediate_size_bytes": 4824832,
+                                                    "name": "SEQ_SCAN",
+                                                    "row_groups_scanned": 2,
+                                                    "rows_scanned": 200000,
+                                                    "timing": 0.00037270400000000007,
+                                                    "total_row_groups_to_scan": 2,
+                                                    "type": "TABLE_SCAN"
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "optimizer": {
+        "aggregate_function_rewriter": 0.000167625,
+        "aggregate_reuse": 0.000004875,
+        "build_side_probe_side": 0.000001667,
+        "column_lifetime": 0.000003542,
+        "common_aggregate": 0.0000065,
+        "common_subexpressions": 0.000003833,
+        "common_subplan": 0.000022,
+        "cte_filter_pusher": 0.000001,
+        "cte_inlining": 7.09e-7,
+        "deliminator": 0.000001709,
+        "duplicate_groups": 0.000006042,
+        "empty_result_pullup": 4.58e-7,
+        "expression_rewriter": 0.000016625,
+        "extension": 0.000002667,
+        "filter_pullup": 8.75e-7,
+        "filter_pushdown": 0.000009,
+        "grouping_sets": 6.66e-7,
+        "in_clause": 0.000001083,
+        "join_elimination": 0.00000825,
+        "join_filter_pushdown": 0.000001292,
+        "join_order": 0.000049083,
+        "late_materialization": 7.91e-7,
+        "limit_pushdown": 4.59e-7,
+        "outer_join_simplification": 0.000004416,
+        "partial_aggregate_pushdown": 0.000001833,
+        "partitioned_execution": 0.000001166,
+        "projection_placement": 0.000030417,
+        "projection_pullup": 0.000025167,
+        "redundant_order_keys": 0.000003417,
+        "regex_range": 4.17e-7,
+        "reorder_filter": 8.33e-7,
+        "row_group_pruner": 6.67e-7,
+        "row_number_rewriter": 6.67e-7,
+        "sampling_pushdown": 2.92e-7,
+        "scalar_fn_pushdown": 4.58e-7,
+        "self_join_aggregate": 0.000001709,
+        "statistics_propagation": 0.000065417,
+        "top_n": 4.17e-7,
+        "top_n_window_elimination": 0.000003375,
+        "total_time": 0.000529084,
+        "type_pushdown": 8.75e-7,
+        "unnest_rewriter": 0.000001459,
+        "unused_columns": 0.000026916,
+        "window_self_join": 9.59e-7
+    },
+    "parser": {
+        "total_time": 0.000277959
+    },
+    "physical_planner": {
+        "column_binding": 0.00000325,
+        "create_plan": 0.000124083,
+        "resolve_types": 3.34e-7,
+        "total_time": 0.00014425
+    },
+    "planner": {
+        "binding_time": 0.000590958,
+        "total_time": 0.000664708
+    },
+    "query": {
+        "cpu_time": 0.0038594149999999997,
+        "sql": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT kind, COUNT(*) AS n, AVG(value) AS avg_value FROM \"duck_lab\".\"events\" GROUP BY kind",
+        "total_intermediate_rows": 400008,
+        "total_intermediate_size_bytes": 12874816,
+        "total_row_groups_scanned": 2,
+        "total_row_groups_to_scan": 2,
+        "total_rows_scanned": 200000,
+        "total_time": 0.003273083
+    },
+    "system": {
+        "blocked_thread_time": 0.000075,
+        "peak_buffer_memory": 9482144,
+        "peak_streaming_buffer_size": 0,
+        "peak_temp_dir_size": 0,
+        "total_bytes_spilled": 0,
+        "total_memory_allocated": 3670016
+    }
+}
+
+

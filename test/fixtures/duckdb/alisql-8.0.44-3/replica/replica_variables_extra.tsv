@@ -1,0 +1,6 @@
+Variable_name	Value
+gtid_mode	ON
+read_only	OFF
+replica_parallel_workers	0
+server_id	2
+super_read_only	OFF

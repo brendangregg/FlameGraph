@@ -982,7 +982,7 @@ print(json.dumps(build_sidecar(root, analyze_plan(root), source_type="file", eng
   await exportPlan("JSON");
   assert.equal(
     JSON.parse(await downloaded("comparison.json")).schema_version,
-    "compare-1.0",
+    "compare-1.1",
   );
   await exportPlan("HTML");
   assert.match(await downloaded("myflames-comparison.html"), /<!DOCTYPE html>/);

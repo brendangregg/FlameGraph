@@ -3,7 +3,7 @@ import { readReadiness, type Connection, type Readiness } from "./api";
 import { connectionKey } from "./binding";
 import { InfoPopover } from "./kit";
 import { relativeTime } from "./session";
-import { villageSQLLabel } from "./serverIdentity";
+import { namedProductLabel } from "./serverIdentity";
 import "./connections-readiness.css";
 
 const STORAGE = "myflames.connectionReadiness.v1";
@@ -108,7 +108,7 @@ export function copyReadiness(from: Connection, to: Connection) {
   persist();
 }
 export function readinessLine(f: Facts): string {
-  return [villageSQLLabel(f.version, f.server_base, f.product) || `${f.product} ${f.version}`, f.replica === true ? "replica" : f.replica === null ? "replica unknown" : "",
+  return [namedProductLabel(f.version, f.server_base, f.product) || `${f.product} ${f.version}`, f.replica === true ? "replica" : f.replica === null ? "replica unknown" : "",
     f.group_member === null ? "group unknown" : f.group_member ? "group member" : "",
     f.galera_member === null ? "Galera unknown" : f.galera_member ? "Galera member" : "",
     f.super_read_only ? "super read-only" : f.read_only ? "read-only" : "",

@@ -876,24 +876,35 @@ def _describe_shape(root, analysis, plan_summary):
     return verbs
 
 
-def _format_size_time(plan_summary):
+def _ms_text(time_ms):
+    """Human-friendly milliseconds, or None for no time."""
+    if time_ms >= 10:
+        return "{:.0f} ms".format(time_ms)
+    if time_ms >= 1:
+        return "{:.1f} ms".format(time_ms)
+    if time_ms > 0:
+        return "{:.2f} ms".format(time_ms)
+    return None
+
+
+def _format_size_time(plan_summary, wall_ms=None, cpu_summed=False):
     """Format '<examined/sent rows> in <time>' using human-friendly units.
 
     A measurement the plan does not carry is null in ``plan_summary`` and
-    reads "not measured", never as zero rows or zero time.
+    reads "not measured", never as zero rows or zero time. DuckDB plans
+    (*cpu_summed*) report CPU time summed over threads, with the wall time
+    beside it when DuckDB reported one.
     """
     time_ms = plan_summary.get("total_time_ms") or 0
     rows_sent = plan_summary.get("rows_sent")
     rows_examined = plan_summary.get("rows_examined_estimate")
 
-    if time_ms >= 10:
-        time_str = "{:.0f} ms".format(time_ms)
-    elif time_ms >= 1:
-        time_str = "{:.1f} ms".format(time_ms)
-    elif time_ms > 0:
-        time_str = "{:.2f} ms".format(time_ms)
-    else:
-        time_str = None
+    time_str = _ms_text(time_ms)
+    if time_str and cpu_summed:
+        time_str += " of CPU time summed over threads"
+        wall = _ms_text(wall_ms) if isinstance(wall_ms, (int, float)) else None
+        if wall:
+            time_str += " ({} wall time)".format(wall)
 
     suffix = ""
     if rows_sent is None:
@@ -942,7 +953,8 @@ def generate_executive_summary(root, analysis, plan_summary=None):
         plan_summary = _compute_plan_summary_local(root)
 
     verbs = _describe_shape(root, analysis, plan_summary)
-    size_time = _format_size_time(plan_summary)
+    duckdb = root.get("engine") == "duckdb"
+    size_time = _format_size_time(plan_summary, root.get("duckdb_wall_ms") if duckdb else None, duckdb)
 
     if len(verbs) == 1:
         shape = verbs[0]

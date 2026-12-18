@@ -1,0 +1,12 @@
+# AliSQL 8.0.44 (MySQL 8.0 fork with the DuckDB engine), from the release tarball.
+# Amazon Linux 2 matches the release build (el7 era: OpenSSL 1.0 sonames, ncurses 5, glibc 2.26).
+FROM amazonlinux:2
+RUN yum install -y libaio numactl-libs ncurses-compat-libs openssl11-libs openssl-libs libstdc++ tzdata shadow-utils hostname procps-ng \
+ && yum clean all && useradd -r -u 999 -M -s /sbin/nologin mysql
+ADD alisql.tar.xz /opt/
+RUN mv /opt/alisql-8.0.44-3-linux-glibc2.17-aarch64 /opt/alisql && mkdir -p /var/lib/mysql /etc/alisql && chown -R mysql:mysql /var/lib/mysql
+ENV PATH=/opt/alisql/bin:$PATH
+COPY alisql-entrypoint.sh /usr/local/bin/alisql-entrypoint.sh
+RUN chmod +x /usr/local/bin/alisql-entrypoint.sh
+EXPOSE 3306
+ENTRYPOINT ["/usr/local/bin/alisql-entrypoint.sh"]

@@ -608,12 +608,18 @@ class TestRules(unittest.TestCase):
         """summary.engines counts every table read per engine (the Full
         analysis report's storage engine family), with no extra statement."""
         rows = [table('a'), table('b', data=1000, index=24), table('m', engine='MyISAM', data=100),
-                table('x', engine='Aria', data=None, index=None)]
+                table('x', engine='Aria', data=None, index=None),
+                table('y', engine='Aria', data=512, index=0),
+                table('z', engine='MEMORY', data=0, index=0)]
         report = schema_health.compute_tables(server(), raw(rows))
         self.assertEqual(report['summary']['engines'], [
+            {'engine': 'Aria', 'tables': 2, 'bytes': None},
             {'engine': 'InnoDB', 'tables': 2, 'bytes': 16384 + 1024},
-            {'engine': 'Aria', 'tables': 1, 'bytes': 0},
+            {'engine': 'MEMORY', 'tables': 1, 'bytes': 0},
             {'engine': 'MyISAM', 'tables': 1, 'bytes': 100}])
+        # Unknown size makes the engine total None regardless of table order.
+        reversed_report = schema_health.compute_tables(server(), raw(list(reversed(rows))))
+        self.assertEqual(reversed_report['summary']['engines'], report['summary']['engines'])
         self.assertEqual(sum(e['tables'] for e in report['summary']['engines']), report['summary']['tables'])
         self.assertEqual(schema_health.compute_tables(server(), raw([]))['summary']['engines'], [])
 

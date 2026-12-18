@@ -1,0 +1,61 @@
+RESULT
+explain_key	explain_value	
+VARCHAR	VARCHAR	
+[ Rows: 1]
+physical_plan	[
+    {
+        "name": "PROJECTION",
+        "children": [
+            {
+                "name": "HASH_GROUP_BY",
+                "children": [
+                    {
+                        "name": "PROJECTION",
+                        "children": [
+                            {
+                                "name": "SEQ_SCAN",
+                                "children": [],
+                                "extra_info": {
+                                    "Table": "duckdb.duck_lab.events",
+                                    "Type": "Sequential Scan",
+                                    "Projections": [
+                                        "kind",
+                                        "value"
+                                    ],
+                                    "Estimated Cardinality": "200000"
+                                }
+                            }
+                        ],
+                        "extra_info": {
+                            "Projections": [
+                                "lower(strip_accents(kind))",
+                                "kind",
+                                "value"
+                            ],
+                            "Estimated Cardinality": "200000"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Groups": "#0",
+                    "Aggregates": [
+                        "__collated_group",
+                        "count_star()",
+                        "avg(#2)"
+                    ],
+                    "Estimated Cardinality": "100000"
+                }
+            }
+        ],
+        "extra_info": {
+            "Projections": [
+                "kind",
+                "n",
+                "avg_value"
+            ],
+            "Estimated Cardinality": "100000"
+        }
+    }
+]
+
+

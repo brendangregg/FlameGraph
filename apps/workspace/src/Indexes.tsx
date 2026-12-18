@@ -278,9 +278,10 @@ export function IndexesView({
   const [list, setList] = useState<List>("all");
   const reviewedSqlRef = useRef<ReturnType<typeof useReviewedSql>>(null);
 
-  const getIndexRowContextMenu = (schema: string, table: string, index: string, visible: boolean | undefined, actionBlockedReason: string | undefined, copy: (text: string, msg?: string) => Promise<void>) => {
+  const getIndexRowContextMenu = (schema: string, table: string, index: string, visible: boolean | undefined, actionBlockedReason: string | undefined, rowEngine: string | undefined, copy: (text: string, msg?: string) => Promise<void>) => {
     const runner = reviewedSqlRef.current;
     const isMaria = (report?.engine || "").toLowerCase() === "mariadb";
+    const isDuckdb = (rowEngine || "").trim().toUpperCase() === "DUCKDB";
     const canInvisible = supportsInvisibleIndexes(report?.engine || "", report?.server_version);
     const isPrimary = index.toUpperCase() === "PRIMARY";
 
@@ -315,22 +316,26 @@ export function IndexesView({
             },
           ]
         : []),
-      {
-        label: "Update index statistics (Analyze)…",
-        icon: "statements",
-        disabled: runner?.blocked,
-        onClick: () => {
-          runner?.start(tableMaintenanceSql("ANALYZE", schema, table), `Analyze statistics for ${table}`);
-        },
-      },
-      {
-        label: "Rebuild index / table (Optimize)…",
-        icon: "optimize",
-        disabled: runner?.blocked,
-        onClick: () => {
-          runner?.start(tableMaintenanceSql("OPTIMIZE", schema, table), `Optimize ${table} (rebuild index)`);
-        },
-      },
+      ...(!isDuckdb
+        ? [
+            {
+              label: "Update index statistics (Analyze)…",
+              icon: "statements",
+              disabled: runner?.blocked,
+              onClick: () => {
+                runner?.start(tableMaintenanceSql("ANALYZE", schema, table), `Analyze statistics for ${table}`);
+              },
+            },
+            {
+              label: "Rebuild index / table (Optimize)…",
+              icon: "optimize",
+              disabled: runner?.blocked,
+              onClick: () => {
+                runner?.start(tableMaintenanceSql("OPTIMIZE", schema, table), `Optimize ${table} (rebuild index)`);
+              },
+            },
+          ]
+        : []),
       { divider: true as const },
       {
         label: "Show full scan queries on this table",
@@ -901,6 +906,9 @@ export function IndexesView({
             <h3 id="indexes-list-h" className="visually-hidden">
               Index lists
             </h3>
+            {(report.available ? report.notes : report.notes.slice(1)).filter(n => /DuckDB/i.test(n)).map((note, i) => (
+              <p key={i} className="hint" role="note">{note}</p>
+            ))}
             {!available && (list === "unused" || list === "scans") && (
               <PrerequisiteGate action={<InstrumentsLink row={report.performance_schema ? "group:wait/io/table" : "ps"} />}>
                 {report.notes[0] || "Index usage is not available on this server."}
@@ -933,7 +941,7 @@ export function IndexesView({
                       filters={listFilters}
                       rowKey={r=>`index:${r.schema}.${r.table}.${r.index}`} selection={selection} defaultSort={{key:"table",dir:"asc"}}
                       rowAttrs={r=>({"data-index":`${r.table}.${r.index}`})} exportContext={exportContext} resetKey={resetKey}
-                      rowContextMenu={(r, { copy }) => getIndexRowContextMenu(r.schema, r.table, r.index, r.visible, r.action_blocked_reason, copy)}
+                      rowContextMenu={(r, { copy }) => getIndexRowContextMenu(r.schema, r.table, r.index, r.visible, r.action_blocked_reason, r.engine, copy)}
                       exportColumns={[{label:"Database",value:r=>r.schema},{label:"Table",value:r=>r.table},{label:"Index",value:r=>r.index},{label:"Columns",value:r=>r.columns},{label:"Type",value:r=>r.type},{label:"Unique",value:r=>r.unique?"Yes":"No"},{label:"Optimizer",value:r=>r.visible?"Visible":report.engine==="mariadb"?"Ignored":"Invisible"}]}
                       empty="No indexes match these filters." />
                   )}
@@ -950,7 +958,7 @@ export function IndexesView({
                       rowAction={indexRowAction}
                       selection={selection}
                       rowAttrs={(u) => ({ "data-index": `${u.table}.${u.index}` })}
-                      rowContextMenu={(u, { copy }) => getIndexRowContextMenu(u.schema, u.table, u.index, u.visible, u.action_blocked_reason, copy)}
+                      rowContextMenu={(u, { copy }) => getIndexRowContextMenu(u.schema, u.table, u.index, u.visible, u.action_blocked_reason, undefined, copy)}
                       empty={`No unused indexes in ${scope}.`}
                     />
                   )}
@@ -967,7 +975,7 @@ export function IndexesView({
                       rowAction={indexRowAction}
                       selection={selection}
                       rowAttrs={(r) => ({ "data-index": `${r.table}.${r.index}` })}
-                      rowContextMenu={(r, { copy }) => getIndexRowContextMenu(r.schema, r.table, r.index, r.visible, r.action_blocked_reason, copy)}
+                      rowContextMenu={(r, { copy }) => getIndexRowContextMenu(r.schema, r.table, r.index, r.visible, r.action_blocked_reason, undefined, copy)}
                       empty={`No redundant indexes in ${scope}.`}
                     />
                   )}

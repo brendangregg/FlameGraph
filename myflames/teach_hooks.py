@@ -328,7 +328,7 @@ def build_teach_hooks(root, query_sql=None, variables=None, stats=None):
         variables["_collected_stats"] = stats
     hooks = []
     seen_folded = set()
-    if not root:
+    if not root or (isinstance(root, dict) and root.get("engine") == "duckdb"):
         return hooks
     for node in flatten_nodes(root):
         lesson = _classify_lesson(node)

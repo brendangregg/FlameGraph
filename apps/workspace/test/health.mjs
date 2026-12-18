@@ -1012,6 +1012,38 @@ try {
   assert.equal(await page.$(`${view} .verdict-was`), null);
   assert.equal(await page.$(`${view} [data-baseline-summary]`), null);
 
+  // DuckDB group tiles format "bytes" as binary sizes and show detail text when value is null.
+  const duckdbReport = structuredClone(mysql);
+  duckdbReport.taken_at = "2026-10-14T16:47:25.574713+00:00";
+  duckdbReport.groups.push({ key: "duckdb", label: "DuckDB" });
+  duckdbReport.metrics.push(
+    {
+      key: "duckdb_memory_limit", group: "duckdb", label: "Memory limit", explain: "DuckDB setting duckdb_memory_limit.",
+      unit: "bytes", value: 1073741824, delta: null, rate: null, max: null, status: "info",
+      why: "No threshold: compare with this server's usual values.", rule: null, detail: "1073741824",
+      link: null, learn: null, sources: ["duckdb_memory_limit"], inputs: {}, sparkline: false,
+    },
+    {
+      key: "duckdb_max_threads", group: "duckdb", label: "Threads", explain: "DuckDB setting duckdb_max_threads is 0: DuckDB chooses the number of threads.",
+      unit: "threads", value: null, delta: null, rate: null, max: null, status: "info",
+      why: "No threshold: compare with this server's usual values.", rule: null, detail: "0 (automatic)",
+      link: null, learn: null, sources: ["duckdb_max_threads"], inputs: {}, sparkline: false,
+    },
+    {
+      key: "duckdb_version", group: "duckdb", label: "DuckDB version: v2.0.1", explain: "DuckDB library version reported by the server.",
+      unit: "", value: null, delta: null, rate: null, max: null, status: "info",
+      why: "No threshold: compare with this server's usual values.", rule: null, detail: "v2.0.1",
+      link: null, learn: null, sources: ["Duckdb_version"], inputs: {}, sparkline: false,
+    },
+  );
+  duckdbReport.summary.info += 3;
+  state.queue.push({ status: 200, body: duckdbReport });
+  await h.refresh();
+  await page.waitForSelector(`${tile("duckdb_memory_limit")} .tile-value`);
+  assert.equal(await text(`${tile("duckdb_memory_limit")} .tile-value`), "1.0 GiB");
+  assert.equal(await text(`${tile("duckdb_max_threads")} .tile-value`), "0 (automatic)");
+  assert.equal(await text(`${tile("duckdb_version")} .tile-value`), "v2.0.1");
+
   // Session restore keeps the view, the interval and the inspector, never the report.
   await page.select(`${view} .health-window select`, "30");
   await h.select(diag("tmp_tables"));

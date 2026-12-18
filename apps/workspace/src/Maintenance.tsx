@@ -978,11 +978,11 @@ export function MaintenanceView({ connection, disabled, onBack, selection, secti
   const version = chosenVersion();
   // Newest first; the suggested target says so. Without a target list (still
   // reading, or it failed) the MySQL Shell version stays the one offer for
-  // upstream products only; VillageSQL has its own release series.
+  // upstream products only; VillageSQL and AliSQL have their own release series.
   const targetOptions: [string, string][] = targetReport && targetReport.targets.length
     ? [...targetReport.targets].reverse().map((t): [string, string] => [t.version,
       [t.version, t.path_label, shellBlocked(t) ? shellNeeds(t) : "", t.version === suggestedTarget ? "suggested" : ""].filter(Boolean).join(" · ")])
-    : targetReport?.server.engine === "mariadb" || (targetReport?.server || tools?.server)?.flavor === "villagesql"
+    : targetReport?.server.engine === "mariadb" || ["villagesql", "alisql"].includes((targetReport?.server || tools?.server)?.flavor || "")
       ? [] : versions.map((v): [string, string] => [v, v]);
   // Chosen tables come from the loaded list: one a reload no longer lists blocks the preflight.
   const dumpValid = !!directory.trim() && validInteger(threads, 1, 64) && (scope === "instance" || schemas.length > 0) && !unknownTables.length && !missingTables.length;

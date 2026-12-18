@@ -1,0 +1,160 @@
+EXPLAIN FROM DUCKDB
+logical_plan
+┌───────────────────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│        Expressions:       │
+│          product          │
+│             n             │
+│           total           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         AGGREGATE         │
+│    ────────────────────   │
+│      Groups: product      │
+│                           │
+│        Expressions:       │
+│        count_star()       │
+│         sum(value)        │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      COMPARISON_JOIN      │
+│    ────────────────────   │
+│      Join Type: INNER     │
+│                           ├──────────────┐
+│        Conditions:        │              │
+│(customer_id = customer_id)│              │
+└─────────────┬─────────────┘              │
+┌─────────────┴─────────────┐┌─────────────┴─────────────┐
+│          SEQ_SCAN         ││          SEQ_SCAN         │
+│    ────────────────────   ││    ────────────────────   │
+│           Table:          ││           Table:          │
+│   duckdb.duck_lab.events  ││ duckdb.duck_lab.sales_fact│
+│                           ││                           │
+│   Type: Sequential Scan   ││   Type: Sequential Scan   │
+└───────────────────────────┘└───────────────────────────┘
+logical_opt
+┌───────────────────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│        Expressions:       │
+│          product          │
+│             n             │
+│           total           │
+│                           │
+│        ~1,125 rows        │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│        Expressions:       │
+│__internal_decompress_integ│
+│     ral_integer(#0, 1)    │
+│             #1            │
+│             #2            │
+│                           │
+│        ~1,125 rows        │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         AGGREGATE         │
+│    ────────────────────   │
+│      Groups: product      │
+│                           │
+│        Expressions:       │
+│        count_star()       │
+│         sum(value)        │
+│                           │
+│        ~1,125 rows        │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│        Expressions:       │
+│             #0            │
+│__internal_compress_integra│
+│     l_utinyint(#1, 1)     │
+│                           │
+│      ~1,409,244 rows      │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      COMPARISON_JOIN      │
+│    ────────────────────   │
+│      Join Type: INNER     │
+│                           │
+│        Conditions:        ├──────────────┐
+│(customer_id = customer_id)│              │
+│                           │              │
+│      ~1,409,244 rows      │              │
+└─────────────┬─────────────┘              │
+┌─────────────┴─────────────┐┌─────────────┴─────────────┐
+│          SEQ_SCAN         ││          SEQ_SCAN         │
+│    ────────────────────   ││    ────────────────────   │
+│           Table:          ││           Table:          │
+│   duckdb.duck_lab.events  ││ duckdb.duck_lab.sales_fact│
+│                           ││                           │
+│   Type: Sequential Scan   ││   Type: Sequential Scan   │
+│                           ││                           │
+│       ~200,000 rows       ││        ~50,000 rows       │
+└───────────────────────────┘└───────────────────────────┘
+physical_plan
+┌───────────────────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│__internal_decompress_integ│
+│     ral_integer(#0, 1)    │
+│             #1            │
+│             #2            │
+│                           │
+│        ~1,125 rows        │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│   PERFECT_HASH_GROUP_BY   │
+│    ────────────────────   │
+│         Groups: #0        │
+│                           │
+│        Aggregates:        │
+│        count_star()       │
+│          sum(#1)          │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│          product          │
+│           value           │
+│                           │
+│      ~1,409,244 rows      │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│             #0            │
+│__internal_compress_integra│
+│     l_utinyint(#1, 1)     │
+│                           │
+│      ~1,409,244 rows      │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         HASH_JOIN         │
+│    ────────────────────   │
+│      Join Type: INNER     │
+│                           │
+│        Conditions:        ├──────────────┐
+│ customer_id = customer_id │              │
+│                           │              │
+│      ~1,409,244 rows      │              │
+└─────────────┬─────────────┘              │
+┌─────────────┴─────────────┐┌─────────────┴─────────────┐
+│          SEQ_SCAN         ││          SEQ_SCAN         │
+│    ────────────────────   ││    ────────────────────   │
+│           Table:          ││           Table:          │
+│   duckdb.duck_lab.events  ││ duckdb.duck_lab.sales_fact│
+│                           ││                           │
+│   Type: Sequential Scan   ││   Type: Sequential Scan   │
+│                           ││                           │
+│        Projections:       ││        Projections:       │
+│        customer_id        ││        customer_id        │
+│           value           ││          product          │
+│                           ││                           │
+│       ~200,000 rows       ││        ~50,000 rows       │
+└───────────────────────────┘└───────────────────────────┘
+

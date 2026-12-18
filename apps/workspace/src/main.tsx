@@ -15,6 +15,7 @@ import {
   type Analysis,
   type Bundle,
   type Capture,
+  type CaptureOrigin,
   type CatalogObject,
   type Comparison,
   type GroupConnection,
@@ -1154,6 +1155,12 @@ function App() {
       })
       .finally(() => setReady(true));
   }, []);
+  // Page memory only: imported files cannot choose a server or retain credentials.
+  const captureOrigins = useRef(new Map<string, CaptureOrigin>());
+  useEffect(() => {
+    const ids = new Set(plans.map(plan => plan.id));
+    for (const id of captureOrigins.current.keys()) if (!ids.has(id)) captureOrigins.current.delete(id);
+  }, [plans]);
   const analyze = async (raw: string, capture?: Capture, signal?: AbortSignal) =>
     api<
       Pick<Plan, "analysis" | "operators" | "query" | "teach_hooks" | "capture">
@@ -1167,7 +1174,7 @@ function App() {
     raw: string,
     planName: string,
     capture?: Capture,
-    options: { open?: boolean; wait?: boolean; cancelled?: () => boolean; origin?: "sample"; signal?: AbortSignal } = {},
+    options: { captureOrigin?: CaptureOrigin; open?: boolean; wait?: boolean; cancelled?: () => boolean; origin?: "sample"; signal?: AbortSignal } = {},
   ): Promise<Plan | undefined> {
     if (importLock.current) {
       if (!options.wait) return undefined;
@@ -1191,6 +1198,7 @@ function App() {
         origin: options.origin,
         capture: result.capture || undefined,
       };
+      if (options.captureOrigin) captureOrigins.current.set(plan.id, options.captureOrigin);
       const hasOtherPlan = plansInUse.current.length > 0;
       setPlans((ps) => [...ps, plan]);
       setBeforeId((id) => id || plan.id);
@@ -1214,8 +1222,8 @@ function App() {
     }
   }
   const capture = useCallback(
-    (result: Capture, planName: string, options?: { open?: boolean; cancelled?: () => boolean }) =>
-      importPlan(result.raw, planName, result, { ...options, wait: true }),
+    (result: Capture, planName: string, options?: { open?: boolean; cancelled?: () => boolean; origin?: CaptureOrigin }) =>
+      importPlan(result.raw, planName, result, { open: options?.open, cancelled: options?.cancelled, captureOrigin: options?.origin, wait: true }),
     [],
   );
   const openPlan = useCallback((id: string) => {
@@ -2948,13 +2956,22 @@ function App() {
     },
     [],
   );
+  const activeCaptureOrigin = active ? captureOrigins.current.get(active.id) : undefined;
+  const captureConnections = [request, ...(groupActive?.members.flatMap(member => {
+    const via = memberRequest(member.profile_id);
+    return via ? [via] : [];
+  }) || [])];
+  const activeCaptureConnection = activeCaptureOrigin
+    ? captureConnections.find(via => connectionKey(via) === activeCaptureOrigin.key) : undefined;
+  const duckdbTarget = activeCaptureConnection && activeCaptureOrigin && active?.capture
+    ? { connection: { ...activeCaptureConnection, database: activeCaptureOrigin.schema }, schema: activeCaptureOrigin.schema, query: active.capture.query } : null;
   const showPlan = useCallback(
     (c: Capture, planName: string) => capture(c, planName),
     [capture],
   );
   const addPlan = useCallback(
-    (c: Capture, planName: string, cancelled?: () => boolean) =>
-      capture(c, planName, { open: false, cancelled }),
+    (c: Capture, planName: string, cancelled?: () => boolean, origin?: CaptureOrigin) =>
+      capture(c, planName, { open: false, cancelled, origin }),
     [capture],
   );
   const openImport = async () => {
@@ -3563,9 +3580,10 @@ function App() {
                   }
                 }}
                 onCapture={capture}
+                onImportPlan={(raw) => importPlan(raw, "DuckDB plan", undefined, { wait: true })}
                 onCompareCaptures={async (before, after) => {
-                  const left = await capture(before.capture, before.name, { open: false });
-                  const right = await capture(after.capture, after.name, { open: false });
+                  const left = await capture(before.capture, before.name, { open: false, origin: before.origin });
+                  const right = await capture(after.capture, after.name, { open: false, origin: after.origin });
                   if (left && right) { setBeforeId(left.id); setAfterId(right.id); setMode("compare"); }
                 }}
                 onOpenTable={openServerTable}
@@ -3858,6 +3876,8 @@ function App() {
           )}
           {(mode === "inspect" || mode === "compare") && (
             <PlanScreen
+              duckdbTarget={duckdbTarget}
+              onOpenSql={(sql, options) => { setMode("query"); withLab(lab => lab.openSql(sql, options)); }}
               {...{
                   ready, mode, active, openPlan, plans, openImport, setMode, exportJson,
                   hideLiterals, setHideLiterals, exporting, exportHtml, sampleAction,

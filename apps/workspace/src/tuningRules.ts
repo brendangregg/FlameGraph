@@ -33,7 +33,7 @@
  * Ma/ = mariadb-server 13.0 trunk (tags named where older).
  */
 
-import { villageSQLLabel } from "./serverIdentity";
+import { namedProductLabel } from "./serverIdentity";
 import type {
   AnalysisFinding,
   AnalysisReport,
@@ -1638,7 +1638,7 @@ function fence(text: string, lang = "sql"): string[] {
 const CREDIT = "Made with myflames. Inspired by Brendan Gregg's FlameGraph and Tanel Poder's SQL Plan FlameGraphs.";
 
 function serverText(r: TuningReport): string {
-  return villageSQLLabel(r.server.version, r.server.server_base, r.server.product)
+  return namedProductLabel(r.server.version, r.server.server_base, r.server.product)
     || `${r.server.product || (r.server.engine === "mariadb" ? "MariaDB" : "MySQL")} ${r.server.version || ""}`.trim();
 }
 function scoreText(r: TuningReport): string {

@@ -1,0 +1,234 @@
+run_in_duckdb('EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS total FROM "duck_lab"."events" e JOIN "duck_lab"."sales_fact" s ON s.customer_id = e.customer_id GROUP BY s.product')
+explain_key	explain_value	
+VARCHAR	VARCHAR	
+[ Rows: 1]
+analyzed_plan	{
+    "io": {
+        "total_bytes_read": 0,
+        "total_bytes_written": 0,
+        "total_read_operations": 0,
+        "total_read_time": 0.0,
+        "total_write_operations": 0,
+        "total_write_time": 0.0
+    },
+    "operator": [
+        {
+            "extra_info": {},
+            "intermediate_rows": 0,
+            "intermediate_size_bytes": 0,
+            "name": "RESULT_COLLECTOR",
+            "timing": 0.0,
+            "type": "RESULT_COLLECTOR",
+            "children": [
+                {
+                    "extra_info": {},
+                    "intermediate_rows": 0,
+                    "intermediate_size_bytes": 0,
+                    "name": "EXPLAIN_ANALYZE",
+                    "timing": 1.25e-7,
+                    "type": "EXPLAIN_ANALYZE",
+                    "children": [
+                        {
+                            "extra_info": {
+                                "Projections": [
+                                    "CAST(#0 AS INTEGER)",
+                                    "#1",
+                                    "#2"
+                                ],
+                                "Estimated Cardinality": "223"
+                            },
+                            "intermediate_rows": 200,
+                            "intermediate_size_bytes": 4000,
+                            "name": "PROJECTION",
+                            "timing": 0.000002917,
+                            "type": "PROJECTION",
+                            "children": [
+                                {
+                                    "extra_info": {
+                                        "Groups": "#0",
+                                        "Aggregates": [
+                                            "count_star()",
+                                            "sum(#1)"
+                                        ],
+                                        "Estimated Cardinality": "223"
+                                    },
+                                    "intermediate_rows": 200,
+                                    "intermediate_size_bytes": 3400,
+                                    "name": "PERFECT_HASH_GROUP_BY",
+                                    "timing": 0.007463632000000045,
+                                    "type": "PERFECT_HASH_GROUP_BY",
+                                    "children": [
+                                        {
+                                            "extra_info": {
+                                                "Projections": [
+                                                    "product",
+                                                    "value"
+                                                ],
+                                                "Estimated Cardinality": "1511487"
+                                            },
+                                            "intermediate_rows": 2000000,
+                                            "intermediate_size_bytes": 18000000,
+                                            "name": "PROJECTION",
+                                            "timing": 0.00007192199999999993,
+                                            "type": "PROJECTION",
+                                            "children": [
+                                                {
+                                                    "extra_info": {
+                                                        "Projections": [
+                                                            "#0",
+                                                            "CAST(#1 AS UTINYINT)"
+                                                        ],
+                                                        "Estimated Cardinality": "1511487"
+                                                    },
+                                                    "intermediate_rows": 2000000,
+                                                    "intermediate_size_bytes": 18000000,
+                                                    "name": "PROJECTION",
+                                                    "timing": 0.0003766199999999998,
+                                                    "type": "PROJECTION",
+                                                    "children": [
+                                                        {
+                                                            "extra_info": {
+                                                                "Join Type": "INNER",
+                                                                "Conditions": "customer_id = customer_id",
+                                                                "Estimated Cardinality": "1511487"
+                                                            },
+                                                            "intermediate_rows": 2000000,
+                                                            "intermediate_size_bytes": 24000000,
+                                                            "name": "HASH_JOIN",
+                                                            "timing": 0.008088095999999996,
+                                                            "type": "HASH_JOIN",
+                                                            "children": [
+                                                                {
+                                                                    "extra_info": {
+                                                                        "Table": "__duckdb.duck_lab.events",
+                                                                        "Type": "Sequential Scan",
+                                                                        "Projections": [
+                                                                            "customer_id",
+                                                                            "value"
+                                                                        ],
+                                                                        "Dynamic Filters": "optional: customer_id IN PRF(customer_id)",
+                                                                        "Estimated Cardinality": "200000"
+                                                                    },
+                                                                    "intermediate_rows": 200000,
+                                                                    "intermediate_size_bytes": 2400000,
+                                                                    "name": "SEQ_SCAN",
+                                                                    "row_groups_scanned": 2,
+                                                                    "rows_scanned": 200000,
+                                                                    "timing": 0.000407038,
+                                                                    "total_row_groups_to_scan": 2,
+                                                                    "type": "TABLE_SCAN"
+                                                                },
+                                                                {
+                                                                    "extra_info": {
+                                                                        "Table": "__duckdb.duck_lab.sales_fact",
+                                                                        "Type": "Sequential Scan",
+                                                                        "Projections": [
+                                                                            "customer_id",
+                                                                            "product"
+                                                                        ],
+                                                                        "Estimated Cardinality": "50000"
+                                                                    },
+                                                                    "intermediate_rows": 50000,
+                                                                    "intermediate_size_bytes": 400000,
+                                                                    "name": "SEQ_SCAN",
+                                                                    "row_groups_scanned": 1,
+                                                                    "rows_scanned": 50000,
+                                                                    "timing": 0.00014458300000000002,
+                                                                    "total_row_groups_to_scan": 1,
+                                                                    "type": "TABLE_SCAN"
+                                                                }
+                                                            ]
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "optimizer": {
+        "aggregate_function_rewriter": 0.000006375,
+        "aggregate_reuse": 0.0000055,
+        "build_side_probe_side": 0.000027334,
+        "column_lifetime": 0.000010709,
+        "common_aggregate": 0.000002208,
+        "common_subexpressions": 0.000002042,
+        "common_subplan": 0.000058584,
+        "cte_filter_pusher": 8.33e-7,
+        "cte_inlining": 7.91e-7,
+        "deliminator": 0.000001376,
+        "duplicate_groups": 0.000002375,
+        "empty_result_pullup": 6.25e-7,
+        "expression_rewriter": 0.00000825,
+        "extension": 0.000002583,
+        "filter_pullup": 0.000001375,
+        "filter_pushdown": 0.000025834,
+        "grouping_sets": 4.58e-7,
+        "in_clause": 6.66e-7,
+        "join_elimination": 0.000006208,
+        "join_filter_pushdown": 0.000058583,
+        "join_order": 0.000093584,
+        "late_materialization": 0.000001,
+        "limit_pushdown": 7.08e-7,
+        "outer_join_simplification": 0.0000045,
+        "partial_aggregate_pushdown": 0.000007833,
+        "partitioned_execution": 0.000001167,
+        "projection_placement": 0.000020541,
+        "projection_pullup": 0.0000035,
+        "redundant_order_keys": 0.000003375,
+        "regex_range": 4.17e-7,
+        "reorder_filter": 0.000001042,
+        "row_group_pruner": 6.67e-7,
+        "row_number_rewriter": 7.08e-7,
+        "sampling_pushdown": 4.58e-7,
+        "scalar_fn_pushdown": 4.59e-7,
+        "self_join_aggregate": 0.0000015,
+        "statistics_propagation": 0.000160792,
+        "top_n": 4.58e-7,
+        "top_n_window_elimination": 0.000003917,
+        "total_time": 0.000597541,
+        "type_pushdown": 8.33e-7,
+        "unnest_rewriter": 0.000001167,
+        "unused_columns": 0.000010292,
+        "window_self_join": 9.17e-7
+    },
+    "parser": {
+        "total_time": 0.000233
+    },
+    "physical_planner": {
+        "column_binding": 0.000009458,
+        "create_plan": 0.000089334,
+        "resolve_types": 5.42e-7,
+        "total_time": 0.000112833
+    },
+    "planner": {
+        "binding_time": 0.000200792,
+        "total_time": 0.000268541
+    },
+    "query": {
+        "cpu_time": 0.01655493300000004,
+        "sql": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS total FROM \"duck_lab\".\"events\" e JOIN \"duck_lab\".\"sales_fact\" s ON s.customer_id = e.customer_id GROUP BY s.product",
+        "total_intermediate_rows": 6250400,
+        "total_intermediate_size_bytes": 62807400,
+        "total_row_groups_scanned": 3,
+        "total_row_groups_to_scan": 3,
+        "total_rows_scanned": 250000,
+        "total_time": 0.013329708
+    },
+    "system": {
+        "blocked_thread_time": 0.012044000000000001,
+        "peak_buffer_memory": 9216600,
+        "peak_streaming_buffer_size": 0,
+        "peak_temp_dir_size": 0,
+        "total_bytes_spilled": 0,
+        "total_memory_allocated": 4194304
+    }
+}
+
+

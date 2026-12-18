@@ -823,10 +823,556 @@ class LiveFixtureTests(unittest.TestCase):
                             self.assertEqual(result["algorithm"], "COPY", result["reason"])
 
 
+class DuckDBConversionTests(unittest.TestCase):
+    SOURCE_RE = r"^(?:(?:mariadb-server 11\.4|AliSQL) [a-z].+:\d+|lab: (?:MariaDB|AliSQL) \d.+)"
+
+    def predict(self, engine, body="id INT PRIMARY KEY", variables=None, options="", temporary=False,
+                alter="ENGINE=DuckDB", unread=False, extra_facts=None, version=None, expect_algorithm="auto"):
+        ddl = "CREATE %sTABLE t1 (%s) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 %s" % (
+            "TEMPORARY " if temporary else "", body, options)
+        facts = dict(FACTS[engine])
+        if extra_facts:
+            for key, value in extra_facts.items():
+                if value is None:
+                    facts.pop(key, None)
+                else:
+                    facts[key] = value
+        if not unread:
+            known = ({"duckdb_require_primary_key": "ON"} if engine == "mariadb" else
+                     {"duckdb_mode": "ON", "duckdb_require_primary_key": "ON"})
+            facts["duckdb_variables"] = dict(known, **(variables or {}))
+        ver = version or ("8.0.44-3" if engine == "mysql" else VERSIONS[engine])
+        result = aa.predict("ALTER TABLE t1 " + alter, ddl, engine, ver, facts)
+        if expect_algorithm == "auto":
+            expected = ("COPY" if engine == "mariadb" and not temporary and "PARTITION" not in options.upper()
+                        else None)
+        else:
+            expected = expect_algorithm
+        self.assertEqual(result["algorithm"], expected, result)
+        self.assertEqual(result["predicted"], expected is not None, result)
+        self.assertIn("duckdb", result)
+        for kind in ("blockers", "changes"):
+            for item in result["duckdb"][kind]:
+                self.assertEqual(set(item), {"code", "text", "source"})
+                self.assertRegex(item["source"], self.SOURCE_RE)
+        return result
+
+    def codes(self, result, kind="blockers"):
+        return {item["code"] for item in result["duckdb"][kind]}
+
+    def test_unknown_variables_need_read_and_assume_defaults(self):
+        for engine in BOTH:
+            expected_note = (
+                "If duckdb_require_primary_key is ON (the default; this server's setting was not read), "
+                "DuckDB refuses this table: " +
+                ("it has no primary key." if engine == "mariadb" else "it has no primary key or NOT NULL unique key.")
+            )
+            for facts in ({}, {"duckdb_variables": None}):
+                with self.subTest(engine=engine, facts=facts):
+                    result = aa.predict("ALTER TABLE t1 ENGINE=dUcKdB", small(engine),
+                                        engine, VERSIONS[engine], facts)
+                    self.assertEqual(result["algorithm"], "COPY")
+                    self.assertIn("duckdb_variables", result["needs"])
+                    self.assertEqual(self.codes(result), set())
+                    self.assertIn(expected_note, result["notes"])
+                    notes = " ".join(result["notes"])
+                    for setting in ("duckdb_require_primary_key=ON", "duckdb_use_double_for_decimal=ON"):
+                        self.assertIn(setting, notes)
+                    if engine == "mysql":
+                        self.assertIn("duckdb_support_auto_increment=OFF", notes)
+                        self.assertIn("duckdb_convert_tables_with_generated_columns=ON", notes)
+                    self.assertIn("availability is unknown", notes)
+            # Partial variable reads where duckdb_require_primary_key is absent stay conditional too.
+            partial = {"duckdb_dml_in_batch": "ON"} if engine == "mariadb" else {"duckdb_mode": "ON"}
+            with self.subTest(engine=engine, partial=partial):
+                result = aa.predict("ALTER TABLE t1 ENGINE=DuckDB", small(engine),
+                                    engine, VERSIONS[engine], {"duckdb_variables": partial})
+                self.assertEqual(self.codes(result), set())
+                self.assertIn(expected_note, result["notes"])
+            # When duckdb_require_primary_key IS read as ON, the definite blocker stays.
+            read_on = dict(partial, duckdb_require_primary_key="ON")
+            with self.subTest(engine=engine, read_on=read_on):
+                result = aa.predict("ALTER TABLE t1 ENGINE=DuckDB", small(engine),
+                                    engine, VERSIONS[engine], {"duckdb_variables": read_on})
+                self.assertEqual(self.codes(result), {"primary_key"})
+                self.assertNotIn(expected_note, result["notes"])
+        # MariaDB with a NOT NULL unique key still has no primary key.
+        not_null_unique = small("mariadb", ", UNIQUE KEY u (k)")
+        mdb_unique = aa.predict("ALTER TABLE t1 ENGINE=DuckDB", not_null_unique, "mariadb", VERSIONS["mariadb"])
+        self.assertEqual(self.codes(mdb_unique), set())
+        self.assertTrue(any("it has no primary key." in n for n in mdb_unique["notes"]))
+        # AliSQL accepts a NOT NULL unique key, so no conditional primary-key note is needed.
+        ali_unique = aa.predict("ALTER TABLE t1 ENGINE=DuckDB", small("mysql", ", UNIQUE KEY u (k)"),
+                                "mysql", "8.0.44-3")
+        self.assertEqual(self.codes(ali_unique), set())
+        self.assertFalse(any("duckdb_require_primary_key is ON" in n for n in ali_unique["notes"]))
+
+    def test_unavailable_has_only_one_blocker(self):
+        for engine, variables in (("mariadb", {}), ("mariadb", {"unrelated": "ON"}),
+                                  ("mysql", {}), ("mysql", {"duckdb_mode": "NONE"}),
+                                  ("mysql", {"duckdb_mode": "OFF"})):
+            with self.subTest(engine=engine, variables=variables):
+                result = aa.predict("ALTER TABLE t1 ENGINE=DuckDB", small(engine), engine, VERSIONS[engine],
+                                    {"duckdb_variables": variables})
+                self.assertEqual(result["algorithm"], "COPY")
+                self.assertEqual(len(result["duckdb"]["blockers"]), 1)
+                self.assertEqual(self.codes(result), {"unavailable"})
+                self.assertEqual(result["duckdb"]["changes"], [])
+                self.assertNotIn("duckdb_variables", result["needs"])
+
+    def test_primary_and_unique_candidates(self):
+        cases = (("id INT", False), ("id INT PRIMARY KEY", True),
+                 ("id INT NOT NULL, UNIQUE KEY u(id)", True),
+                 ("id INT, UNIQUE KEY u(id)", False),
+                 ("id INT NOT NULL, v INT, UNIQUE KEY u(id,v)", False),
+                 ("id VARCHAR(20) NOT NULL, UNIQUE KEY u(id(5))", True))
+        for engine in BOTH:
+            for body, candidate in cases:
+                with self.subTest(engine=engine, body=body):
+                    result = self.predict(engine, body)
+                    has_pk = "PRIMARY KEY" in body
+                    self.assertEqual("primary_key" in self.codes(result),
+                                     not (has_pk or (engine == "mysql" and candidate)))
+                    result = self.predict(engine, body, {"duckdb_require_primary_key": "OFF"})
+                    self.assertNotIn("primary_key", self.codes(result))
+
+    def test_charsets_and_binary_types(self):
+        for engine in BOTH:
+            for charset in ("utf8", "utf8mb3", "utf8mb4", "ascii", "latin1", "ucs2", "utf16", "gbk"):
+                with self.subTest(engine=engine, charset=charset):
+                    result = self.predict(engine, "id INT PRIMARY KEY, v VARCHAR(20) CHARACTER SET " + charset)
+                    self.assertEqual("charset" in self.codes(result),
+                                     charset in ("ucs2", "utf16", "gbk") or
+                                     (charset == "latin1" and engine == "mariadb"))
+            result = self.predict(engine, "id INT PRIMARY KEY, b BLOB, vb VARBINARY(20), b2 BINARY(10)")
+            self.assertNotIn("charset", self.codes(result))
+            result = self.predict(engine, "id INT PRIMARY KEY, v TEXT", options="DEFAULT CHARSET=ucs2")
+            self.assertIn("charset", self.codes(result))
+
+    def test_temporary_partitioned_and_spatial_blockers(self):
+        for engine in BOTH:
+            with self.subTest(engine=engine):
+                self.assertEqual(self.codes(self.predict(engine, temporary=True)), {"temporary"})
+                result = self.predict(engine, options="/*!50100 PARTITION BY HASH(id) PARTITIONS 2 */")
+                # Lab: MariaDB 11.8.10 (plugin 2.0.1) refuses with ERROR 1572; AliSQL
+                # 8.0.44-3 converted a partitioned InnoDB table, so no blocker there.
+                self.assertEqual(self.codes(result), {"partitioned"} if engine == "mariadb" else set())
+            for spatial_type in sorted(aa._GEOMETRY):
+                with self.subTest(engine=engine, spatial_type=spatial_type):
+                    self.assertEqual(self.codes(self.predict(engine, "id INT PRIMARY KEY, g " + spatial_type)),
+                                     {"geometry"})
+
+    def test_generated_columns(self):
+        for engine in BOTH:
+            for storage in ("VIRTUAL", "STORED"):
+                for enabled in ("ON", "OFF"):
+                    with self.subTest(engine=engine, storage=storage, enabled=enabled):
+                        result = self.predict(engine, "id INT PRIMARY KEY, g INT AS (id + 1) " + storage,
+                                              {"duckdb_convert_tables_with_generated_columns": enabled})
+                        blocked = engine == "mariadb" or enabled == "OFF"
+                        self.assertEqual("generated" in self.codes(result), blocked)
+                        self.assertEqual("stored_generated" in self.codes(result, "changes"),
+                                         not blocked and storage == "STORED")
+
+    def test_unread_generated_setting_is_a_conditional_note(self):
+        # AliSQL: the setting was not read, so the default (ON) is assumed and
+        # the refusal it would cause when OFF is stated as a condition.
+        for storage in ("VIRTUAL", "STORED"):
+            with self.subTest(storage=storage):
+                result = self.predict("mysql", "id INT PRIMARY KEY, g INT AS (id + 1) " + storage)
+                self.assertNotIn("generated", self.codes(result))
+                self.assertIn("If duckdb_convert_tables_with_generated_columns is OFF (this server's setting "
+                              "was not read), DuckDB refuses this table: Column `g` is generated.", result["notes"])
+                self.assertEqual("stored_generated" in self.codes(result, "changes"), storage == "STORED")
+        # A read setting never produces the conditional note.
+        for enabled in ("ON", "OFF"):
+            result = self.predict("mysql", "id INT PRIMARY KEY, g INT AS (id + 1) VIRTUAL",
+                                  {"duckdb_convert_tables_with_generated_columns": enabled})
+            self.assertFalse(any(n.startswith("If duckdb_convert_tables_with_generated_columns")
+                                 for n in result["notes"]))
+
+    def test_invisible_column_blocker_both_engines(self):
+        for engine, body, expected_source in (
+                ("mariadb", "id INT PRIMARY KEY, v INT INVISIBLE",
+                 "mariadb-server 11.4 storage/duckdb/convertor/ddl_convertor.cc:499-503"),
+                ("mysql", "id INT PRIMARY KEY, v INT INVISIBLE",
+                 "AliSQL storage/duckdb/ddl_convertor.cc:191-195"),
+                ("mysql", "my_row_id bigint unsigned NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */, "
+                          "v INT, PRIMARY KEY (my_row_id)",
+                 "AliSQL storage/duckdb/ddl_convertor.cc:191-195")):
+            with self.subTest(engine=engine, body=body):
+                result = self.predict(engine, body)
+                self.assertEqual(self.codes(result), {"invisible"})
+                self.assertEqual(result["duckdb"]["blockers"][0]["source"], expected_source)
+        for engine in BOTH:
+            expected_source = ("mariadb-server 11.4 storage/duckdb/convertor/ddl_convertor.cc:499-503"
+                               if engine == "mariadb" else "AliSQL storage/duckdb/ddl_convertor.cc:191-195")
+            alters = ["ADD COLUMN x INT INVISIBLE, ENGINE=DuckDB",
+                      "MODIFY COLUMN v INT INVISIBLE, ENGINE=DuckDB"]
+            if engine == "mysql":
+                alters.append("ALTER COLUMN v SET INVISIBLE, ENGINE=DuckDB")
+            for alter in alters:
+                with self.subTest(engine=engine, alter=alter):
+                    result = self.predict(engine, "id INT PRIMARY KEY, v INT", alter=alter)
+                    self.assertEqual(self.codes(result), {"invisible"})
+                    self.assertEqual(result["duckdb"]["blockers"][0]["source"], expected_source)
+            make_visible = ("MODIFY COLUMN v INT, ENGINE=DuckDB" if engine == "mariadb" else
+                            "ALTER COLUMN v SET VISIBLE, ENGINE=DuckDB")
+            with self.subTest(engine=engine, alter=make_visible):
+                result = self.predict(engine, "id INT PRIMARY KEY, v INT INVISIBLE", alter=make_visible)
+                self.assertNotIn("invisible", self.codes(result))
+
+    def test_alisql_functional_index(self):
+        result = self.predict("mysql", "id INT PRIMARY KEY, KEY f ((id + 1))")
+        self.assertEqual(self.codes(result), {"functional_index"})
+
+    def test_auto_increment(self):
+        for engine in BOTH:
+            for enabled in ("ON", "OFF"):
+                with self.subTest(engine=engine, enabled=enabled):
+                    result = self.predict(engine, "id INT PRIMARY KEY AUTO_INCREMENT",
+                                          {"duckdb_support_auto_increment": enabled})
+                    self.assertEqual("auto_increment" in self.codes(result), engine == "mariadb")
+                    self.assertEqual("auto_increment" in self.codes(result, "changes"),
+                                     engine == "mysql" and enabled == "OFF")
+                    if engine == "mysql" and enabled == "OFF":
+                        self.assertIn("does not restore", str(result["duckdb"]["changes"]))
+
+    def test_indexes_uniqueness_and_foreign_keys(self):
+        for engine in BOTH:
+            for index in ("KEY v_idx(v)", "UNIQUE KEY v_idx(v)"):
+                with self.subTest(engine=engine, index=index):
+                    result = self.predict(engine, "id INT PRIMARY KEY, v INT, " + index +
+                                          ", CONSTRAINT fk FOREIGN KEY (v) REFERENCES parent(id)")
+                    changes = {i["code"]: i for i in result["duckdb"]["changes"]}
+                    self.assertIn("uniqueness", changes)
+                    # MariaDB keeps the index unbuilt; AliSQL removes it (lab, 8.0.44-3).
+                    self.assertIn("indexes", changes)
+                    self.assertIn("not built" if engine == "mariadb" else "removed from the table definition",
+                                  changes["indexes"]["text"])
+                    if engine == "mariadb":
+                        self.assertEqual(self.codes(result), {"foreign_keys"})
+                        self.assertNotIn("foreign_keys", changes)
+                    else:
+                        self.assertEqual(self.codes(result), set())
+                        self.assertEqual(changes["foreign_keys"]["text"], "Foreign keys of this table are dropped.")
+                        self.assertEqual(changes["foreign_keys"]["source"], "lab: AliSQL 8.0.44-3")
+            result = self.predict(engine, "id INT", {"duckdb_require_primary_key": "OFF"})
+            self.assertEqual(result["duckdb"]["changes"], [])
+
+    def test_foreign_keys_lab_rules(self):
+        fk_body = "id INT PRIMARY KEY, v INT, KEY v_idx(v), CONSTRAINT fk FOREIGN KEY (v) REFERENCES parent(id)"
+        # MariaDB refuses conversion on a table with existing foreign keys even
+        # with DROP FOREIGN KEY in the same statement or foreign_key_checks=0.
+        for label, alter, extra in (
+                ("plain", "ENGINE=DuckDB", {}),
+                ("drop_same_stmt", "DROP FOREIGN KEY fk, ENGINE=DuckDB", {}),
+                ("fk_checks_off", "ENGINE=DuckDB", {"foreign_key_checks": False})):
+            with self.subTest(case=label):
+                result = self.predict("mariadb", fk_body, alter=alter, extra_facts=extra)
+                blockers = {i["code"]: i for i in result["duckdb"]["blockers"]}
+                self.assertIn("foreign_keys", blockers)
+                self.assertIn("Drop its foreign keys in a separate ALTER TABLE ... DROP FOREIGN KEY first",
+                              blockers["foreign_keys"]["text"])
+                self.assertEqual(blockers["foreign_keys"]["source"], "lab: MariaDB 11.8.10 plugin 2.0.1")
+                self.assertNotIn("foreign_keys", self.codes(result, "changes"))
+        # MariaDB refuses when another table's FK references this table; unread
+        # referenced_columns stays unknown with a note and requests the fact.
+        result = self.predict("mariadb", extra_facts={"referenced_columns": ["id"]})
+        blockers = {i["code"]: i for i in result["duckdb"]["blockers"]}
+        self.assertEqual(set(blockers), {"referenced_by_foreign_key"})
+        self.assertEqual(blockers["referenced_by_foreign_key"]["source"], "lab: MariaDB 11.8.10 plugin 2.0.1")
+        unread_refs = self.predict("mariadb", extra_facts={"referenced_columns": None})
+        self.assertEqual(self.codes(unread_refs), set())
+        self.assertIn("referenced_columns", unread_refs["needs"])
+        self.assertTrue(any("not checked" in n and "referenced" in n for n in unread_refs["notes"]))
+        # MariaDB ADD FOREIGN KEY on a table without existing FKs is a change.
+        added = self.predict("mariadb", "id INT PRIMARY KEY, v INT, KEY v_idx(v)",
+                             alter="ADD CONSTRAINT fk FOREIGN KEY (v) REFERENCES parent(id), ENGINE=DuckDB")
+        self.assertEqual(self.codes(added), set())
+        changes = {i["code"]: i for i in added["duckdb"]["changes"]}
+        self.assertIn("the foreign key is not created", changes["foreign_keys"]["text"])
+        self.assertEqual(changes["foreign_keys"]["source"], "lab: MariaDB 11.8.10 plugin 2.0.1")
+        # AliSQL allows referenced parents without requesting referenced_columns,
+        # and reports ADD FOREIGN KEY on a clean table as ignored.
+        for extra in ({"referenced_columns": ["id"]}, {"referenced_columns": None}):
+            ali_parent = self.predict("mysql", extra_facts=extra)
+            self.assertEqual(self.codes(ali_parent), set())
+            self.assertNotIn("referenced_columns", ali_parent["needs"])
+        ali_added = self.predict("mysql", "id INT PRIMARY KEY, v INT",
+                                 alter="ADD CONSTRAINT fk FOREIGN KEY (v) REFERENCES parent(id), ENGINE=DuckDB")
+        self.assertEqual(self.codes(ali_added), set())
+        self.assertIn("foreign_keys", self.codes(ali_added, "changes"))
+
+    def test_alisql_promotes_a_unique_candidate_and_removes_checks(self):
+        # Secondary indexes only: names indexes, not CHECK constraints.
+        result = self.predict("mysql", "id INT NOT NULL, v INT, UNIQUE KEY u_id(id), KEY v_idx(v)")
+        self.assertEqual(self.codes(result), set())
+        changes = {i["code"]: i["text"] for i in result["duckdb"]["changes"]}
+        self.assertIn("Unique key `u_id` becomes the PRIMARY KEY.", changes["primary_key_promoted"])
+        self.assertEqual(changes["indexes"], "Secondary and UNIQUE indexes are removed from the table definition.")
+        self.assertNotIn("CHECK", changes["indexes"])
+        # CHECK constraints only: names CHECK constraints, not indexes.
+        result = self.predict("mysql", "id INT PRIMARY KEY, a INT, CONSTRAINT c1 CHECK (a > 0)")
+        changes = {i["code"]: i["text"] for i in result["duckdb"]["changes"]}
+        self.assertEqual(changes["indexes"], "CHECK constraints are removed from the table definition.")
+        self.assertNotIn("indexes", changes["indexes"].lower())
+        # Both indexes and CHECK constraints: names both.
+        result = self.predict("mysql", "id INT PRIMARY KEY, a INT, KEY ka(a), CONSTRAINT c1 CHECK (a > 0)")
+        changes = {i["code"]: i["text"] for i in result["duckdb"]["changes"]}
+        self.assertEqual(changes["indexes"],
+                         "Secondary and UNIQUE indexes and CHECK constraints are removed from the table definition.")
+        # Neither: no removal change.
+        result = self.predict("mysql", "id INT PRIMARY KEY, a INT")
+        self.assertNotIn("indexes", self.codes(result, "changes"))
+        self.assertNotIn("primary_key_promoted", self.codes(result, "changes"))
+
+    def test_mariadb_collation_mapping_and_timestamp(self):
+        result = self.predict("mariadb", "id INT PRIMARY KEY, v VARCHAR(20), ts TIMESTAMP")
+        changes = {i["code"]: i["text"] for i in result["duckdb"]["changes"]}
+        self.assertIn("TIMESTAMPTZ", changes["timestamp"])
+        for mapping in ("utf8mb3, utf8mb4 and ascii", "_bin, _as_cs and _ai_cs to POSIX",
+                        "_ai_ci to NOCASE.NOACCENT", "_as_ci and _tolower_ci to NOCASE"):
+            self.assertIn(mapping, changes["collations"])
+        self.assertNotIn("non-UTF8", changes["collations"])
+        self.assertNotIn("latin1", changes["collations"])
+
+    def test_alisql_collation_mapping_and_timestamp(self):
+        result = self.predict("mysql", "id INT PRIMARY KEY, v VARCHAR(20), ts TIMESTAMP")
+        by_code = {i["code"]: i for i in result["duckdb"]["changes"]}
+        self.assertIn("TIMESTAMPTZ", by_code["timestamp"]["text"])
+        self.assertEqual(by_code["timestamp"]["source"], "AliSQL storage/duckdb/ddl_convertor.cc:317-318")
+        coll = by_code["collations"]
+        self.assertEqual(
+            coll["source"],
+            "AliSQL storage/duckdb/ddl_convertor.cc:361-367; AliSQL sql/duckdb/duckdb_charset_collation.cc:39-107",
+        )
+        for phrase in ("_bin and _as_cs become POSIX (binary)", "_ai_ci becomes NOCASE.NOACCENT",
+                       "_as_ci becomes NOCASE", "latin1 is stored as utf8mb4",
+                       "latin1_bin and latin1_general_cs compare as binary",
+                       "other latin1 collations ignore case", "Generated string columns get no collation"):
+            self.assertIn(phrase, coll["text"])
+        self.assertNotIn("_ai_cs", coll["text"])
+        # latin1 converts on AliSQL without a charset blocker and reports collations.
+        latin1 = self.predict("mysql", "id INT PRIMARY KEY, v VARCHAR(20) CHARACTER SET latin1")
+        self.assertNotIn("charset", self.codes(latin1))
+        self.assertIn("collations", self.codes(latin1, "changes"))
+        # Generated-only string columns get no COLLATE clause in AliSQL DDL.
+        gen_only = self.predict("mysql", "id INT PRIMARY KEY, g VARCHAR(20) AS (CAST(id AS CHAR)) VIRTUAL",
+                                {"duckdb_convert_tables_with_generated_columns": "ON"})
+        gen_coll = {i["code"]: i for i in gen_only["duckdb"]["changes"]}["collations"]
+        self.assertIn("no COLLATE", gen_coll["text"])
+        self.assertNotIn("NOCASE.NOACCENT", gen_coll["text"])
+        self.assertEqual(gen_coll["source"], "AliSQL storage/duckdb/ddl_convertor.cc:361-367")
+        # Binary-only string types and non-TIMESTAMP columns emit neither change.
+        binary = self.predict("mysql", "id INT PRIMARY KEY, b BLOB, vb VARBINARY(20), d DATETIME")
+        self.assertNotIn("collations", self.codes(binary, "changes"))
+        self.assertNotIn("timestamp", self.codes(binary, "changes"))
+
+    def test_decimal_threshold_and_setting(self):
+        for engine in BOTH:
+            for precision in (38, 39, 65):
+                for enabled in ("ON", "OFF"):
+                    with self.subTest(engine=engine, precision=precision, enabled=enabled):
+                        result = self.predict(engine, "id INT PRIMARY KEY, v DECIMAL(%d,10)" % precision,
+                                              {"duckdb_use_double_for_decimal": enabled})
+                        changes = [i for i in result["duckdb"]["changes"] if i["code"] == "decimal"]
+                        self.assertEqual(bool(changes), precision > 38)
+                        if changes:
+                            self.assertIn("to DOUBLE" if enabled == "ON" else "to DECIMAL(38,10)",
+                                          changes[0]["text"])
+        result = self.predict("mariadb", "id INT PRIMARY KEY, v DECIMAL(65,40)",
+                              {"duckdb_use_double_for_decimal": "OFF"})
+        self.assertIn("DECIMAL(38,38)", str(result["duckdb"]["changes"]))
+
+    def test_sequence_defaults_only_when_called(self):
+        for function in ("nextval", "lastval", "setval"):
+            with self.subTest(function=function):
+                args = "seq, 1" if function == "setval" else "seq"
+                result = self.predict("mariadb", "id INT PRIMARY KEY, v BIGINT DEFAULT (%s(%s))" %
+                                      (function, args))
+                self.assertIn("sequence_default", self.codes(result, "changes"))
+                self.assertIn("MariaDB supplies the value", str(result["duckdb"]["changes"]))
+        result = self.predict("mariadb", "id INT PRIMARY KEY, v VARCHAR(20) DEFAULT 'nextval(seq)'")
+        self.assertNotIn("sequence_default", self.codes(result, "changes"))
+
+    def test_on_update_current_timestamp(self):
+        spellings = (
+            "ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+            "ts timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()",
+            "ts DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)",
+            "ts datetime(3) DEFAULT current_timestamp(3) on update current_timestamp(3)",
+        )
+        for engine in BOTH:
+            expected_text = (
+                "`ts` keeps ON UPDATE CURRENT_TIMESTAMP in its definition, but DuckDB does not apply it: "
+                "the column no longer changes on UPDATE." if engine == "mariadb" else
+                "`ts` loses ON UPDATE CURRENT_TIMESTAMP: AliSQL removes it, so the column no longer changes "
+                "on UPDATE."
+            )
+            expected_source = ("lab: MariaDB 11.8.10 plugin 2.0.1" if engine == "mariadb" else
+                               "AliSQL sql/duckdb/duckdb_table.cc:74-80")
+            for col_def in spellings:
+                with self.subTest(engine=engine, col_def=col_def):
+                    result = self.predict(engine, "id INT PRIMARY KEY, " + col_def)
+                    on_update = [i for i in result["duckdb"]["changes"] if i["code"] == "on_update"]
+                    self.assertEqual(len(on_update), 1)
+                    self.assertEqual(on_update[0]["text"], expected_text)
+                    self.assertEqual(on_update[0]["source"], expected_source)
+            # Multiple ON UPDATE columns emit one change per column; columns without it emit none.
+            multi = self.predict(engine, "id INT PRIMARY KEY, "
+                                         "ts1 TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
+                                         "ts2 DATETIME DEFAULT NULL ON UPDATE current_timestamp(3), "
+                                         "ts3 TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
+            on_update = [i for i in multi["duckdb"]["changes"] if i["code"] == "on_update"]
+            self.assertEqual(len(on_update), 2)
+            self.assertTrue(on_update[0]["text"].startswith("`ts1` "))
+            self.assertTrue(on_update[1]["text"].startswith("`ts2` "))
+            # ALTER clauses adding, removing or dropping the ON UPDATE column drive the resulting definition.
+            added = self.predict(engine, "id INT PRIMARY KEY",
+                                 alter="ADD COLUMN ts DATETIME ON UPDATE CURRENT_TIMESTAMP, ENGINE=DuckDB")
+            self.assertEqual(len([i for i in added["duckdb"]["changes"] if i["code"] == "on_update"]), 1)
+            stripped = self.predict(engine, "id INT PRIMARY KEY, ts TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+                                    alter="MODIFY COLUMN ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP, ENGINE=DuckDB")
+            self.assertNotIn("on_update", self.codes(stripped, "changes"))
+            dropped = self.predict(engine, "id INT PRIMARY KEY, ts TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+                                   alter="DROP COLUMN ts, ENGINE=DuckDB")
+            self.assertNotIn("on_update", self.codes(dropped, "changes"))
+
+    def test_defaults_drive_changes(self):
+        result = self.predict("mysql", "id INT PRIMARY KEY AUTO_INCREMENT, v DECIMAL(40,2), "
+                              "g INT AS (id + 1) STORED", unread=True)
+        self.assertEqual(self.codes(result), set())
+        self.assertTrue({"auto_increment", "decimal", "stored_generated"} <= self.codes(result, "changes"))
+        result = self.predict("mariadb", "id INT PRIMARY KEY, v DECIMAL(40,2)", unread=True)
+        self.assertIn("to DOUBLE", str(result["duckdb"]["changes"]))
+
+    def test_duckdb_fact_requested_before_missing_collation_is_resolved(self):
+        ddl = "CREATE TABLE t1 (id INT PRIMARY KEY, v VARCHAR(20)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        sql = "ALTER TABLE t1 ENGINE=DuckDB, CONVERT TO CHARACTER SET ascii"
+        result = aa.predict(sql, ddl, "mariadb", VERSIONS["mariadb"])
+        self.assertIn("duckdb_variables", result["needs"])
+        self.assertIn("referenced_columns", result["needs"])
+        self.assertIn("default_collations", result["needs"])
+        self.assertEqual(result["duckdb"], {"blockers": [], "changes": []})
+        notes = [n for n in result["notes"] if "resulting table definition" in n]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("character_set_collations", notes[0])
+        self.assertFalse(notes[0].endswith(": collation."))
+
+    def test_unknown_clauses_skip_apply_and_report_clause_reason(self):
+        from unittest import mock
+        ddl = "CREATE TABLE t1 (id INT PRIMARY KEY, v INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        for engine, version in (("mariadb", VERSIONS["mariadb"]), ("mysql", "8.0.44-3")):
+            known = {"duckdb_require_primary_key": "ON"} if engine == "mariadb" else {"duckdb_mode": "ON"}
+            facts = dict(FACTS[engine], duckdb_variables=known)
+            for clause, snippet in (("ENABLE KEYS", "ENABLE/DISABLE KEYS is outside the checked rules"),
+                                    ("WITH VALIDATION", "WITH/WITHOUT VALIDATION is outside the checked rules")):
+                with self.subTest(engine=engine, clause=clause):
+                    with mock.patch.object(aa, "_apply", wraps=aa._apply) as spy_apply, \
+                            mock.patch.object(aa, "_duckdb_conversion",
+                                              side_effect=AssertionError("_duckdb_conversion must not run")):
+                        result = aa.predict("ALTER TABLE t1 ENGINE=DuckDB, " + clause, ddl, engine, version, facts)
+                    for call in spy_apply.call_args_list:
+                        self.assertFalse(any(c.kind == "unknown" for c in call.args[1]), call.args[1])
+                    self.assertFalse(result["predicted"])
+                    self.assertEqual(result["duckdb"], {"blockers": [], "changes": []})
+                    self.assertIn("DuckDB conversion checks were not run: %s." % snippet, result["notes"])
+                    self.assertFalse(any("Clause kind unknown" in n for n in result["notes"]))
+
+    def test_duckdb_independent_of_innodb_gates(self):
+        # AliSQL 8.0.44: DuckDB checks run without widening InnoDB 8.4 rules to 8.0.x.
+        ddl = "CREATE TABLE t1 (id INT PRIMARY KEY, v INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        ali_facts = {"duckdb_variables": {"duckdb_mode": "ON"}}
+        ali = aa.predict("ALTER TABLE t1 ADD COLUMN c INT, ADD COLUMN g POINT, ENGINE=DuckDB",
+                         ddl, "mysql", "8.0.44-3", ali_facts)
+        self.assertFalse(ali["predicted"])
+        self.assertIsNone(ali["algorithm"])
+        self.assertEqual(ali["clauses"], [])
+        self.assertIn("8.4", ali["reason"])
+        self.assertEqual(ali["needs"], [])
+        self.assertEqual(self.codes(ali), {"geometry"})
+        # Plain MySQL and Percona 8.0.44 with duckdb_variables read and no duckdb_mode:
+        # only the existing unavailable blocker, no InnoDB algorithm or facts requested.
+        for engine in ("mysql", "percona"):
+            with self.subTest(plain_8044=engine):
+                plain = aa.predict("ALTER TABLE t1 ADD COLUMN c INT, ENGINE=DuckDB",
+                                   ddl, engine, "8.0.44", {"duckdb_variables": {}})
+                self.assertFalse(plain["predicted"])
+                self.assertIsNone(plain["algorithm"])
+                self.assertEqual(plain["clauses"], [])
+                self.assertEqual(plain["needs"], [])
+                self.assertEqual([i["code"] for i in plain["duckdb"]["blockers"]], ["unavailable"])
+                self.assertEqual(plain["duckdb"]["changes"], [])
+        # Temporary, partitioned, and functional-index tables keep InnoDB unpredicted
+        # (no false INSTANT sibling or online COPY) while still reporting DuckDB blockers.
+        cases = (
+            ("mariadb", VERSIONS["mariadb"], "CREATE TEMPORARY TABLE t1 (id INT PRIMARY KEY) ENGINE=InnoDB",
+             {"temporary"}, "Temporary tables are not predicted."),
+            ("mariadb", VERSIONS["mariadb"],
+             "CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE=InnoDB /*!50100 PARTITION BY HASH(id) PARTITIONS 2 */",
+             {"partitioned"}, "Partitioned tables are not predicted."),
+            ("mysql", VERSIONS["mysql"],
+             "CREATE TABLE t1 (id INT PRIMARY KEY, KEY f ((id + 1))) ENGINE=InnoDB",
+             {"functional_index"}, "Tables with functional index parts are not predicted."),
+            ("mysql", VERSIONS["mysql"], "CREATE TEMPORARY TABLE t1 (id INT PRIMARY KEY) ENGINE=InnoDB",
+             {"temporary"}, "Temporary tables are not predicted."),
+        )
+        for engine, ver, table_ddl, expected_blockers, expected_reason in cases:
+            with self.subTest(engine=engine, reason=expected_reason):
+                known = {"duckdb_require_primary_key": "ON"} if engine == "mariadb" else {"duckdb_mode": "ON"}
+                facts = dict(FACTS[engine], duckdb_variables=known)
+                result = aa.predict("ALTER TABLE t1 ADD COLUMN c INT, ENGINE=DuckDB",
+                                    table_ddl, engine, ver, facts)
+                self.assertFalse(result["predicted"])
+                self.assertIsNone(result["algorithm"])
+                self.assertIsNone(result["concurrent_dml"])
+                self.assertEqual(result["clauses"], [])
+                self.assertEqual(result["reason"], expected_reason)
+                self.assertEqual(self.codes(result), expected_blockers)
+
+    def test_sequence_default_changes_in_the_same_alter(self):
+        for before, after, expected in (("DEFAULT 1", "SET DEFAULT (nextval(seq))", True),
+                                        ("DEFAULT (nextval(seq))", "SET DEFAULT (1 + 2)", False),
+                                        ("DEFAULT (nextval(seq))", "DROP DEFAULT", False)):
+            with self.subTest(before=before, after=after):
+                result = self.predict("mariadb", "id INT PRIMARY KEY, v BIGINT " + before,
+                                      alter="ALTER COLUMN v " + after + ", ENGINE=DuckDB")
+                self.assertEqual("sequence_default" in self.codes(result, "changes"), expected)
+
+    def test_resulting_definition_and_case_insensitive_target(self):
+        for engine in BOTH:
+            with self.subTest(engine=engine):
+                result = self.predict(engine, "id INT, g POINT", alter="DROP COLUMN g, ADD PRIMARY KEY (id), "
+                                      "ENGINE = 'dUcKdB'")
+                self.assertEqual(self.codes(result), set())
+                result = self.predict(engine, alter="DROP PRIMARY KEY, ENGINE=DuckDB")
+                self.assertIn("primary_key", self.codes(result))
+                result = self.predict(engine, alter="ADD COLUMN g POINT, ENGINE=DuckDB")
+                self.assertIn("geometry", self.codes(result))
+
+    def test_other_alters_and_existing_duckdb_unchanged(self):
+        for engine in BOTH:
+            for sql in ("ALTER TABLE t1 ENGINE=InnoDB", "ALTER TABLE t1 COMMENT='ENGINE=DuckDB'"):
+                with self.subTest(engine=engine, sql=sql):
+                    base = aa.predict(sql, small(engine), engine, VERSIONS[engine], FACTS[engine])
+                    extra = dict(FACTS[engine], duckdb_variables={})
+                    self.assertEqual(base, aa.predict(sql, small(engine), engine, VERSIONS[engine], extra))
+                    self.assertNotIn("duckdb", base)
+                    self.assertNotIn("duckdb_variables", base["needs"])
+            for sql in ("ALTER TABLE t1 ENGINE=DuckDB", "ALTER TABLE t1 ADD COLUMN a INT"):
+                for version in ((VERSIONS[engine], "8.0.44-3") if engine == "mysql" else (VERSIONS[engine],)):
+                    result = aa.predict(sql, small(engine).replace("InnoDB", "DuckDB"), engine, version)
+                    self.assertIn("Only InnoDB tables are predicted", result["reason"])
+                    self.assertNotIn("duckdb", result)
+        result = aa.predict("ALTER TABLE t1 ADD COLUMN a INT", small("mysql"), "mysql", "8.0.44-3")
+        self.assertFalse(result["predicted"])  # The AliSQL exception does not widen InnoDB rules.
+
+
 class _FakeStep(object):
-    def __init__(self, rows=None, error=None):
+    def __init__(self, rows=None, error=None, truncated=False, complete=True):
         self.marker = True
-        self.entries = [{"type": "rows", "rows": rows or []}]
+        self.entries = [{"type": "rows", "rows": rows or [], "truncated": truncated, "complete": complete}]
         self.errors = [error] if error else []
 
     def real_errors(self):
@@ -852,6 +1398,8 @@ class _FakeSession(object):
             body = body[body.index("*/") + 2:].lstrip()
         for prefix, rows in self.answers:
             if body.startswith(prefix):
+                if isinstance(rows, _FakeStep):
+                    return rows
                 if isinstance(rows, Exception):
                     return _FakeStep(error={"code": 1227, "message": str(rows)})
                 return _FakeStep(rows)
@@ -949,6 +1497,258 @@ class EditorReviewTests(unittest.TestCase):
         self.assertFalse(review["prediction"]["predicted"])
         self.assertIn("RuntimeError", review["prediction"]["reason"])
         self.assertIn("schema", review)
+
+    def duckdb_answers(self, engine, rows, ddl=None):
+        answers = self.mysql_answers()
+        if engine == "mariadb":
+            answers[2] = ("SHOW CREATE TABLE `app`.`t1`", [["t1", ddl or MARIADB_BASE]])
+            answers[3] = ("SELECT @@foreign_key_checks", [["1", FACTS[engine]["sql_mode"], "16384", "1",
+                                                           "add_drop_reorder", "UTF8_IS_UTF8MB3", "1", "DEFAULT"]])
+        elif ddl is not None:
+            answers[2] = ("SHOW CREATE TABLE `app`.`t1`", [["t1", ddl]])
+        return answers + [("SHOW GLOBAL VARIABLES LIKE 'duckdb%'", rows)]
+
+    def test_duckdb_global_variables_read_once_and_surfaced(self):
+        # Keyless table with a geometry blocker and a secondary index so
+        # DuckDB_Require_Primary_Key=OFF genuinely suppresses primary_key while
+        # both engines still surface non-empty blockers and changes.
+        keyless_ddl = ("CREATE TABLE `t1` (`id` int NOT NULL, `g` point DEFAULT NULL, `a` int DEFAULT NULL, "
+                       "KEY `ka` (`a`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+        for engine in BOTH:
+            with self.subTest(engine=engine):
+                # SHOW names are normalized and non-duckdb_* names matching
+                # LIKE 'duckdb%' are filtered out before the second prediction.
+                variables = [["DuckDB_Require_Primary_Key", "OFF"], ["duckdb2", "ON"]]
+                if engine == "mysql":
+                    variables += [["DUCKDB_MODE", "ON"], ["duckdb_support_auto_increment", "ON"]]
+                answers = self.duckdb_answers(engine, variables, ddl=keyless_ddl)
+                review, session = self.review(engine, "ALTER TABLE t1 ENGINE=DuckDB", answers,
+                                              version="8.0.44-3" if engine == "mysql" else None)
+                prediction = review["prediction"]
+                self.assertEqual(prediction["algorithm"], "COPY" if engine == "mariadb" else None)
+                self.assertEqual(prediction["predicted"], engine == "mariadb")
+                self.assertNotIn("duckdb_variables", prediction["needs"])
+                self.assertNotIn("primary_key", {i["code"] for i in prediction["duckdb"]["blockers"]})
+                self.assertFalse(any("duckdb_require_primary_key=" in n for n in prediction["notes"]))
+                reads = [s for s in session.sent if "SHOW GLOBAL VARIABLES" in s]
+                self.assertEqual(reads, [ed.TAG + "SHOW GLOBAL VARIABLES LIKE 'duckdb%'"])
+                self.assertFalse(any("INNODB_TABLES" in s for s in session.sent))
+                self.assertTrue(prediction["duckdb"]["blockers"], prediction["duckdb"])
+                self.assertTrue(prediction["duckdb"]["changes"], prediction["duckdb"])
+                for blocker in prediction["duckdb"]["blockers"]:
+                    self.assertIn("DuckDB will refuse this ALTER: " + blocker["text"], review["warnings"])
+                for change in prediction["duckdb"]["changes"]:
+                    self.assertIn("On DuckDB: " + change["text"], prediction["notes"])
+                for sent in session.sent:
+                    self.assertTrue(sent.startswith("/*myflames:"), sent)
+                    self.assertRegex(sent.split("*/", 1)[1].lstrip(), r"^(SELECT|SHOW) ")
+
+    def test_duckdb_empty_success_and_disabled_mode_mean_unavailable(self):
+        for engine, rows in (("mariadb", []), ("mariadb", [["duckdb2", "ON"]]),
+                             ("mysql", []), ("mysql", [["duckdb_mode", "NONE"]])):
+            with self.subTest(engine=engine, rows=rows):
+                review, _ = self.review(engine, "ALTER TABLE t1 ENGINE=DuckDB", self.duckdb_answers(engine, rows))
+                prediction = review["prediction"]
+                self.assertEqual([i["code"] for i in prediction["duckdb"]["blockers"]], ["unavailable"])
+                self.assertNotIn("duckdb_variables", prediction["needs"])
+                self.assertTrue(any(w.startswith("DuckDB will refuse this ALTER:") for w in review["warnings"]))
+
+    def test_duckdb_failed_or_incomplete_read_stays_unknown(self):
+        cases = (
+            ("error", ConnectorError("Access denied")),
+            ("short_row", [["duckdb_mode"]]),
+            ("null_value", [["duckdb_mode", None]]),
+            ("unrelated_prefix", [["unrelated", "ON"]]),
+            ("over_limit", [["duckdb_mode", "ON"]] * 1001),
+            ("truncated", _FakeStep([["duckdb_mode", "ON"]], truncated=True)),
+            ("incomplete", _FakeStep([["duckdb_mode", "ON"]], complete=False)),
+        )
+        for engine in BOTH:
+            for label, rows in cases:
+                with self.subTest(engine=engine, case=label):
+                    review, session = self.review(engine, "ALTER TABLE t1 ENGINE=DuckDB",
+                                                  self.duckdb_answers(engine, rows))
+                    prediction = review["prediction"]
+                    self.assertIn("duckdb_variables", prediction["needs"])
+                    self.assertNotIn("unavailable", {i["code"] for i in prediction["duckdb"]["blockers"]})
+                    self.assertTrue(any("Assumes the DuckDB defaults" in n for n in prediction["notes"]))
+                    self.assertEqual(sum("SHOW GLOBAL VARIABLES" in s for s in session.sent), 1)
+        # Unread duckdb_* variables on a keyless table must not surface a definite PK refusal warning.
+        keyless_ddl = "CREATE TABLE `t1` (`id` int NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        for engine in BOTH:
+            with self.subTest(keyless_error=engine):
+                review, _ = self.review(engine, "ALTER TABLE t1 ENGINE=DuckDB",
+                                        self.duckdb_answers(engine, ConnectorError("Access denied"), ddl=keyless_ddl),
+                                        version="8.0.44-3" if engine == "mysql" else None)
+                prediction = review["prediction"]
+                self.assertNotIn("primary_key", {i["code"] for i in prediction["duckdb"]["blockers"]})
+                self.assertFalse(any("DuckDB will refuse this ALTER:" in w for w in review["warnings"]))
+                self.assertTrue(any("If duckdb_require_primary_key is ON (the default; this server's setting "
+                                    "was not read), DuckDB refuses this table:" in n for n in prediction["notes"]))
+
+    def test_query_lock_rows_rejects_truncated_and_incomplete_entries(self):
+        for label, step in (("truncated", _FakeStep([["t1", MYSQL_BASE]], truncated=True)),
+                            ("incomplete", _FakeStep([["t1", MYSQL_BASE]], complete=False))):
+            with self.subTest(case=label):
+                answers = self.mysql_answers()
+                answers[2] = ("SHOW CREATE TABLE `app`.`t1`", step)
+                review, _ = self.review("mysql", "ALTER TABLE t1 ADD INDEX kd (d)", answers)
+                self.assertFalse(review["prediction"]["predicted"])
+                self.assertIn("SHOW CREATE TABLE failed", review["prediction"]["reason"])
+                self.assertIn("truncated or incomplete", review["prediction"]["reason"])
+
+    def test_mariadb_review_reads_referenced_columns_for_duckdb(self):
+        answers = self.duckdb_answers("mariadb", [["duckdb_require_primary_key", "ON"]])
+        # lower_case_table_names is not answered (unknown), so the read also
+        # returns REF_NAME; an exact `app/t1` match is a definite blocker.
+        answers += [("SELECT DISTINCT c.REF_COL_NAME", [["id", "app/t1"]])]
+        review, session = self.review("mariadb", "ALTER TABLE t1 ENGINE=DuckDB", answers)
+        prediction = review["prediction"]
+        self.assertTrue(any("INNODB_SYS_FOREIGN" in s for s in session.sent))
+        self.assertIn("referenced_by_foreign_key", {i["code"] for i in prediction["duckdb"]["blockers"]})
+        self.assertTrue(any("referencing this table" in w for w in review["warnings"]))
+        # Unreadable INNODB_SYS_FOREIGN keeps referenced_columns unknown with a note.
+        answers = self.duckdb_answers("mariadb", [["duckdb_require_primary_key", "ON"]])
+        answers += [("SELECT DISTINCT c.REF_COL_NAME", ConnectorError("Access denied"))]
+        review, _ = self.review("mariadb", "ALTER TABLE t1 ENGINE=DuckDB", answers)
+        prediction = review["prediction"]
+        self.assertNotIn("referenced_by_foreign_key", {i["code"] for i in prediction["duckdb"]["blockers"]})
+        self.assertIn("referenced_columns", prediction["needs"])
+        self.assertTrue(any("not checked" in n and "referenced" in n for n in prediction["notes"]))
+
+    def test_mariadb_referenced_columns_case_sensitivity(self):
+        foo_ddl = "CREATE TABLE `Foo` (`id` int NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+
+        class CaseAwareSession(_FakeSession):
+            def __init__(self, lctn_mode, fk_ref_names, via_existing_facts=False, lctn_error=False, table="Foo"):
+                settings_row = ["1", FACTS["mariadb"]["sql_mode"], "16384", "1", "add_drop_reorder",
+                                "UTF8_IS_UTF8MB3", "1", "DEFAULT"]
+                if via_existing_facts and lctn_mode is not None:
+                    settings_row.append(str(lctn_mode))
+                answers = [
+                    ("SELECT DATABASE(), @@performance_schema", [["app", "1"]]),
+                    ("SELECT ENGINE, DATA_LENGTH, INDEX_LENGTH", [["InnoDB", "16384", "32768"]]),
+                    ("SHOW CREATE TABLE `app`.`%s`" % table, [[table, foo_ddl.replace("`Foo`", "`%s`" % table)]]),
+                    ("SELECT @@foreign_key_checks", [settings_row]),
+                    ("SHOW GLOBAL VARIABLES LIKE 'duckdb%'", [["duckdb_require_primary_key", "ON"]]),
+                ]
+                if not via_existing_facts:
+                    if lctn_error:
+                        answers.append(("SELECT @@lower_case_table_names", ConnectorError("Access denied")))
+                    elif lctn_mode is not None:
+                        answers.append(("SELECT @@lower_case_table_names", [[str(lctn_mode)]]))
+                super(CaseAwareSession, self).__init__("mariadb", VERSIONS["mariadb"], answers)
+                self.fk_ref_names = fk_ref_names
+
+            def _helper(self, sql):
+                body = sql
+                while body.startswith("/*myflames:"):
+                    body = body[body.index("*/") + 2:].lstrip()
+                if body.startswith("SELECT DISTINCT c.REF_COL_NAME"):
+                    self.sent.append(sql)
+                    import re
+                    lits = [bytes.fromhex(h).decode("utf-8") for h in re.findall(r"X'([0-9a-fA-F]+)'", body)]
+                    if "BINARY f.REF_NAME = BINARY " in body:
+                        hits = [ref for ref in self.fk_ref_names if ref in lits]
+                    else:
+                        # MariaDB INNODB_SYS_FOREIGN.REF_NAME uses utf8mb3_general_ci.
+                        lowered = {v.lower() for v in lits}
+                        hits = [ref for ref in self.fk_ref_names if ref.lower() in lowered]
+                    if body.startswith("SELECT DISTINCT c.REF_COL_NAME, f.REF_NAME"):
+                        return _FakeStep([["id", ref] for ref in hits])
+                    return _FakeStep([["id"]] if hits else [])
+                return super(CaseAwareSession, self)._helper(sql)
+
+        def run_case(lctn_mode, fk_ref_names, **kw):
+            session = CaseAwareSession(lctn_mode, fk_ref_names, **kw)
+            plan = ed._plan_run({"sql": "ALTER TABLE %s ENGINE=DuckDB" % kw.get("table", "Foo")}, None)
+            return ed._alter_review(plan, session), session
+
+        from myflames import locks as _locks
+        foo_lit = _locks._lit("app/Foo")
+        lower_lit = _locks._lit("app/foo")
+
+        # lower_case_table_names=0: FK on distinct lowercase `foo` must not block `Foo`.
+        for via_facts in (True, False):
+            with self.subTest(lctn=0, target="foo", via_facts=via_facts):
+                review, session = run_case(0, ["app/foo"], via_existing_facts=via_facts)
+                fk_queries = [s for s in session.sent if "INNODB_SYS_FOREIGN" in s]
+                self.assertEqual(len(fk_queries), 1)
+                self.assertIn("BINARY f.REF_NAME = BINARY " + foo_lit, fk_queries[0])
+                self.assertNotIn(lower_lit, fk_queries[0])
+                self.assertEqual(review["prediction"]["duckdb"]["blockers"], [])
+                self.assertFalse(any("DuckDB will refuse this ALTER:" in w for w in review["warnings"]))
+                self.assertFalse(any("lower_case_table_names" in n for n in review["prediction"]["notes"]))
+                if via_facts:
+                    self.assertFalse(any("SELECT @@lower_case_table_names" in s for s in session.sent))
+            # FK actually referencing `app/Foo` still blocks on lower_case_table_names=0.
+            with self.subTest(lctn=0, target="Foo", via_facts=via_facts):
+                review, _ = run_case(0, ["app/Foo"], via_existing_facts=via_facts)
+                self.assertEqual([b["code"] for b in review["prediction"]["duckdb"]["blockers"]],
+                                 ["referenced_by_foreign_key"])
+                self.assertTrue(any("referencing this table" in w for w in review["warnings"]))
+
+        # lower_case_table_names=1 or 2: keeps both names and blocks when `app/foo` is referenced.
+        for lctn in (1, 2):
+            with self.subTest(lctn=lctn):
+                review, session = run_case(lctn, ["app/foo"], via_existing_facts=True)
+                fk_queries = [s for s in session.sent if "INNODB_SYS_FOREIGN" in s]
+                self.assertIn(foo_lit, fk_queries[0])
+                self.assertIn(lower_lit, fk_queries[0])
+                self.assertEqual([b["code"] for b in review["prediction"]["duckdb"]["blockers"]],
+                                 ["referenced_by_foreign_key"])
+                self.assertTrue(any("referencing this table" in w for w in review["warnings"]))
+
+        # Unknown lower_case_table_names: keeps both names, turns a hit into a conditional note.
+        for lctn_error in (False, True):
+            with self.subTest(lctn=None, error=lctn_error):
+                review, session = run_case(None, ["app/foo"], lctn_error=lctn_error)
+                fk_queries = [s for s in session.sent if "INNODB_SYS_FOREIGN" in s]
+                self.assertIn(foo_lit, fk_queries[0])
+                self.assertIn(lower_lit, fk_queries[0])
+                self.assertEqual(review["prediction"]["duckdb"]["blockers"], [])
+                self.assertFalse(any("DuckDB will refuse this ALTER:" in w for w in review["warnings"]))
+                self.assertTrue(any("lower_case_table_names" in n and "ERROR 1217" in n
+                                    for n in review["prediction"]["notes"]))
+                # A lowercase target matched only by a differently cased REF_NAME
+                # (another table on a case-sensitive server) is a note, not a blocker.
+                lower, _ = run_case(None, ["app/Foo"], lctn_error=lctn_error, table="foo")
+                self.assertEqual(lower["prediction"]["duckdb"]["blockers"], [])
+                self.assertTrue(any("lower_case_table_names" in n and "ERROR 1217" in n
+                                    for n in lower["prediction"]["notes"]))
+                # An exact REF_NAME match blocks whatever the case rules are.
+                exact, _ = run_case(None, ["app/Foo"], lctn_error=lctn_error)
+                self.assertEqual([b["code"] for b in exact["prediction"]["duckdb"]["blockers"]],
+                                 ["referenced_by_foreign_key"])
+                # Empty FK result under unknown lower_case_table_names emits neither blocker nor note.
+                clean, _ = run_case(None, [], lctn_error=lctn_error)
+                self.assertEqual(clean["prediction"]["duckdb"]["blockers"], [])
+                self.assertFalse(any("lower_case_table_names" in n for n in clean["prediction"]["notes"]))
+
+    def test_duckdb_read_only_for_conversions(self):
+        for engine in BOTH:
+            for sql in ("ALTER TABLE t1 ENGINE=InnoDB", "ALTER TABLE t1 COMMENT='ENGINE=DuckDB'"):
+                with self.subTest(engine=engine, sql=sql):
+                    review, session = self.review(engine, sql, self.duckdb_answers(engine, []))
+                    self.assertNotIn("duckdb", review["prediction"])
+                    self.assertFalse(any("SHOW GLOBAL VARIABLES" in s for s in session.sent))
+            answers = self.duckdb_answers(engine, [])
+            ddl = MARIADB_BASE if engine == "mariadb" else MYSQL_BASE
+            answers[2] = ("SHOW CREATE TABLE `app`.`t1`", [["t1", ddl.replace("InnoDB", "DuckDB")]])
+            review, session = self.review(engine, "ALTER TABLE t1 ENGINE=DuckDB", answers)
+            self.assertIn("Only InnoDB tables are predicted", review["prediction"]["reason"])
+            self.assertFalse(any("SHOW GLOBAL VARIABLES" in s for s in session.sent))
+
+    def test_duckdb_variables_and_default_collations_fetched_together(self):
+        answers = self.duckdb_answers("mariadb", [["duckdb_require_primary_key", "ON"]])
+        answers += [("SELECT CHARACTER_SET_NAME, DEFAULT_COLLATE_NAME", [["ascii", "ascii_general_ci"]])]
+        review, session = self.review("mariadb", "ALTER TABLE t1 ENGINE=DuckDB, "
+                                      "CONVERT TO CHARACTER SET ascii", answers)
+        prediction = review["prediction"]
+        self.assertNotIn("duckdb_variables", prediction["needs"])
+        self.assertNotIn("default_collations", prediction["needs"])
+        self.assertTrue(any(i["code"] == "collations" for i in prediction["duckdb"]["changes"]))
+        self.assertEqual(sum("SHOW GLOBAL VARIABLES" in s for s in session.sent), 1)
 
 
 if __name__ == "__main__":

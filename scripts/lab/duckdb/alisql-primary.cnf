@@ -1,0 +1,17 @@
+[mysqld]
+server_id=1
+datadir=/var/lib/mysql
+socket=/tmp/mysql.sock
+character_set_server=utf8mb4
+skip_ssl
+bind_address=0.0.0.0
+mysqlx=OFF
+log_bin=/var/lib/mysql/mysql-bin
+binlog_format=ROW
+gtid_mode=ON
+enforce_gtid_consistency=ON
+# DuckDB engine on, InnoDB stays the default for user tables on the primary.
+duckdb_mode=ON
+duckdb_memory_limit=1073741824
+duckdb_threads=2
+duckdb_temp_directory=/tmp

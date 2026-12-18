@@ -1,0 +1,41 @@
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.058223866
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 0.017777175,
+    "r_loops": 1,
+    "r_total_time_ms": 318.9956262,
+    "filesort": {
+      "sort_key": "`events`.kind",
+      "r_loops": 1,
+      "r_total_time_ms": 0.01218055,
+      "r_used_priority_queue": false,
+      "r_output_rows": 4,
+      "r_buffer_size": "4KiB",
+      "r_sort_mode": "sort_key,rowid",
+      "temporary_table": {
+        "nested_loop": [
+          {
+            "table": {
+              "table_name": "events",
+              "access_type": "ALL",
+              "loops": 1,
+              "r_loops": 1,
+              "rows": 10,
+              "r_rows": 200000,
+              "cost": 0.011408792,
+              "r_table_time_ms": 272.3789874,
+              "r_other_time_ms": 42.68458148,
+              "r_engine_stats": {},
+              "filtered": 100,
+              "r_total_filtered": 100,
+              "r_filtered": 100
+            }
+          }
+        ]
+      }
+    }
+  }
+}

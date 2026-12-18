@@ -17,6 +17,15 @@ from myflames import indexes, parameters, privileges, server_info
 from myflames.perf_common import Server
 
 
+def historical_index_calls(test, conn):
+    """Check the explicit preflight addition, then compare historical SQL bytes."""
+    calls = [sql for sql, flags in conn.calls]
+    test.assertTrue(calls[0].startswith(indexes.INDEXES_TAG + "SHOW GLOBAL VARIABLES WHERE Variable_name IN ("))
+    test.assertIn("'duckdb_dml_in_batch', 'duckdb_mode', ", calls[0])
+    calls[0] = calls[0].replace("'duckdb_dml_in_batch', 'duckdb_mode', ", "", 1)
+    return calls
+
+
 def village_server(codebase="mysql-8.4_0.0.8", ps="ON", userstat="OFF"):
     values = {"version": "8.4.11-villagesql-0.0.8", "version_comment": "Source distribution",
               "performance_schema": ps, "userstat": userstat}
@@ -105,7 +114,7 @@ class TestCustomIndexIdentity(unittest.TestCase):
         custom = next(row for row in report["indexes"] if row["index"] == "knn_vec")
         self.assertIn("action_blocked_reason", custom)
         self.assertFalse([row for row in report["unused"] + report["redundant"] if row["index"] == "knn_vec"])
-        sent = [statement for statement, flags in conn.calls]
+        sent = historical_index_calls(self, conn)
         self.assertEqual(sent, [sql if call[0] == recorded_sql else call[0] for call in data["calls"]])
 
 
@@ -225,14 +234,14 @@ class TestRecordedStatementParity(unittest.TestCase):
         "percona-8.4": (14, "36dec538de4079d1f40a4f13dd4fe5619e8883d14a94146add140120f2efefa8"),
     }
 
-    def test_all_eleven_index_recordings_keep_byte_identical_sql(self):
+    def test_all_eleven_index_recordings_keep_sql_except_optional_preflight_names(self):
         for name, (count, digest) in sorted(self.BASELINES.items()):
             with self.subTest(server=name):
                 loader = replay_old_columns if name == "mysql-5.7" else replay
                 conn, data = loader("indexes", name)
                 indexes.index_report(conn, **data["args"])
                 assert_read_only(self, conn, indexes.INDEXES_TAG)
-                calls = [sql for sql, flags in conn.calls]
+                calls = historical_index_calls(self, conn)
                 self.assertEqual(len(calls), count)
                 self.assertEqual(hashlib.sha256(json.dumps(calls, ensure_ascii=True).encode("ascii")).hexdigest(),
                                  digest)
@@ -250,7 +259,7 @@ class TestRecordedStatementParity(unittest.TestCase):
         conn, data = replay("indexes", "mysql-8.4", edit=readyset_identity)
         report = indexes.index_report(conn, **data["args"])
         self.assertEqual(report["flavor"], "readyset")
-        calls = [sql for sql, flags in conn.calls]
+        calls = historical_index_calls(self, conn)
         count, digest = self.BASELINES["mysql-8.4"]
         self.assertEqual(len(calls), count)
         self.assertEqual(hashlib.sha256(json.dumps(calls, ensure_ascii=True).encode("ascii")).hexdigest(), digest)

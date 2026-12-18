@@ -36,6 +36,7 @@ from unittest import mock
 from _client_tools_fixture import private_client_dir
 
 from myflames import dbops, editor_session as ed
+from myflames.parser import load_explain_json
 from myflames.workspace_store import WorkspaceStore, validate_session_state
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "editor"
@@ -256,6 +257,11 @@ PLAN_FAKE = r'''
                 return
             if "PLAN_INVALID()" in inner:
                 raw = "this is not JSON"
+            elif "PLAN_NULL()" in inner:
+                raw = None
+            elif "PLAN_MARIADB_QUOTES()" in inner:
+                # MariaDB's Json_writer writes SQL text without JSON escaping.
+                raw = '{\n  "query_block": {\n    "select_id": 1,\n    "table": {\n      "table_name": "tt",\n      "access_type": "ALL",\n      "rows": 1,\n      "attached_condition": "tt.kind = \'a"b\'"\n    }\n  }\n}'
             elif ENGINE == "mariadb":
                 raw = '{"query_block":{"select_id":1,"table":{"table_name":"tt","access_type":"ALL","rows":1}}}'
             else:
@@ -1296,6 +1302,31 @@ class ResultBudgetTests(unittest.TestCase):
         self.feed(ed.XML_HEAD.replace("\n", newline) + "SELECT 1" + ed.XML_HEAD_END +
                   "".join(fields) + "</resultset>" + newline +
                   ("%d rows in set" % len(rows)) + newline * 2, chunk_size)
+
+    def test_explain_duckdb_error_mapping_preserves_server_detail(self):
+        from myflames.live import ALISQL_DUCKDB_PLAN_ERROR
+        raw = '[DuckDB] Parser Error: syntax error at or near "FORMAT"'
+        for engine, version, code, message, mapped in (
+                ("mysql", "8.0.44-3-alisql-dev", 7501, raw, True),
+                ("mariadb", "11.8.10-MariaDB", 7501, raw, False),
+                ("mysql", "8.4.0", 1064, "syntax error", False)):
+            with self.subTest(engine=engine, version=version):
+                self.setUp()
+                self.session.engine, self.session.server_version = engine, version
+                plan = ed._plan_run({"sql": "SELECT 1", "explain_format": "json"}, self.session)
+                self.units = plan["units"]
+                self.run = ed.Run(self.units, ed.MAX_LIMIT, None, plan["text"], plan["offsets"], plan["scope"])
+                self.session.run = self.run
+                unit = self.units[0]
+                unit["status"] = "error"
+                step = self.send()
+                with self.session.lock:
+                    self.session._feed_stderr("ERROR %d (HY000) at line %d: %s\n" % (code, step.first_line, message))
+                result = self.session._snapshot(self.run)["results"][0]
+                self.assertEqual(result["message"], ALISQL_DUCKDB_PLAN_ERROR if mapped else message)
+                self.assertEqual(result.get("detail"), "ERROR 7501 (HY000): " + message if mapped else None)
+                unit.pop("explain_prefix")
+                self.assertEqual(self.session._snapshot(self.run)["results"][0]["message"], message)
 
     def test_null_and_empty_cells_are_bounded_across_sets_and_statements(self):
         for value in (None, ""):
@@ -2388,6 +2419,18 @@ class ProcessTests(unittest.TestCase):
             ui.api_response("/api/live/status", dict(connection=dict(self.connection, user="other"),
                                                    id=started["id"]), self.workspace)
 
+    def test_session_alisql_error_carries_current_bound_query(self):
+        from myflames import live, ui
+        self.call("/api/editor/open")
+        session = self.registry.get("tab1")
+        payload = {"connection": self.connection, "session_tab": "tab1",
+                   "query": "SELECT * FROM events WHERE id = :id", "parameters": {"id": 42}, "mode": "explain"}
+        with mock.patch.object(session, "run_plan", side_effect=ed.EditorError(live.ALISQL_DUCKDB_PLAN_ERROR, "plan_failed")) as run:
+            with self.assertRaises(ed.EditorError) as caught:
+                ui.api_response("/api/live/start", payload, self.workspace)
+        self.assertEqual(caught.exception.capture_query, "SELECT * FROM events WHERE id = 42")
+        self.assertEqual(run.call_args.args[0], caught.exception.capture_query)
+
     def test_plan_read_only_analyze_refuses_delete_but_explain_allows_it(self):
         self.connection["read_only"] = True
         self.call("/api/editor/open")
@@ -2454,6 +2497,26 @@ class ProcessTests(unittest.TestCase):
         if self.engine == "mysql":
             self.assertEqual(self.session_log()[-2:], [ed.TAG + "ROLLBACK",
                                                       ed.TAG + "SET SESSION explain_json_format_version=1"])
+        self.assertFalse(session.ended)
+
+    def test_plan_null_cell_is_a_plan_error(self):
+        self.call("/api/editor/open")
+        session = self.registry.get("tab1")
+        with self.assertRaises(ed.EditorError) as caught:
+            session.run_plan("SELECT 'PLAN_NULL()'", "explain")
+        self.assertEqual(caught.exception.code, "plan_failed")
+        self.assertFalse(session.ended)
+        self.assertFalse(session.run_lock.locked())
+
+    def test_plan_accepts_mariadb_json_with_unescaped_sql_text(self):
+        self.call("/api/editor/open")
+        session = self.registry.get("tab1")
+        raw = session.run_plan("SELECT 'PLAN_MARIADB_QUOTES()'", "explain")
+        self.assertIn('= \'a"b\'', raw)
+        with self.assertRaises(ValueError):
+            json.loads(raw)
+        table = load_explain_json(raw)["query_block"]["table"]
+        self.assertEqual(table["attached_condition"], "tt.kind = 'a\"b'")
         self.assertFalse(session.ended)
 
     def test_plan_timeout_kills_the_statement_and_restores_state(self):
