@@ -165,7 +165,7 @@ test('on Windows the updates and tools folders are machine-local, never the roam
   }
 });
 
-test('on Linux the updates and tools folders live in the XDG data folder', () => {
+test('on Linux the updates and tools folders live in the XDG data folder', { skip: process.platform === 'win32' }, () => {
   const config = '/home/dba/.config/myflames-desktop';
   const fileSystem = { realpathSync: file => file,
     lstatSync: () => ({ uid: 0, mode: 0o755, isSymbolicLink: () => false, isDirectory: () => true }) };
@@ -433,7 +433,7 @@ test('an installed AppImage update is cleaned up at start like the other platfor
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-test('the install kind follows APPIMAGE, packaging and the platform', () => {
+test('the install kind follows APPIMAGE, packaging and the platform', { skip: process.platform === 'win32' }, () => {
   const target = installedAppImage();
   assert.equal(installKind({ platform: 'linux', env: target.env, isPackaged: true, fs }), 'appimage');
   assert.equal(installKind({ platform: 'linux', env: target.env, isPackaged: false, fs }), 'dev');

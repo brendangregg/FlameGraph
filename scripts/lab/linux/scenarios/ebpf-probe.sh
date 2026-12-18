@@ -35,6 +35,8 @@ BPF_TEST_ERR=""
 TEMP_FILES=()
 SCHEMA_CREATED=0
 DB_CLI="$(command -v mysql 2>/dev/null || command -v mariadb 2>/dev/null || true)"
+DB_LOGIN=""
+DB_AUTH_CMD=()
 DB_PID=""
 DB_UNIT=""
 
@@ -100,8 +102,8 @@ cleanup() {
     kill "$SYSBENCH_PID" >/dev/null 2>&1 || true
     wait "$SYSBENCH_PID" >/dev/null 2>&1 || true
   fi
-  if [[ "$SCHEMA_CREATED" -eq 1 && -n "$OPTION_FILE" && -n "$DB_CLI" ]]; then
-    timeout 5 "$DB_CLI" --defaults-extra-file="$OPTION_FILE" --batch --skip-column-names \
+  if [[ "$SCHEMA_CREATED" -eq 1 && ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
+    timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names \
       -e 'DROP DATABASE IF EXISTS lab_probe' >/dev/null 2>&1 || true
   fi
   if [[ ${#TEMP_FILES[@]} -gt 0 ]]; then
@@ -168,7 +170,7 @@ else
   if [[ "$rc" -ne 0 ]]; then set_error bpftrace.btf 'vmlinux BTF is not readable'; fi
   if make_temp BPF_TEST_OUT ebpf-probe-bpftrace-stdout && make_temp BPF_TEST_ERR ebpf-probe-bpftrace-stderr; then
     rc=0
-    printf 'BEGIN { printf("ok\\n"); exit(); }\n' | timeout 6 "$BPF_PATH" -f json - >"$BPF_TEST_OUT" 2>"$BPF_TEST_ERR" || rc=$?
+    printf 'BEGIN { printf("ok\\n"); exit(); }\n' | timeout 6 sudo -n -- "$BPF_PATH" -f json - >"$BPF_TEST_OUT" 2>"$BPF_TEST_ERR" || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       set_json BPFTRACE stdin_program true
       if parse_bool <"$BPF_TEST_OUT" | grep -qx true; then
@@ -236,68 +238,79 @@ for probe in "${tracepoints[@]}"; do
   probe_obj="$(jq -n --argjson available "$available" --arg command "$TRACEPOINT_COMMAND" \
     '{available:$available,listing_command:$command}')"
   if [[ "$probe" == skb:kfree_skb ]]; then
-    format_file=""
-    for candidate in /sys/kernel/tracing/events/skb/kfree_skb/format /sys/kernel/debug/tracing/events/skb/kfree_skb/format; do
-      if [[ -r "$candidate" ]]; then format_file="$candidate"; break; fi
-    done
-    if [[ -n "$format_file" ]]; then
-      format_text=""
-      capture format_text rc 2 cat -- "$format_file"
-      if [[ "$rc" -eq 0 ]] && grep -Eq 'field:.*[[:space:]]reason([;[:space:]]|$)' <<<"$format_text"; then
-        reason_field=true
-      else
-        reason_field=false
-        if [[ "$rc" -ne 0 ]]; then set_error probes.skb:kfree_skb.reason_field "$format_text"; fi
-      fi
+    format_text=""
+    if [[ -n "$BPF_PATH" ]]; then
+      capture format_text rc 4 sudo -n -- "$BPF_PATH" -lv tracepoint:skb:kfree_skb
+    else
+      rc=127
+      format_text='bpftrace is unavailable'
+    fi
+    if [[ "$rc" -eq 0 ]] && awk '$NF == "reason" {found=1} END {exit !found}' <<<"$format_text"; then
+      reason_field=true
     else
       reason_field=false
-      set_error probes.skb:kfree_skb.reason_field 'tracepoint format file is not readable'
+      if [[ "$rc" -ne 0 ]]; then set_error probes.skb:kfree_skb.reason_field "$format_text"; fi
     fi
     probe_obj="$(jq -c --argjson reason "$reason_field" '. + {reason_field:$reason}' <<<"$probe_obj")"
   fi
   set_json PROBES "$probe" "$probe_obj"
 done
 
-FUNC_OUTPUT=""
 FUNC_SYNTAX=""
-FUNC_COMMANDS=()
-if [[ -n "$BPF_PATH" ]]; then
-  capture FUNC_OUTPUT rc 4 sudo -n -- "$BPF_PATH" -l 'kfunc:*'
-  FUNC_COMMANDS+=("sudo -n -- $BPF_PATH -l 'kfunc:*'")
-  if [[ "$rc" -eq 0 ]]; then FUNC_SYNTAX=kfunc; else
-    capture FUNC_OUTPUT rc 4 sudo -n -- "$BPF_PATH" -l 'fentry:*'
-    FUNC_COMMANDS+=("sudo -n -- $BPF_PATH -l 'fentry:*'")
-    if [[ "$rc" -eq 0 ]]; then FUNC_SYNTAX=fentry; fi
-  fi
-else
-  rc=127
-  FUNC_OUTPUT='bpftrace is unavailable'
-fi
+FUNC_RELAY_PROBE=""
 for function_name in vfs_fsync_range vfs_read; do
   function_available=false
+  listed_as=""
+  function_syntax=""
   listing_command=""
-  if [[ -n "$FUNC_SYNTAX" ]]; then
-    listing_command="sudo -n -- $BPF_PATH -l '$FUNC_SYNTAX:*'"
+  FUNC_OUTPUT=""
+  FUNC_COMMANDS=()
+  listing_errors=""
+  all_listings_failed=true
+  if [[ -n "$BPF_PATH" ]]; then
+    for probe_syntax in kfunc fentry; do
+      query_command="sudo -n -- $BPF_PATH -l '$probe_syntax:*$function_name'"
+      FUNC_COMMANDS+=("$query_command")
+      capture FUNC_OUTPUT rc 4 sudo -n -- "$BPF_PATH" -l "$probe_syntax:*$function_name"
+      if [[ "$rc" -ne 0 ]]; then
+        listing_errors+="${listing_errors:+; }$probe_syntax: $FUNC_OUTPUT"
+        continue
+      fi
+      all_listings_failed=false
+      listed_as="$(awk -v syntax="$probe_syntax" -v name="$function_name" \
+        '$0 == syntax ":" name || $0 == syntax ":vmlinux:" name {print; exit}' <<<"$FUNC_OUTPUT")"
+      if [[ -n "$listed_as" ]]; then
+        function_available=true
+        function_syntax="$probe_syntax"
+        listing_command="$query_command"
+        break
+      fi
+    done
+  else
+    all_listings_failed=false
+    listing_errors='bpftrace is unavailable'
   fi
-  if [[ -n "$FUNC_SYNTAX" ]] && grep -Fxq "$FUNC_SYNTAX:$function_name" <<<"$FUNC_OUTPUT"; then
-    function_available=true
-  elif [[ "$rc" -ne 0 ]]; then
-    set_error "probes.$function_name" "$FUNC_OUTPUT"
+  if [[ "$all_listings_failed" == true ]]; then
+    set_error "probes.$function_name" "$listing_errors"
+  fi
+  if [[ "$function_name" == vfs_read && "$function_available" == true ]]; then
+    FUNC_SYNTAX="$function_syntax"
+    FUNC_RELAY_PROBE="$listed_as"
   fi
   commands_json='[]'
   if [[ ${#FUNC_COMMANDS[@]} -gt 0 ]]; then
     commands_json="$(printf '%s\n' "${FUNC_COMMANDS[@]}" | jq -R . | jq -s .)"
   fi
-  func_obj="$(jq -n --argjson available "$function_available" --arg syntax "${FUNC_SYNTAX:-}" \
-    --arg command "$listing_command" --argjson commands "$commands_json" \
-    '{available:$available,syntax:(if $syntax=="" then null else $syntax end),listing_command:(if $command=="" then null else $command end),commands_tried:$commands}')"
+  func_obj="$(jq -n --argjson available "$function_available" --arg syntax "$function_syntax" \
+    --arg command "$listing_command" --arg listed_as "$listed_as" --argjson commands "$commands_json" \
+    '{available:$available,syntax:(if $syntax=="" then null else $syntax end),listing_command:(if $command=="" then null else $command end),commands_tried:$commands,listed_as:(if $listed_as=="" then null else $listed_as end)}')"
   set_json PROBES "$function_name" "$func_obj"
 done
 
 log 'checking sudo relay behavior'
 if [[ -n "$BPF_PATH" ]]; then
   relay_start="$(python3 -c 'import time; print(time.monotonic())')"
-  relay_program="${FUNC_SYNTAX:-kfunc}:vfs_read { @reads[comm] = count(); } interval:s:30 { exit(); }"
+  relay_program="${FUNC_RELAY_PROBE:-${FUNC_SYNTAX:-kfunc}:vfs_read} { @reads[comm] = count(); } interval:s:30 { exit(); }"
   if relay_output="$(printf '%s\n' "$relay_program" | timeout 20 sudo -n -u ops -- timeout -s INT -k 10 8 sudo -n -- "$BPF_PATH" -f json - 2>&1)"; then relay_rc=0; else relay_rc=$?; fi
   relay_end="$(python3 -c 'import time; print(time.monotonic())')"
   relay_elapsed="$(python3 -c 'import sys; print(round(float(sys.argv[2])-float(sys.argv[1]),3))' "$relay_start" "$relay_end")"
@@ -380,10 +393,11 @@ else
   set_json DB names_beyond_binary_name false
 fi
 
-if [[ -n "$DB_CLI" && -f "$HOME/.lab-secrets/root.pw" ]]; then
-  make_temp OPTION_FILE ebpf-probe-client || OPTION_FILE=""
-  if [[ -n "$OPTION_FILE" ]]; then
-    if python3 -c 'import os,stat,sys
+DB_PASSWORD_ERROR=""
+if [[ -n "$DB_CLI" ]]; then
+  if [[ -f "$HOME/.lab-secrets/root.pw" ]]; then
+    make_temp OPTION_FILE ebpf-probe-client || OPTION_FILE=""
+    if [[ -n "$OPTION_FILE" ]] && python3 -c 'import os,stat,sys
 source,dest=sys.argv[1:]
 mode=stat.S_IMODE(os.stat(source).st_mode)
 if mode != 0o600: raise SystemExit("root password file mode is not 0600")
@@ -393,29 +407,40 @@ escaped=password.replace("\\", "\\\\").replace("\"", "\\\"")
 fd=os.open(dest, os.O_WRONLY|os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("[client]\nuser=root\npassword=\""+escaped+"\"\n")' "$HOME/.lab-secrets/root.pw" "$OPTION_FILE"; then
       capture db_version rc 5 "$DB_CLI" --defaults-extra-file="$OPTION_FILE" --batch --skip-column-names -e 'SELECT VERSION()'
-      if [[ "$rc" -eq 0 && -n "$db_version" ]]; then set_string DB version "$db_version"; else
-        set_json DB version null
-        set_error db.version "$db_version"
+      if [[ "$rc" -eq 0 && -n "$db_version" ]]; then
+        DB_LOGIN=password
+        DB_AUTH_CMD=("$DB_CLI" "--defaults-extra-file=$OPTION_FILE")
+        set_string DB version "$db_version"
+      else
+        DB_PASSWORD_ERROR="$db_version"
       fi
     else
-      set_json DB version null
-      set_error db.credentials 'root password file must be readable, nonempty and mode 0600'
-      python3 -c 'import os,sys
-try: os.unlink(sys.argv[1])
-except FileNotFoundError: pass' "$OPTION_FILE" >/dev/null 2>&1 || true
-      OPTION_FILE=""
+      DB_PASSWORD_ERROR='root password option file is unreadable, empty, not mode 0600, or unavailable'
     fi
   else
-    set_json DB version null
-    set_error db.credentials 'could not create temporary database option file'
+    DB_PASSWORD_ERROR='could not create temporary database option file'
   fi
+  if [[ -z "$DB_LOGIN" ]]; then
+    capture db_version rc 5 sudo -n -- "$DB_CLI" --protocol=socket -uroot --batch --skip-column-names -e 'SELECT VERSION()'
+    if [[ "$rc" -eq 0 && -n "$db_version" ]]; then
+      DB_LOGIN=sudo_socket
+      DB_AUTH_CMD=(sudo -n -- "$DB_CLI" --protocol=socket -uroot)
+      set_string DB version "$db_version"
+    else
+      set_json DB version null
+      set_json DB login null
+      set_error db.credentials "password login failed (${DB_PASSWORD_ERROR}); sudo socket login failed (${db_version})"
+    fi
+  fi
+  if [[ -n "$DB_LOGIN" ]]; then set_string DB login "$DB_LOGIN"; fi
 else
   set_json DB version null
-  set_error db.credentials 'database client or ~/.lab-secrets/root.pw is unavailable'
+  set_json DB login null
+  set_error db.credentials 'database client is unavailable'
 fi
 
-if [[ -n "$DB_PID" && -n "$OPTION_FILE" ]]; then
-  if schema_exists="$(timeout 5 "$DB_CLI" --defaults-extra-file="$OPTION_FILE" --batch --skip-column-names \
+if [[ -n "$DB_PID" && ${#DB_AUTH_CMD[@]} -gt 0 ]]; then
+  if schema_exists="$(timeout 5 "${DB_AUTH_CMD[@]}" --batch --skip-column-names \
       -e "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME='lab_probe'" 2>&1)"; then
   if [[ -n "$schema_exists" ]]; then
     set_error frame_pointers.schema 'lab_probe already exists; left it untouched'
@@ -423,11 +448,19 @@ if [[ -n "$DB_PID" && -n "$OPTION_FILE" ]]; then
     log 'preparing a disposable sysbench schema for a 10-second stack sample'
     sysbench_bin="$(command -v sysbench)"
     create_output=""
-    if create_output="$(timeout 5 "$DB_CLI" --defaults-extra-file="$OPTION_FILE" -e 'CREATE DATABASE lab_probe' 2>&1)"; then
+    if create_output="$(timeout 5 "${DB_AUTH_CMD[@]}" -e 'CREATE DATABASE lab_probe' 2>&1)"; then
       SCHEMA_CREATED=1
       if make_temp SYSBENCH_LOG ebpf-probe-sysbench && make_temp RUN_LOG ebpf-probe-sysbench-run; then
-        if timeout 30 "$sysbench_bin" --mysql-defaults-file="$OPTION_FILE" --mysql-db=lab_probe --tables=1 --table-size=10000 oltp_read_only prepare >"$SYSBENCH_LOG" 2>&1; then
-          timeout 18 "$sysbench_bin" --mysql-defaults-file="$OPTION_FILE" --mysql-db=lab_probe --tables=1 --time=15 --threads=4 oltp_read_only run >"$RUN_LOG" 2>&1 &
+        sysbench_cmd=("$sysbench_bin")
+        sysbench_auth_args=()
+        if [[ "$DB_LOGIN" == password ]]; then
+          sysbench_auth_args+=("--mysql-defaults-file=$OPTION_FILE")
+        else
+          sysbench_cmd=(sudo -n -- "$sysbench_bin")
+          sysbench_auth_args+=(--mysql-user=root)
+        fi
+        if timeout 30 "${sysbench_cmd[@]}" "${sysbench_auth_args[@]}" --mysql-db=lab_probe --tables=1 --table-size=10000 oltp_read_only prepare >"$SYSBENCH_LOG" 2>&1; then
+          timeout 18 "${sysbench_cmd[@]}" "${sysbench_auth_args[@]}" --mysql-db=lab_probe --tables=1 --time=15 --threads=4 oltp_read_only run >"$RUN_LOG" 2>&1 &
           SYSBENCH_PID=$!
           sleep 1
           profile_program="profile:hz:49 /pid == $DB_PID/ { @[ustack(perf, 64)] = count(); }"
@@ -557,12 +590,12 @@ early=sum(count for stack,count in records if len(stack)<=3)
     set_error frame_pointers.schema_check "$schema_exists"
   fi
 else
-  set_error frame_pointers.db 'database PID or valid root option file is unavailable'
+  set_error frame_pointers.db 'database PID or usable root login is unavailable'
 fi
 
 if [[ "$SCHEMA_CREATED" -eq 1 ]]; then
   drop_output=""
-  if drop_output="$(timeout 5 "$DB_CLI" --defaults-extra-file="$OPTION_FILE" -e 'DROP DATABASE IF EXISTS lab_probe' 2>&1)"; then
+  if drop_output="$(timeout 5 "${DB_AUTH_CMD[@]}" -e 'DROP DATABASE IF EXISTS lab_probe' 2>&1)"; then
     SCHEMA_CREATED=0
   else
     set_error frame_pointers.cleanup "$drop_output"

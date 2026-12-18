@@ -77,8 +77,9 @@ function privateGroupVerdict(fileSystem, euid, identity) {
   } catch { return false; }
 }
 
-function trustedPosixPath(file, fileSystem = fs, euid = process.geteuid(), identity, platform = process.platform) {
-  if (typeof file !== 'string' || !path.posix.isAbsolute(file)) return false;
+function trustedPosixPath(file, fileSystem = fs, euid = typeof process.geteuid === 'function' ? process.geteuid() : null, identity, platform = process.platform) {
+  // No POSIX user (Windows): nothing is trusted here, and nothing throws.
+  if (typeof file !== 'string' || !path.posix.isAbsolute(file) || !Number.isInteger(euid)) return false;
   let privateGroup; // computed at most once per call, only when a group-writable element needs it
   const groupWritable = info => {
     if (platform !== 'linux' || (info.mode & 0o002) || info.uid === undefined || info.gid === undefined) return false;

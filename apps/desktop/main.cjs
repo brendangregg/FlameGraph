@@ -56,7 +56,7 @@ const updatesDirectory = path.join(machineDirectory, 'updates');
 fs.mkdirSync(updatesDirectory, { recursive: true, mode: 0o700 });
 // mkdir leaves an existing folder's mode alone; updater.checkFolder refuses
 // one that is shared, owned by someone else or a link.
-try { if (process.platform !== 'linux' && !fs.lstatSync(updatesDirectory).isSymbolicLink()) fs.chmodSync(updatesDirectory, 0o700); } catch { /* checked before use */ }
+try { if (!fs.lstatSync(updatesDirectory).isSymbolicLink()) fs.chmodSync(updatesDirectory, 0o700); } catch { /* checked before use */ }
 // Managed tools are optional: storage problems must not prevent app startup.
 // Never follow a tools link or chmod a folder owned by another user. The
 // backend checks the path again and reports the reason before any download.
@@ -64,7 +64,7 @@ function prepareToolsDirectory(dataDirectory) {
   const directory = path.join(dataDirectory, 'tools');
   try {
     const info = fs.lstatSync(directory);
-    if (!info.isSymbolicLink() && info.isDirectory() && process.platform !== 'win32' && process.platform !== 'linux' && info.uid === process.geteuid()) {
+    if (!info.isSymbolicLink() && info.isDirectory() && process.platform !== 'win32' && info.uid === process.geteuid()) {
       fs.chmodSync(directory, 0o700);
     }
   } catch (error) {
