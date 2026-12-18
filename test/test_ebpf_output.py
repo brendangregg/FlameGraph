@@ -39,13 +39,13 @@ class EbpfOutputTests(unittest.TestCase):
         self.assertEqual(parsed[1]["data"]["worker"][0]["count"], 3)
         self.assertEqual(parsed[2]["data"], [])
 
-    def test_big_integer_and_retry_error(self):
+    def test_big_integer_and_stack_diagnostic(self):
         events = read_events('{"type":"map","data":{"@n":"9007199254740993"}}', "0.26.0")
         self.assertEqual(events[0]["data"][""], 9007199254740993)
-        with self.assertRaises(EbpfOutputError) as caught:
-            read_events('{"type":"error","data":"failed to look up stack id -17"}', "0.20.2")
-        self.assertTrue(caught.exception.retryable)
-        self.assertTrue(caught.exception.args[0].endswith("."))
+        diagnostic = read_events('{"type":"error","data":"failed to look up stack id -17"}', "0.20.2")[0]
+        self.assertEqual(diagnostic["type"], "warning")
+        self.assertEqual(diagnostic["count"], 1)
+        self.assertIn("lost", diagnostic["data"])
 
     def test_plain_stderr_lines_and_message_events_are_kept_as_text(self):
         # stderr is merged into stdout: bpftrace's plain-text warnings must
@@ -57,14 +57,14 @@ class EbpfOutputTests(unittest.TestCase):
                 '{"type":"warnf","msg":"slow","filename":"stdin","line":1,"col":1}\n'
                 + "x" * 900 + "\n" + "line\n" * 80)
         events = read_events(text, "0.26.0")
-        self.assertEqual(events[0], {"type": "stderr", "name": None, "data": "WARNING: Addrspace is not set"})
+        self.assertEqual(events[0], {"type": "warning", "name": None, "data": "WARNING: Addrspace is not set"})
         self.assertEqual(events[1]["type"], "attached_probes")
         self.assertEqual([e["type"] for e in events[2:5]], ["error", "error", "warning"])
         self.assertEqual(events[2]["data"], "map full")
         self.assertEqual(events[3]["data"], "bpftrace reported map_update_elem.")
         stderr = [e for e in events if e["type"] == "stderr"]
-        self.assertEqual(len(stderr), 50)
-        self.assertEqual(len(stderr[1]["data"]), 500)
+        self.assertEqual(len(stderr), 49)
+        self.assertEqual(len(stderr[0]["data"]), 500)
 
     def test_bad_truncated_and_oversized(self):
         for text, cap in (("{bad}\n", 99), ('{"type":"map"', 99), ("12345", 4),
@@ -79,17 +79,17 @@ class EbpfOutputTests(unittest.TestCase):
         perf = ("\n\t55d1c2a0b1f0 row_search_mvcc+1840 (/usr/sbin/mysqld)\n"
                 "\t55d1c2a0a000 do_command+252 (/usr/sbin/mysqld)\n"
                 "\t7f3a1b2c3d4e 0x7f3a1b2c3d4e ([unknown])\n")
-        self.assertEqual(stack_frames(perf), ["[unknown]", "do_command", "row_search_mvcc"])
+        self.assertEqual(stack_frames(perf), ["[unknown]", "do_command (/usr/sbin/mysqld)", "row_search_mvcc (/usr/sbin/mysqld)"])
         # The same function at another address folds into the same frame.
         other = "\n\t55d1c2a0b2aa row_search_mvcc+2026 (/usr/sbin/mysqld)\n\t55d1c2a0a0ff do_command+7 (/usr/sbin/mysqld)\n"
-        self.assertEqual(stack_frames(other)[-2:], ["do_command", "row_search_mvcc"])
+        self.assertEqual(stack_frames(other)[-2:], ["do_command (/usr/sbin/mysqld)", "row_search_mvcc (/usr/sbin/mysqld)"])
         # 0.26: inlined frames and an unwind failure that ends the stack.
         newer = ("\n\t55d1c2a0b1f0 ut_lock (inlined)\n\t55d1c2a0b1f0 lock_rec_lock+12 (/usr/sbin/mariadbd)\n"
                  "        <unwind failure>\n\t55d1c2a0a000 ignored+1 (/usr/sbin/mariadbd)\n")
-        self.assertEqual(stack_frames(newer), ["[unwind failure]", "lock_rec_lock", "ut_lock"])
+        self.assertEqual(stack_frames(newer), ["[unwind failure]", "lock_rec_lock (/usr/sbin/mariadbd)", "ut_lock"])
         # Kernel stacks and hexadecimal offsets.
         self.assertEqual(stack_frames("\n\tffffffff81000000 vfs_fsync_range+0x4d ([kernel.kallsyms])\n"),
-                         ["vfs_fsync_range"])
+                         ["vfs_fsync_range ([kernel.kallsyms])"])
 
     def test_histogram_percentiles_are_estimates_from_buckets(self):
         h = histogram([{"min": 1, "max": 2, "count": 2},

@@ -556,13 +556,18 @@ class TestEbpfParse(unittest.TestCase):
             res_sys["rows"][0],
             {
                 "thread": "connection",
-                "syscall": "fsync",
+                "syscall": "syscall 74",
                 "calls": 5,
                 "total_ms": 2.5,
                 "avg_us": 500.0,
                 "errors": 1,
             },
         )
+        with mock.patch.object(ebpf_catalog, "ebpf_output", _make_mock_output(sys_events)):
+            res_sys_x86 = ebpf_catalog.parse(
+                "syscalls", "dummy", "0.26.0", threads={"arch": "x86_64"}
+            )
+        self.assertEqual(res_sys_x86["rows"][0]["syscall"], "fsync")
 
     def test_parse_events_slow_fs_and_page_faults_oom(self):
         fs_events = [
@@ -606,12 +611,12 @@ class TestEbpfParse(unittest.TestCase):
         self.assertEqual(res["retryable"], True)
         self.assertIn("stack id -17", res["error"])
 
-        # Retryable error reported as a bpftrace JSON error event.
-        ev_err = [{"type": "error", "name": None, "data": {"msg": "failed to look up stack id -17"}}]
+        # The output parser normalizes recoverable stack diagnostics to notes.
+        ev_err = [{"type": "warning", "name": "stack", "data": "Stack lookup failed (-17): 1 diagnostic; samples were lost."}]
         with mock.patch.object(ebpf_catalog, "ebpf_output", _make_mock_output(ev_err)):
             res2 = ebpf_catalog.parse("cpu_profile", "bad", "0.20.2")
-        self.assertEqual(res2["retryable"], True)
-        self.assertIn("retry", res2["error"].lower())
+        self.assertEqual(res2["total"], 0)
+        self.assertIn("lost", res2["notes"][0])
 
         # Non-retryable malformed/truncated output never escapes as an exception.
         bad = _MockEbpfOutputError("bpftrace output was truncated.", retryable=False)
@@ -684,7 +689,8 @@ class RealOutputIntegrationTests(unittest.TestCase):
         self.assertEqual(res["kind"], "stacks", res)
         self.assertEqual(res["total"], 12)
         self.assertEqual(res["stacks"][0]["frames"],
-                         ["start_thread", "pfs_spawn_thread", "handle_connection", "row_search_mvcc"])
+                         ["start_thread (/lib/libc.so.6)", "pfs_spawn_thread (/usr/sbin/mysqld)",
+                          "handle_connection (/usr/sbin/mysqld)", "row_search_mvcc (/usr/sbin/mysqld)"])
         self.assertAlmostEqual(res["early_stop_ratio"], 2 / 12, places=4)
         self.assertNotIn("notes", res)
 

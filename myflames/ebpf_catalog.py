@@ -326,6 +326,7 @@ OS_THREAD_KINDS: Dict[str, str] = {
     "signal_handler": "server",
     "parser_srv": "server",
     "timer_thread": "server",
+    "timer_notifier": "server",
     "statement_timer": "server",
     "delayed_insert": "server",
     "mysqld": "server",
@@ -334,16 +335,27 @@ OS_THREAD_KINDS: Dict[str, str] = {
 
 # Performance Schema threads.NAME values (MySQL 5.7+, MariaDB 10.11/11.4+ where OS
 # threads stay named "mysqld"/"mariadbd").
+# Verified against:
+# - mysql-server: sql/mysqld.cc:14240-14258, sql/rpl_replica.cc:452-460,
+#   sql/events.cc:1041-1045, storage/innobase/handler/ha_innodb.cc:832-899,
+#   plugin/x/src/xpl_performance_schema.cc:35-40, plugin/clone/src/clone_plugin.cc:114-117,
+#   mysys/my_init.cc:573-575 (thread_timer_notifier)
+# - mariadb-server: sql/mysqld.cc:1199-1209, sql/slave.cc:260-264,
+#   sql/events.cc:1025-1029, sql/threadpool_generic.cc:80-88 (category "threadpool"),
+#   sql/log.cc:13519-13522 (binlog_bg), sql/wsrep_mysqld.cc:252-260,
+#   storage/innobase/handler/ha_innodb.cc:610-615 (ib_tpool_worker),
+#   storage/maria/ha_maria.cc:337-342,361 (category "aria"),
+#   mysys/my_init.c:525-528 (statement_timer)
 PSI_THREAD_KINDS: Dict[str, str] = {
     "thread/sql/one_connection": "connection",
     "thread/sql/admin_interface": "connection",
-    "thread/sql/worker_thread": "connection",
+    "thread/threadpool/worker_thread": "connection",
     "thread/mysqlx/worker": "connection",
     "thread/mysqlx/acceptor_network": "connection",
     "thread/innodb/io_read_thread": "InnoDB I/O",
     "thread/innodb/io_write_thread": "InnoDB I/O",
     "thread/innodb/io_ibuf_thread": "InnoDB I/O",
-    "thread/innodb/thread_pool_thread": "InnoDB I/O",
+    "thread/innodb/ib_tpool_worker": "InnoDB I/O",
     "thread/innodb/log_writer_thread": "InnoDB log",
     "thread/innodb/log_flusher_thread": "InnoDB log",
     "thread/innodb/log_checkpointer_thread": "InnoDB log",
@@ -351,11 +363,13 @@ PSI_THREAD_KINDS: Dict[str, str] = {
     "thread/innodb/log_flush_notifier_thread": "InnoDB log",
     "thread/innodb/log_files_governor_thread": "InnoDB log",
     "thread/innodb/log_archiver_thread": "InnoDB log",
+    "thread/innodb/meb::redo_log_archive_consumer_thread": "InnoDB log",
     "thread/innodb/page_flush_thread": "InnoDB buffer pool",
     "thread/innodb/page_flush_coordinator_thread": "InnoDB buffer pool",
+    "thread/innodb/bulk_flusher_thread": "InnoDB buffer pool",
     "thread/innodb/page_cleaner": "InnoDB buffer pool",
     "thread/innodb/buf_resize_thread": "InnoDB buffer pool",
-    "thread/innodb/buf_create_thread": "InnoDB buffer pool",
+    "thread/innodb/buf_pool_create_thread": "InnoDB buffer pool",
     "thread/innodb/buf_dump_thread": "InnoDB buffer pool",
     "thread/innodb/page_archiver_thread": "InnoDB buffer pool",
     "thread/innodb/srv_purge_thread": "InnoDB purge",
@@ -367,27 +381,37 @@ PSI_THREAD_KINDS: Dict[str, str] = {
     "thread/innodb/dict_stats_thread": "InnoDB background",
     "thread/innodb/ddl_thread": "InnoDB background",
     "thread/innodb/trx_recovery_rollback_thread": "InnoDB background",
+    "thread/innodb/recv_writer_thread": "InnoDB background",
+    "thread/innodb/clone_ddl_thread": "InnoDB background",
+    "thread/innodb/clone_gtid_thread": "InnoDB background",
+    "thread/innodb/fts_optimize_thread": "InnoDB background",
+    "thread/innodb/fts_parallel_merge_thread": "InnoDB background",
+    "thread/innodb/fts_parallel_tokenization_thread": "InnoDB background",
+    "thread/innodb/bulk_alloc_thread": "InnoDB background",
     "thread/innodb/trx_rollback": "InnoDB background",
     "thread/innodb/page_encrypt": "InnoDB background",
     "thread/innodb/parallel_read_thread": "InnoDB background",
     "thread/innodb/parallel_rseg_init_thread": "InnoDB background",
-    "thread/maria/checkpoint_bg": "InnoDB background",
+    "thread/aria/checkpoint_bg": "InnoDB background",
+    "thread/aria/soft_sync_bg": "InnoDB background",
     "thread/sql/replica_io": "replication",
     "thread/sql/replica_sql": "replication",
     "thread/sql/replica_worker": "replication",
     "thread/sql/replica_monitor": "replication",
     "thread/sql/slave_io": "replication",
     "thread/sql/slave_sql": "replication",
+    "thread/sql/slave_deadlock_handler": "replication",
     "thread/sql/rpl_parallel": "replication",
     "thread/sql/rpl_opt_tracker": "replication",
     "thread/sql/compress_gtid_table": "replication",
-    "thread/sql/binlog": "replication",
     "thread/sql/binlog_bg": "replication",
     "thread/sql/Ack_receiver": "replication",
     "thread/sql/wsrep_sst_joiner_thread": "replication",
     "thread/sql/wsrep_sst_donor_thread": "replication",
     "thread/sql/wsrep_rollbacker_thread": "replication",
     "thread/sql/wsrep_applier_thread": "replication",
+    "thread/sql/wsrep_sst_joiner_monitor": "replication",
+    "thread/sql/wsrep_sst_donor_monitor": "replication",
     "thread/sql/event_scheduler": "event scheduler",
     "thread/sql/event_worker": "event scheduler",
     "thread/clone/local-task": "clone",
@@ -397,17 +421,40 @@ PSI_THREAD_KINDS: Dict[str, str] = {
     "thread/sql/manager": "server",
     "thread/sql/signal_handler": "server",
     "thread/sql/parser_service": "server",
-    "thread/sql/timer_thread": "server",
+    "thread/threadpool/timer_thread": "server",
+    "thread/mysys/statement_timer": "server",
+    "thread/mysys/thread_timer_notifier": "server",
     "thread/sql/delayed_insert": "server",
 }
 
 # Known MySQL and MariaDB thread entrypoints passed to ebpf_output.early_stop_ratio
 # so frame-pointer loss detection looks past libc's thread start (start_thread / clone3).
-# Sources:
+# Sources and version ranges:
+# - sql/main.cc:26 (both): main
+# - sql/mysqld.cc:10451 (MySQL), sql/mysqld.cc:5952 (MariaDB): mysqld_main
 # - storage/perfschema/pfs.cc:3024 (MySQL), storage/perfschema/pfs.cc:2153 (MariaDB): pfs_spawn_thread
-# - sql/conn_handler/connection_handler_per_thread.cc:246 (MySQL): handle_connection
-# - sql/sql_connect.cc:1405 (MariaDB): handle_one_connection
-# - storage/innobase/include/os0thread-create.h:306 (MySQL): Detached_thread / std::thread
+# - sql/conn_handler/connection_handler_per_thread.cc:246 (MySQL 5.7+): handle_connection
+# - sql/sql_connect.cc:1405,1455 (MariaDB): handle_one_connection, do_handle_one_connection
+# - storage/innobase/include/os0thread-create.h:151,180,306 (MySQL 8.0+): Runnable::operator(),
+#   Detached_thread::operator(), and std::thread (execute_native_thread_routine in libstdc++,
+#   also used by MariaDB 10.11+ tpool/tpool_generic.cc:716)
+# - storage/innobase/log/log0write.cc:2230,2495,2632,2754 (MySQL 8.0+): log_writer, log_flusher,
+#   log_write_notifier, log_flush_notifier
+# - storage/innobase/log/log0log.cc:1205 (MariaDB 10.11/11.4+): log_writer
+# - storage/innobase/log/log0chkp.cc:904 (MySQL 8.0+): log_checkpointer
+# - storage/innobase/log/log0files_governor.cc:1362 (MySQL 8.0.30+): log_files_governor
+# - storage/innobase/os/os0file.cc:6177 (MySQL 5.7+): io_handler_thread
+# - storage/innobase/srv/srv0srv.cc:2690,2789,3032 (MySQL 5.7+): srv_master_thread,
+#   srv_worker_thread, srv_purge_coordinator_thread
+# - storage/innobase/buf/buf0flu.cc:2875,3298 (MySQL 5.7+): buf_flush_page_coordinator_thread,
+#   buf_flush_page_cleaner_thread
+# - storage/innobase/buf/buf0flu.cc:2485 (MariaDB 10.11/11.4+): buf_flush_page_cleaner
+# - sql/rpl_replica.cc:5409,7074 (MySQL), sql/slave.cc:4490,5154 (MariaDB): handle_slave_io, handle_slave_sql
+# - sql/event_scheduler.cc:252 (MySQL), sql/event_scheduler.cc:220 (MariaDB): event_scheduler_thread
+# - sql/mysqld.cc:3820 (MySQL), sql/mysqld.cc:3248 (MariaDB): signal_hand
+# - sql/sql_manager.cc:63 (MySQL), sql/sql_manager.cc:72 (MariaDB): handle_manager
+# - sql/threadpool_generic.cc:556,1540 (MariaDB), tpool/tpool_generic.cc:520 (MariaDB 10.11/11.4+):
+#   worker_main, tpool::thread_pool_generic::worker_main, timer_thread
 THREAD_ENTRIES: Tuple[str, ...] = (
     "main",
     "mysqld_main",
@@ -421,21 +468,23 @@ THREAD_ENTRIES: Tuple[str, ...] = (
     "log_flusher",
     "log_writer",
     "log_checkpointer",
+    "log_write_notifier",
+    "log_flush_notifier",
+    "log_files_governor",
     "io_handler_thread",
     "srv_purge_coordinator_thread",
     "srv_worker_thread",
     "srv_master_thread",
+    "buf_flush_page_coordinator_thread",
     "buf_flush_page_cleaner_thread",
-    "buf_flush_page_cleaner_coordinator",
-    "buf_flush_page_cleaner_worker",
-    "handle_replica_io",
-    "handle_replica_sql",
+    "buf_flush_page_cleaner",
     "handle_slave_io",
     "handle_slave_sql",
     "event_scheduler_thread",
     "signal_hand",
     "handle_manager",
     "worker_main",
+    "tpool::thread_pool_generic::worker_main",
     "timer_thread",
 )
 
@@ -478,6 +527,7 @@ _SYSCALL_NAMES_X86_64: Dict[int, str] = {
     77: "ftruncate",
     87: "unlink",
     202: "futex",
+    208: "io_getevents",
     209: "io_submit",
     210: "io_cancel",
     217: "getdents64",
@@ -489,7 +539,7 @@ _SYSCALL_NAMES_X86_64: Dict[int, str] = {
     262: "newfstatat",
     271: "ppoll",
     277: "sync_file_range",
-    279: "io_getevents",
+    279: "move_pages",
     281: "epoll_pwait",
     285: "fallocate",
     288: "accept4",
@@ -806,10 +856,14 @@ class _Syntax:
 
 def _prog_cpu_profile(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     seconds = opts["seconds"]
+    # 0.26 src/output/json.cpp:111 erases spaces in tuple keys, making
+    # perf's address/symbol boundary ambiguous. get_stack() at
+    # src/bpftrace.cpp:1104 emits only the symbol in bpftrace mode.
+    mode = "bpftrace" if syn.ver[:2] >= (0, 26) else "perf"
     return "\n".join(
         [
             "profile:hz:49 /pid == %d/ {" % pid,
-            "  @samples[tid, comm, ustack(perf, 64), kstack(perf, 32)] = count();",
+            "  @samples[tid, comm, ustack(%s, 64), kstack(%s, 32)] = count();" % (mode, mode),
             "}",
             "interval:s:%d {" % seconds,
             "  exit();",
@@ -820,12 +874,12 @@ def _prog_cpu_profile(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
 
 def _prog_off_cpu(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     seconds = opts["seconds"]
+    mode = "bpftrace" if syn.ver[:2] >= (0, 26) else "perf"
     a = syn.args
     del_st = syn.delete("@off_ts", "$t")
     del_cm = syn.delete("@off_comm", "$t")
     del_u = syn.delete("@off_u", "$t")
     del_k = syn.delete("@off_k", "$t")
-    del_exit_flag = syn.delete("@exiting", "$tid")
     del_exit_ts = syn.delete("@off_ts", "$tid")
     del_exit_cm = syn.delete("@off_comm", "$tid")
     del_exit_u = syn.delete("@off_u", "$tid")
@@ -834,15 +888,18 @@ def _prog_off_cpu(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
         [
             "tracepoint:sched:sched_switch {",
             "  $tid = (uint64)tid;",
-            "  if (pid == %d) {" % pid,
-            "    if (@exiting[$tid] > 0) {",
-            "      " + del_exit_flag,
-            "    } else {",
-            "      @off_ts[$tid] = nsecs;",
-            "      @off_comm[$tid] = comm;",
-            "      @off_u[$tid] = ustack(perf, 64);",
-            "      @off_k[$tid] = kstack(perf, 32);",
-            "    }",
+            # Linux v6.1 kernel/exit.c:763-821: exit_files and other work
+            # can sleep after sched_process_exit. Do not use a one-switch
+            # flag. The tracepoint reports EXIT_DEAD (16)/EXIT_ZOMBIE (32)
+            # via __task_state_index, not the raw TASK_DEAD state (128):
+            # include/trace/events/sched.h:178-205, include/linux/sched.h.
+            # Intermediate cleanup sleeps are measurable; terminal switches
+            # cannot leave a timestamp to be consumed by a reused TID.
+            "  if (pid == %d && (%sprev_state & 48) == 0) {" % (pid, a),
+            "    @off_ts[$tid] = nsecs;",
+            "    @off_comm[$tid] = comm;",
+            "    @off_u[$tid] = ustack(%s, 64);" % mode,
+            "    @off_k[$tid] = kstack(%s, 32);" % mode,
             "  }",
             "  $t = (uint64)%snext_pid;" % a,
             "  $st = @off_ts[$t];",
@@ -857,7 +914,6 @@ def _prog_off_cpu(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "}",
             "tracepoint:sched:sched_process_exit /pid == %d/ {" % pid,
             "  $tid = (uint64)tid;",
-            "  @exiting[$tid] = 1;",
             "  if (@off_ts[$tid] > 0) {",
             "    " + del_exit_ts,
             "    " + del_exit_cm,
@@ -870,7 +926,6 @@ def _prog_off_cpu(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
             "  clear(@off_comm);",
             "  clear(@off_u);",
             "  clear(@off_k);",
-            "  clear(@exiting);",
             "  exit();",
             "}",
         ]
@@ -1262,10 +1317,22 @@ def kill_budget(
     options: Optional[Dict[str, Any]],
     version: str,
 ) -> int:
-    """Return timeout budget in seconds: duration + exit-time symbol resolution + margin.
+    """Return timeout budget in seconds: duration + exit-time resolution + margin, bounded.
 
-    Phase 0 measured exit-time user symbol resolution on 1 vCPU stripped binaries:
-    ~115 s on bpftrace 0.14, ~35 s on 0.17, ~1-2 s on 0.20, ~0.3 s on 0.26 unstripped.
+    Sized from the Linux VM lab fixture headers (10 s requested_seconds across all
+    seven VMs; test/fixtures/ebpf/live/<version>/<entry>-<vm>.json):
+    - Non-stack entries: observed runtime 11-13 s (+1 to +3 s overhead across 0.14-0.26).
+      Margins: +20 s for tcp_retransmits_drops (ksym() at exit), +15 s for all others.
+    - cpu_profile: observed +15 s on 0.14.0 (u2204-ma1011, 25 s), +56 s on 0.17.0
+      (deb12-ps84, 66 s), +7 s on 0.20.2 (u2404-my80d/my84, 17 s), +3 to +8 s on 0.26.0
+      (r9-ma114 13 s, fed-ma118 14 s, r9-my97 18 s).
+      Margins: +140 s (<0.17), +95 s (0.17-0.19), +45 s (0.20-0.25), +35 s (0.26+).
+    - off_cpu: observed +103 s on 0.14.0 (u2204-ma1011, 113 s), killed at 86 s (+76 s,
+      exit 124) on 0.17.0 (deb12-ps84, 75 s kill budget) before symbol resolution finished,
+      +7 to +12 s on 0.20.2 (u2404-my84 17 s, u2404-my80d 22 s), +7 to +25 s on 0.26.0
+      (fed-ma118/r9-ma114 17 s, r9-my97 35 s).
+      Margins: +160 s (<0.17), +150 s (0.17-0.19), +50 s (0.20-0.25), +55 s (0.26+).
+    - Total budget is capped at 600 s (matching remote_trace.plan's upper bound).
     """
     entry = get_entry(entry_id)
     ver = parse_version(version)
@@ -1275,19 +1342,31 @@ def kill_budget(
     duration = int(valid_opts["seconds"])
 
     if entry.kind == "stacks":
-        if ver[:2] < (0, 17):
-            resolution_margin = 140
-        elif ver[:2] < (0, 26):
-            resolution_margin = 65
+        if entry.id == "off_cpu":
+            if ver[:2] < (0, 17):
+                resolution_margin = 160
+            elif ver[:2] < (0, 20):
+                resolution_margin = 150
+            elif ver[:2] < (0, 26):
+                resolution_margin = 50
+            else:
+                resolution_margin = 55
         else:
-            resolution_margin = 35
-        return duration + resolution_margin
+            if ver[:2] < (0, 17):
+                resolution_margin = 140
+            elif ver[:2] < (0, 20):
+                resolution_margin = 95
+            elif ver[:2] < (0, 26):
+                resolution_margin = 45
+            else:
+                resolution_margin = 35
+        return min(duration + resolution_margin, 600)
 
     if entry.id == "tcp_retransmits_drops":
         # Uses ksym() resolution for kfree_skb locations at exit.
-        return duration + 20
+        return min(duration + 20, 600)
 
-    return duration + 15
+    return min(duration + 15, 600)
 
 
 def _lookup_os_thread_kind(comm: str) -> Optional[str]:
@@ -1495,7 +1574,7 @@ def _format_early_stop_note(ratio: Optional[float], total: int) -> str:
     else:
         pct_text = "%.1f%%" % pct
     return (
-        "%s of samples stop before reaching the thread entry (missing frame pointers)."
+        "%s of samples stop before reaching the thread entry. Missing symbols, frame pointers, or the stack depth limit can cause this."
         % pct_text
     )
 
@@ -1510,7 +1589,7 @@ def _parse_stacks(
     total = 0
 
     for ev in events:
-        if ev.get("type") != "map":
+        if ev.get("type") != "map" or ev.get("name") != ("@samples" if entry.id == "cpu_profile" else "@offcpu"):
             continue
         data = ev.get("data")
         if not isinstance(data, dict):
@@ -1519,9 +1598,11 @@ def _parse_stacks(
             if not isinstance(key_text, str):
                 continue
             try:
+                if isinstance(raw_val, bool) or not isinstance(raw_val, (int, str)):
+                    raise ValueError()
                 count = int(raw_val)
             except (TypeError, ValueError):
-                continue
+                raise ValueError("bpftrace stack sample count must be an integer.")
             if count <= 0:
                 continue
             tid, comm, ustack_text, kstack_text = _split_stack_key(key_text)
@@ -1547,12 +1628,18 @@ def _parse_stacks(
     ratio = float(raw_ratio) if raw_ratio is not None else None
     truncated = len(all_stacks) > _MAX_STACK_ROWS
     stacks_out = all_stacks[:_MAX_STACK_ROWS]
+    note = _format_early_stop_note(ratio, total)
+    if any(frame.startswith("[ambiguous perf frame]") for stack in all_stacks for frame in stack["frames"]):
+        note = ("Stack completeness is unknown: this recording has ambiguous address/symbol boundaries "
+                "from bpftrace 0.26 perf output. Record again using address-free stacks.")
+    elif any(frame == "[frame too long]" for stack in all_stacks for frame in stack["frames"]):
+        note = "Stack completeness is unknown: an oversized stack frame was omitted."
     return {
         "kind": "stacks",
         "total": total,
         "truncated": truncated,
         "early_stop_ratio": round(ratio, 4) if ratio is not None else None,
-        "early_stop_note": _format_early_stop_note(ratio, total),
+        "early_stop_note": note,
         "stacks": stacks_out,
     }
 
@@ -1676,12 +1763,20 @@ def _parse_histogram(
     }
 
 
-def _syscall_label(raw_id: str) -> str:
+def _is_x86_64_arch(arch: Optional[str]) -> bool:
+    if not isinstance(arch, str):
+        return False
+    return arch.strip().lower() in ("x86_64", "amd64", "x64", "x86-64")
+
+
+def _syscall_label(raw_id: str, arch: Optional[str] = None) -> str:
     try:
         num = int(raw_id)
     except (TypeError, ValueError):
         return _clean_text(raw_id, 64)
-    return _SYSCALL_NAMES_X86_64.get(num, "syscall_%d" % num)
+    if _is_x86_64_arch(arch):
+        return _SYSCALL_NAMES_X86_64.get(num, "syscall %d" % num)
+    return "syscall %d" % num
 
 
 def _drop_reason_label(raw_reason: str) -> str:
@@ -1812,8 +1907,15 @@ def _parse_tcp_retransmits_table(events: List[Dict[str, Any]]) -> Dict[str, Any]
 
 
 def _parse_syscalls_table(
-    events: List[Dict[str, Any]], threads: Optional[Any]
+    events: List[Dict[str, Any]],
+    threads: Optional[Any],
+    arch: Optional[str] = None,
 ) -> Dict[str, Any]:
+    resolved_arch = arch
+    if resolved_arch is None and isinstance(threads, dict):
+        cand = threads.get("arch") if "arch" in threads else threads.get("machine")
+        if isinstance(cand, str):
+            resolved_arch = cand
     calls: Dict[Tuple[str, str], int] = {}
     total_us: Dict[Tuple[str, str], int] = {}
     errors: Dict[Tuple[str, str], int] = {}
@@ -1834,15 +1936,15 @@ def _parse_syscalls_table(
             if len(parts) == 3 and parts[0].strip().isdigit():
                 tid: Optional[int] = int(parts[0].strip())
                 comm = parts[1]
-                sc_name = _syscall_label(parts[2].strip())
+                sc_name = _syscall_label(parts[2].strip(), arch=resolved_arch)
             elif len(parts) == 2:
                 tid = None
                 comm = parts[0]
-                sc_name = _syscall_label(parts[1].strip())
+                sc_name = _syscall_label(parts[1].strip(), arch=resolved_arch)
             else:
                 tid = None
                 comm = ""
-                sc_name = _syscall_label(str(raw_key).strip())
+                sc_name = _syscall_label(str(raw_key).strip(), arch=resolved_arch)
             kind = thread_kind(comm=comm, tid=tid, threads=threads)
             key = (kind, sc_name)
             if name == "@calls":
@@ -2090,35 +2192,51 @@ def parse(
         return {"error": "Unexpected bpftrace event stream.", "retryable": False}
 
     error_msgs: List[str] = []
-    # Plain stderr text and warnings (stderr is merged into stdout by the
-    # transport): bpftrace's own compile or attach error when nothing else
-    # came back, otherwise notes shown with the result.
+    # Warnings are notes even for an empty recording. Explicit errors remain
+    # errors even if some samples arrived; unknown stderr alone is a failure.
     text_msgs: List[str] = []
+    warning_msgs: List[str] = []
+    fatal_text = False
     has_data = False
+    attached = False
     for ev in events:
         if not isinstance(ev, dict):
             continue
         ev_type = ev.get("type")
         if ev_type in ("stderr", "warning"):
             line = _clean_text(ev.get("data"), 400)
-            if line and len(text_msgs) < _MAX_TEXT_NOTES:
-                text_msgs.append(line)
+            if ev_type == "stderr":
+                is_error = ev.get("severity") == "error" or bool(re.search(r"(?:^|: )ERROR: ", line))
+                if is_error and not fatal_text and line:
+                    text_msgs.insert(0, line)
+                elif line and len(text_msgs) < _MAX_TEXT_NOTES:
+                    text_msgs.append(line)
+                fatal_text = fatal_text or is_error
+            elif line:
+                # Counted sample-loss diagnostics must survive a flood of
+                # compiler warning context lines.
+                if ev.get("name") in ("stack", "files"):
+                    warning_msgs.insert(0, line)
+                elif len(warning_msgs) < _MAX_TEXT_NOTES:
+                    warning_msgs.append(line)
             continue
         if ev_type == "error":
             msg = _extract_error_message(ev)
-            if "failed to look up stack id" in msg.lower():
-                return {
-                    "error": "Stack lookup failed in bpftrace (%s); retry the recording." % msg,
-                    "retryable": True,
-                }
             if msg:
                 error_msgs.append(msg)
+        elif ev_type == "attached_probes":
+            attached = True
         elif ev_type in ("map", "hist", "stats", "printf"):
             has_data = True
 
     if error_msgs and not has_data:
         return {"error": error_msgs[0], "retryable": False}
-    if text_msgs and not has_data:
+    if error_msgs:
+        # A helper or runtime error after data arrived (a full map, a failed
+        # read) drops some events but keeps what was recorded: say so.
+        warning_msgs.insert(0, "bpftrace reported an error during the recording, so the result may be incomplete: "
+                         + _clean_text(error_msgs[0], 300))
+    if fatal_text or (text_msgs and not has_data and not attached):
         return {"error": "bpftrace stopped: " + " ".join(text_msgs[:3]), "retryable": False}
 
     try:
@@ -2132,8 +2250,8 @@ def parse(
         elif entry.kind == "events":
             result = _parse_events(entry, events, threads)
         if result is not None:
-            if text_msgs or error_msgs:
-                result["notes"] = (error_msgs + text_msgs)[:_MAX_TEXT_NOTES]
+            if warning_msgs or text_msgs:
+                result["notes"] = (warning_msgs + text_msgs)[:_MAX_TEXT_NOTES]
             return result
     except output_err_cls as exc:
         return {

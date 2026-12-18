@@ -2,10 +2,10 @@
 
 Emitter formats checked against bpftrace v0.14.0, v0.17.0, v0.20.2 and
 v0.26.0 source_output emitters:
-https://github.com/bpftrace/bpftrace/blob/v0.14.0/src_output.cpp
-https://github.com/bpftrace/bpftrace/blob/v0.17.0/src_output.cpp
-https://github.com/bpftrace/bpftrace/blob/v0.20.2/src_output.cpp
-https://github.com/bpftrace/bpftrace/blob/v0.26.0/src_output_json.cpp
+https://github.com/bpftrace/bpftrace/blob/v0.14.0/src/output.cpp
+https://github.com/bpftrace/bpftrace/blob/v0.17.0/src/output.cpp
+https://github.com/bpftrace/bpftrace/blob/v0.20.2/src/output.cpp
+https://github.com/bpftrace/bpftrace/blob/v0.26.0/src/output/json.cpp
 Multi-key map keys are retained as the emitter's comma-joined key text.
 """
 import json
@@ -26,11 +26,68 @@ _TYPES = {"attached_probes", "map", "hist", "stats", "printf",
 _MESSAGE_TYPES = {"helper_error": "error", "runtime_error": "error", "errorf": "error", "warnf": "warning"}
 # The SSH transport merges stderr into stdout, and bpftrace prints parse,
 # semantic and attach errors there as plain text in every supported version
-# (src/log.h). Such lines are kept as "stderr" events, capped in length and
-# count, never parsed as JSON.
+# (src/log.h). Warnings and their source context are notes; other text stays
+# stderr. Only exact known diagnostics can be removed from interrupted JSON.
 _TEXT_LINE_CAP = 500
 _TEXT_LINES_MAX = 50
-_THREAD_DEFAULTS = ("start_thread", "clone", "clone3")
+_THREAD_DEFAULTS = ("start_thread", "clone", "__clone", "clone3", "__clone3")
+_STACK_LINE_CAP = 4096
+# Only these complete, observed stderr diagnostics may interrupt a JSON line.
+# get_stack(): v0.14 src/bpftrace.cpp:1729, v0.17:1760, v0.20.2:1990.
+_DIAGNOSTIC_LINE = re.compile(
+    r"(?P<stack>(?:ERROR: )?failed to look up stack id -17(?: \(pid -?[0-9]+\): -?[0-9]+)?)$"
+    r"|(?P<files>Opening /proc/[0-9]+/root failed: Too many open files)$")
+_SEVERITY = re.compile(r"(?:^|: )(WARNING|ERROR): ")
+
+
+def _event_lines(text):
+    """Rejoin JSON only across allowlisted, newline-terminated diagnostics.
+
+    No braces, quotes or arbitrary stderr are repaired. A truncated map still
+    fails. Joining fragments once avoids repeatedly copying/decoding big maps.
+    Literal diagnostic text inside a complete JSON string cannot match the
+    line suffix because its closing quote follows it.
+    """
+    pending = []
+    lost_stack = False
+    for line in text.split("\n"):
+        line = line.rstrip("\r")
+        match = _DIAGNOSTIC_LINE.search(line)
+        if match:
+            prefix = line[:match.start()]
+            if pending or not prefix.strip() or prefix.lstrip().startswith("{"):
+                name = "stack" if match.group("stack") else "files"
+                lost_stack = lost_stack or name == "stack"
+                yield None, name
+                if prefix:
+                    pending.append(prefix)
+                continue
+        if pending:
+            # Even an empty continuation is the original stdout newline.
+            # It terminates the event, including when stderr interrupted
+            # immediately after the last closing brace.
+            line = "".join(pending) + line
+            pending = []
+        yield line, None
+    if pending:
+        raise EbpfOutputError("bpftrace output contains a malformed or truncated event.", lost_stack)
+
+
+def _map_value(value):
+    # clear() is asynchronous. Helper maps of comm/path/stack strings can be
+    # populated again before detach and appear in the final automatic dump.
+    if isinstance(value, str) and not re.fullmatch(r"-?[0-9]+", value):
+        return value
+    return _int(value)
+
+
+def _stats(value, depth=0):
+    """Stats may be a scalar record or a keyed map of records."""
+    if isinstance(value, dict) and depth < 2:
+        return {key: _stats(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, float):
+        return value
+    return _int(value)
 
 
 def _int(value):
@@ -74,22 +131,48 @@ def read_events(text, version, cap=8 << 20):
         raise EbpfOutputError("bpftrace output exceeds the size limit.")
     events = []
     text_lines = 0
-    for line in text.splitlines():
+    diagnostics = {"stack": 0, "files": 0}
+    warning_context = False
+    kept_plain_error = False
+    for line, diagnostic in _event_lines(text):
+        if diagnostic:
+            diagnostics[diagnostic] += 1
+            continue
         if not line.strip():
+            warning_context = False
             continue
         if not line.lstrip().startswith("{"):
+            severity = _SEVERITY.search(line)
+            if severity:
+                warning_context = severity.group(1) == "WARNING"
+            # Compiler source/caret lines belong to the preceding warning.
+            # A later ERROR always overrides it, even past the text-note cap.
+            is_error = bool(severity and severity.group(1) == "ERROR")
             text_lines += 1
-            if text_lines <= _TEXT_LINES_MAX:
-                events.append({"type": "stderr", "name": None, "data": line.strip()[:_TEXT_LINE_CAP]})
+            if text_lines <= _TEXT_LINES_MAX or (is_error and not kept_plain_error):
+                event = {"type": "warning" if warning_context else "stderr", "name": None,
+                         "data": line.strip()[:_TEXT_LINE_CAP]}
+                if is_error:
+                    event["severity"] = "error"
+                events.append(event)
+                kept_plain_error = kept_plain_error or is_error
             continue
+        warning_context = False
         try:
             item = json.loads(line)
             if isinstance(item, dict) and item.get("type") in _MESSAGE_TYPES:
+                if (item["type"] == "helper_error" and item.get("helper") == "get_stackid"
+                        and item.get("retcode") == -17):
+                    diagnostics["stack"] += 1
+                    continue
                 message = item.get("msg")
                 if not isinstance(message, str):
                     message = "bpftrace reported %s." % str(item.get("helper") or item["type"])[:80]
-                events.append({"type": _MESSAGE_TYPES[item["type"]], "name": None,
-                               "data": message[:_TEXT_LINE_CAP]})
+                event = {"type": _MESSAGE_TYPES[item["type"]], "name": None,
+                         "data": message[:_TEXT_LINE_CAP]}
+                if item["type"] == "helper_error":
+                    event.update(helper=item.get("helper"), retcode=item.get("retcode"))
+                events.append(event)
                 continue
             if not isinstance(item, dict) or item.get("type") not in _TYPES or "data" not in item:
                 raise ValueError()
@@ -105,16 +188,16 @@ def read_events(text, version, cap=8 << 20):
                     raise ValueError()
                 if typ == "map":
                     if isinstance(raw, dict):
-                        data = {str(k): _int(v) for k, v in raw.items()}
+                        data = {str(k): _map_value(v) for k, v in raw.items()}
                     else:
-                        data = {"": _int(raw)}
+                        data = {"": _map_value(raw)}
                 elif typ == "hist":
                     if isinstance(raw, dict):
                         data = {str(k): _hist_bucket_list(v) for k, v in raw.items()}
                     else:
                         data = _hist_bucket_list(raw)
                 else:
-                    data = raw
+                    data = _stats(raw)
             elif typ in ("attached_probes", "lost_events"):
                 if isinstance(data, dict):
                     if len(data) != 1:
@@ -124,53 +207,82 @@ def read_events(text, version, cap=8 << 20):
             elif typ in ("printf", "error", "time"):
                 if not isinstance(data, (str, int, float, dict, list)):
                     raise ValueError()
-                if typ == "error" and isinstance(data, str) and "failed to look up stack id" in data:
-                    raise EbpfOutputError("bpftrace could not look up a stack identifier.", True)
-            else:
-                retryable = False
+                if typ == "error" and isinstance(data, str):
+                    diagnostic = _DIAGNOSTIC_LINE.fullmatch(data)
+                    if diagnostic:
+                        diagnostics["stack" if diagnostic.group("stack") else "files"] += 1
+                        continue
             events.append({"type": typ, "name": name, "data": data})
         except EbpfOutputError:
             raise
-        except (ValueError, TypeError, json.JSONDecodeError, OverflowError):
-            retry = "failed to look up stack id" in line
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            retry = bool(diagnostics["stack"])
             raise EbpfOutputError("bpftrace output contains a malformed or truncated event.", retry)
+    for name, count in diagnostics.items():
+        if count:
+            message = ("Stack lookup failed (-17): %d diagnostics; stack samples were lost (the lost sample count is unknown)."
+                       if name == "stack" else
+                       "Opening /proc/<pid>/root failed: Too many open files (%d diagnostics); some symbols could not be resolved.")
+            events.append({"type": "warning", "name": name, "data": message % count, "count": count})
     return events
 
 
-_UNWIND_FAILURE = "<unwind failure>"
-_PERF_LINE = re.compile(r"^(?:[0-9a-fA-F]+\s+)?(?P<sym>.+?)$")
+def _frame_module(sym):
+    """Split a trailing module in linear time, without parsing C++ arguments."""
+    if sym.endswith(")"):
+        start = sym.rfind("(")
+        module = sym[start + 1:-1]
+        if start > 0 and (module.startswith(("/", "[")) or module == "inlined"):
+            if "(" not in module and ")" not in module:
+                return sym[:start].rstrip(), module
+    return sym, None
 
 
 def stack_frames(stack_text):
-    """Frames root first from a ``ustack(perf, N)`` or ``kstack(perf, N)`` key.
+    """Frames root first, preserving demangled names and available modules.
 
-    bpftrace prints a leading newline, then leaf-to-root lines
-    ``\t<hex address> <name>+<decimal offset> (<module>)``; an unresolved
-    frame is ``0x<address> ([unknown])``; 0.26 marks an inlined frame
-    ``(inlined)`` and may end with ``<unwind failure>`` (bpftrace
-    src/bpftrace.cpp get_stack and resolve_usym at v0.14.0 to v0.20.2,
-    src/usyms.cpp at v0.26.0). Addresses and offsets are dropped so the
-    same function folds into one frame; unresolved frames become
-    ``[unknown]`` and an unwind failure ``[unwind failure]``.
+    perf: ``\t<hex> <symbol>+<offset> (<module>)``; bpftrace mode:
+    ``<symbol>+<offset>``. Sources: src/bpftrace.cpp get_stack at v0.14.0
+    lines 1748-1755, v0.17.0 1779-1786, v0.20.2 2014-2022 and v0.26.0
+    1095-1109. v0.26.0 src/usyms.cpp:21-60 adds inline/source annotations
+    but only perf includes the module. JSON tuple keys lose spaces in
+    v0.26.0 src/output/json.cpp:111, so new recordings use bpftrace mode.
+    Old spaceless perf frames are retained explicitly as ambiguous, never
+    split by guessing an address width or consuming hex-letter symbols.
     """
     if not isinstance(stack_text, str):
         raise EbpfOutputError("Stack data must be text.")
     frames = []
     for line in stack_text.splitlines():
+        if len(line) > _STACK_LINE_CAP:
+            frames.append("[frame too long]")
+            continue
+        perf_line = line.startswith("\t")
         line = line.strip()
         if not line:
             continue
-        if line == _UNWIND_FAILURE:
+        if line in ("<unwind failure>", "<unwindfailure>"):
             frames.append("[unwind failure]")
             break
-        sym = _PERF_LINE.match(line).group("sym").strip()
-        module = re.search(r"\s+\(([^()]*)\)$", sym)
-        if module:
-            sym = sym[:module.start()].rstrip()
-        if module and module.group(1) == "[unknown]" or re.fullmatch(r"0x[0-9a-fA-F]+", sym):
+        parts = line.split(None, 1)
+        if len(parts) == 2 and re.fullmatch(r"(?:0x)?[0-9a-fA-F]+", parts[0]):
+            sym = parts[1]
+        elif perf_line:
+            frames.append("[ambiguous perf frame] " + line)
+            continue
+        else:
+            sym = line
+        if sym.startswith("[inlined]"):
+            sym = sym[len("[inlined]"):].lstrip()
+        # Source locations are optional with the newer symbolizer.
+        sym = sym.split("@/", 1)[0]
+        sym, module = _frame_module(sym)
+        if re.fullmatch(r"0x[0-9a-fA-F]+", sym):
             frames.append("[unknown]")
             continue
         sym = re.sub(r"\+(?:0x[0-9a-fA-F]+|[0-9]+)$", "", sym)
+        if module and module != "inlined":
+            sym += " (" + module + ")"
         frames.append(sym or "[unknown]")
     return list(reversed(frames))
 
@@ -213,9 +325,16 @@ def early_stop_ratio(stacks, thread_entries):
     for stack in stacks:
         count = stack.get("count", 1)
         count = count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 1
-        frames = [frame for frame in stack.get("frames", [])
+        if any(frame.startswith("[ambiguous perf frame]") or frame == "[frame too long]"
+               for frame in stack.get("frames", [])):
+            return None
+        frames = [_frame_module(frame)[0] for frame in stack.get("frames", [])
                   if frame not in _THREAD_DEFAULTS and frame not in ("[unknown]", "[unwind failure]")]
         total += count
-        if not any(frame in entries for frame in frames):
+        # Demangled parameters/templates qualify a name; a longer identifier
+        # or a namespace prefix does not. Retain the readable name for display.
+        if not any(frame == entry or (frame.startswith(entry) and
+                   frame[len(entry):].startswith(("(", "<", " [clone", "[clone")))
+                   for frame in frames for entry in entries):
             stopped += count
     return stopped / float(total)

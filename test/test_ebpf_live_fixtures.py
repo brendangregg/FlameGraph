@@ -19,23 +19,12 @@ LIVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ebp
 
 KNOWN_ERRORS = {
     'block_io_latency-u2204-ma1011': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
-    'off_cpu-u2204-ma1011': ('bpftrace output contains a malformed or truncated event.', True),
-    'slow_fs_ops-u2204-ma1011': ('bpftrace output contains a malformed or truncated event.', False),
     'block_io_latency-deb12-ps84': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
     'off_cpu-deb12-ps84': ('bpftrace output contains a malformed or truncated event.', True),
-    'slow_fs_ops-deb12-ps84': ('bpftrace output contains a malformed or truncated event.', False),
     'block_io_latency-u2404-my80d': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
     'block_io_latency-u2404-my84': ('bpftrace stopped: ERROR: Error loading program: tracepoint:block:block_rq_issue (try -v)', False),
-    'off_cpu-u2404-my80d': ('bpftrace output contains a malformed or truncated event.', True),
-    'off_cpu-u2404-my84': ('bpftrace output contains a malformed or truncated event.', False),
-    'slow_fs_ops-u2404-my80d': ('bpftrace output contains a malformed or truncated event.', False),
-    'slow_fs_ops-u2404-my84': ('bpftrace output contains a malformed or truncated event.', False),
-    'fsync_by_file-fed-ma118': ("bpftrace stopped: stdin:7:10-34: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning) $us = (nsecs - @ts[tid]) / 1000; ~~~~~~~~~~~~~~~~~~~~~~~~", False),
-    'fsync_by_file-r9-ma114': ("bpftrace stopped: stdin:7:10-34: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning) $us = (nsecs - @ts[tid]) / 1000; ~~~~~~~~~~~~~~~~~~~~~~~~", False),
     'page_faults_oom-r9-ma114': ('bpftrace stopped: stdin:6:82-95: ERROR: Struct/union of type \'struct tracepoint:oom:mark_victim_args\' does not contain a field named \'total_vm\' printf("oom_kill\\t%llu\\t%d\\t%lu\\t%lu\\t%lu\\t%d\\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj); ~~~~~~~~~~~~~', False),
     'page_faults_oom-r9-my97': ('bpftrace stopped: stdin:6:82-95: ERROR: Struct/union of type \'struct tracepoint:oom:mark_victim_args\' does not contain a field named \'total_vm\' printf("oom_kill\\t%llu\\t%d\\t%lu\\t%lu\\t%lu\\t%d\\n", elapsed / 1000000, args.pid, args.total_vm, args.anon_rss, args.file_rss, args.oom_score_adj); ~~~~~~~~~~~~~', False),
-    'slow_fs_ops-fed-ma118': ("bpftrace stopped: stdin:7:10-36: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning) $us = (nsecs - @ts_r[tid]) / 1000; ~~~~~~~~~~~~~~~~~~~~~~~~~~", False),
-    'slow_fs_ops-r9-my97': ('bpftrace output contains a malformed or truncated event.', False),
 }
 
 
@@ -85,6 +74,13 @@ class LiveFixtureParseTest(unittest.TestCase):
 
     def test_cpu_profile_has_stacks_with_server_frames_and_a_ratio(self):
         seen = 0
+        # No supplied thread list: completeness uses server function names,
+        # including demangled arguments. Old 0.26 perf output is ambiguous.
+        expected = {
+            "u2204-ma1011": (316, 0.0), "deb12-ps84": (211, 0.4123),
+            "u2404-my80d": (182, 0.3956), "u2404-my84": (174, 0.3563),
+            "fed-ma118": (334, None), "r9-ma114": (309, None), "r9-my97": (282, None),
+        }
         for stem, version, meta, text in _fixtures():
             if meta["entry"] != "cpu_profile":
                 continue
@@ -100,8 +96,14 @@ class LiveFixtureParseTest(unittest.TestCase):
                         for f in stack["frames"])
                     for stack in result["stacks"]))
                 ratio = result["early_stop_ratio"]
-                self.assertIsInstance(ratio, float)
-                self.assertTrue(0.0 <= ratio <= 1.0)
+                self.assertEqual((result["total"], ratio), expected[meta["vm"]])
+                if version == "0.26.0":
+                    # These were captured with the old perf-mode program.
+                    self.assertIsNone(ratio)
+                    self.assertIn("ambiguous", result["early_stop_note"])
+                else:
+                    self.assertIsInstance(ratio, float)
+                    self.assertTrue(0.0 <= ratio <= 1.0)
         self.assertEqual(seen, 7)
 
     def test_off_cpu_and_fsync_where_the_parse_works(self):
@@ -113,7 +115,11 @@ class LiveFixtureParseTest(unittest.TestCase):
                 if meta["entry"] == "off_cpu":
                     self.assertGreater(result["total"], 0)
                     self.assertTrue(result["stacks"])
-                    self.assertIsInstance(result["early_stop_ratio"], float)
+                    if version == "0.26.0":
+                        self.assertIsNone(result["early_stop_ratio"])
+                        self.assertIn("ambiguous", result["early_stop_note"])
+                    else:
+                        self.assertIsInstance(result["early_stop_ratio"], float)
                 else:
                     # finding: vfs_fsync_range is largely inlined, so several VMs record few or no fsyncs
                     self.assertEqual(result["kind"], "histogram")
