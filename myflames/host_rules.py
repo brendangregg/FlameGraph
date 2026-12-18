@@ -1067,9 +1067,8 @@ def _check_swap_activity(host):
     mem = _dict(_dict(host).get("memory"))
     swap_in = _num(mem.get("swap_in_per_s"))
     swap_out = _num(mem.get("swap_out_per_s"))
-    has_raw = ("swap_in_pages" in mem) or ("swap_out_pages" in mem)
-    raw_in = _num(mem.get("swap_in_pages")) if has_raw else None
-    raw_out = _num(mem.get("swap_out_pages")) if has_raw else None
+    raw_in = _num(mem.get("swap_in_pages"))
+    raw_out = _num(mem.get("swap_out_pages"))
     swap_total = _num(mem.get("swap_total_bytes"))
     swap_free = _num(mem.get("swap_free_bytes"))
     faults = _num(mem.get("major_faults_per_s"))
@@ -1082,17 +1081,12 @@ def _check_swap_activity(host):
         "/proc/vmstat",
         "/proc/meminfo",
     )
-    if swap_in is None or swap_out is None:
-        if not (has_raw and raw_out is not None and raw_out > 0):
-            return _unknown_diag(
-                key, host, ("/proc/vmstat", "/proc/meminfo"), "Swap in/out page rates were not reported.", sources, settings=settings
-            )
-    if has_raw and (raw_in is None or raw_out is None):
-        if raw_out is None or raw_out <= 0:
+    if raw_in != 0 or raw_out != 0:
+        if not ((raw_in is not None and raw_in > 0) or (raw_out is not None and raw_out > 0)):
             missing = []
-            if raw_in is None:
+            if raw_in is None or raw_in < 0:
                 missing.append("swap_in_pages")
-            if raw_out is None:
+            if raw_out is None or raw_out < 0:
                 missing.append("swap_out_pages")
             numbers = []
             if swap_in is not None:
@@ -1130,26 +1124,19 @@ def _check_swap_activity(host):
     total_rate = (swap_in + swap_out) if (swap_in is not None and swap_out is not None) else None
     in_disp = _count_text(_round(swap_in, 2)) if swap_in is not None else "unknown"
     out_disp = _count_text(_round(swap_out, 2)) if swap_out is not None else "unknown"
-    if has_raw:
-        in_active = raw_in is not None and raw_in > 0
-        out_active = raw_out is not None and raw_out > 0
-    else:
-        in_active = swap_in > 0
-        out_active = swap_out > 0
+    in_active = raw_in is not None and raw_in > 0
+    out_active = raw_out is not None and raw_out > 0
     if in_active and out_active:
         status = "watch"
         headline = "%s in/s, %s out/s" % (in_disp, out_disp)
-        if has_raw:
-            verdict = "Swapping in and out during the window (%s page%s in, %s page%s out; %s pages/s in, %s pages/s out)." % (
-                _count_text(raw_in),
-                "" if raw_in == 1 else "s",
-                _count_text(raw_out),
-                "" if raw_out == 1 else "s",
-                in_disp,
-                out_disp,
-            )
-        else:
-            verdict = "Swapping in and out during the window (%s pages/s in, %s pages/s out)." % (in_disp, out_disp)
+        verdict = "Swapping in and out during the window (%s page%s in, %s page%s out; %s pages/s in, %s pages/s out)." % (
+            _count_text(raw_in),
+            "" if raw_in == 1 else "s",
+            _count_text(raw_out),
+            "" if raw_out == 1 else "s",
+            in_disp,
+            out_disp,
+        )
         rec = {
             "text": "Check the memory budget cross-check, mysqld VmSwap, and memory PSI; lower innodb_buffer_pool_size or "
                     "per-session limits if memory pressure persists.",
@@ -1160,17 +1147,14 @@ def _check_swap_activity(host):
     elif out_active:
         status = "watch"
         headline = "%s in/s, %s out/s" % (in_disp, out_disp)
-        if has_raw:
-            extra = "; swap_in_pages unknown" if raw_in is None else ""
-            verdict = "Swap-out activity observed (%s page%s out in window%s; %s pages/s in, %s pages/s out)." % (
-                _count_text(raw_out),
-                "" if raw_out == 1 else "s",
-                extra,
-                in_disp,
-                out_disp,
-            )
-        else:
-            verdict = "Swap-out activity observed (%s pages/s in, %s pages/s out)." % (in_disp, out_disp)
+        extra = "; swap_in_pages unknown" if raw_in is None else ""
+        verdict = "Swap-out activity observed (%s page%s out in window%s; %s pages/s in, %s pages/s out)." % (
+            _count_text(raw_out),
+            "" if raw_out == 1 else "s",
+            extra,
+            in_disp,
+            out_disp,
+        )
         rec = {
             "text": "Monitor mysqld VmSwap and memory PSI; consider lowering vm.swappiness (for example to 1) if cold "
                     "anonymous pages are being evicted in favor of page cache.",
@@ -1179,21 +1163,17 @@ def _check_swap_activity(host):
     elif in_active:
         status = "info"
         headline = "%s in/s, %s out/s" % (in_disp, out_disp)
-        if has_raw:
-            verdict = (
-                "Swap-in activity only during the window (%s page%s in; %s pages/s in, %s pages/s out); previously "
-                "swapped pages are returning to RAM without new swap-out."
-            ) % (
-                _count_text(raw_in),
-                "" if raw_in == 1 else "s",
-                in_disp,
-                out_disp,
-            )
-        else:
-            verdict = (
-                "Swap-in activity only during the window (%s pages/s in, %s pages/s out); previously swapped pages are "
-                "returning to RAM without new swap-out."
-            ) % (in_disp, out_disp)
+        verdict = (
+            "Swap-in activity only during the window (%s page%s in; %s pages/s in, %s pages/s out); previously "
+            "swapped pages are returning to RAM without new swap-out."
+        ) % (
+            _count_text(raw_in),
+            "" if raw_in == 1 else "s",
+            in_disp,
+            out_disp,
+        )
+        if raw_out is None or raw_out < 0:
+            verdict = "Swap-in activity observed (%s pages in; swap_out_pages unknown)." % _count_text(raw_in)
         rec = None
     else:
         status = "ok"
@@ -1338,206 +1318,117 @@ def _check_mysqld_rss(host):
     )
 
 
+def _fxc_levels(cg, cpu):
+    """Include every implied ancestor; cpu.stat bandwidth counters are local.
+
+    Linux cgroup v2 documentation, CPU interface files: nr_throttled and
+    throttled_usec exclude throttling inherited from ancestor cgroups.
+    """
+    path = cg.get("path")
+    path_known = isinstance(path, str) and path.startswith("/")
+    if path == "/":
+        return [("/", "unlimited", None, None, False)]
+    levels = [(path if path_known else "leaf (cgroup.path unknown)", cpu.get("leaf_max_state"),
+               _num(cpu.get("throttled_periods")), _num(cpu.get("throttled_usec")), False)]
+    ancestors = cpu.get("ancestors")
+    ancestors = [a for a in ancestors if isinstance(a, dict)] if isinstance(ancestors, list) else []
+    for anc in ancestors:
+        levels.append((anc.get("path") or "ancestor (path unknown)", anc.get("max_state"),
+                       _num(anc.get("throttled_periods")), _num(anc.get("throttled_usec")), False))
+    if not path_known:
+        levels.append(("cgroup.path", "unknown", None, None, True))
+        return levels
+    present = {a.get("path") for a in ancestors if isinstance(a.get("path"), str)}
+    parts = path.strip("/").split("/")
+    for i in range(len(parts) - 1, 0, -1):
+        parent = "/" + "/".join(parts[:i])
+        if parent not in present:
+            levels.append((parent, "unknown", None, None, True))
+    return levels
+
+
 def _check_cgroup_cpu_throttling(host):
     key = "cgroup_cpu_throttling"
     cg = _dict(_dict(host).get("cgroup"))
     cpu = _dict(cg.get("cpu"))
-    cg_path = _safe_text(cg.get("path") or "")
-    periods = _num(cpu.get("periods_per_s"))
-    throttled_periods = _num(cpu.get("throttled_periods_per_s"))
-    throttled_ms = _num(cpu.get("throttled_ms_per_s"))
-    has_raw = ("throttled_periods" in cpu) or ("throttled_usec" in cpu)
-    raw_periods = _num(cpu.get("throttled_periods")) if has_raw else None
-    raw_usec = _num(cpu.get("throttled_usec")) if has_raw else None
-    cpu_max_raw = cpu.get("max")
-    cpu_max = cpu_max_raw if isinstance(cpu_max_raw, dict) and _num(cpu_max_raw.get("cpus")) is not None else None
-    raw_state = cpu.get("max_state")
-    if cpu_max is not None:
-        max_state = "limit"
-    elif raw_state in ("limit", "unlimited", "unknown"):
-        max_state = raw_state
-    else:
-        max_state = "unknown"
-    if max_state == "limit" and cpu_max is None:
-        max_state = "unknown"
-    max_source = _safe_text(cpu.get("max_source") or "")
-    unknown_levels = []
-    for p in cpu.get("unknown_levels") or ():
-        txt = _safe_text(p)
-        if txt and txt not in unknown_levels:
-            unknown_levels.append(txt)
-    cpu_max_unreadable = _unreadable_entries(host, ("cpu.max",))
-    if cpu_max_unreadable and max_state == "unlimited":
-        max_state = "unknown"
-    if cpu_max_unreadable:
-        for entry in cpu_max_unreadable:
-            p = _safe_text(entry.get("path") or "")
-            if p and p not in unknown_levels:
-                unknown_levels.append(p)
-    ancestors = [a for a in (cpu.get("ancestors") or ()) if isinstance(a, dict)]
-    throttled_ancestors = []
-    unknown_ancestors = []
-    for anc in ancestors:
-        anc_path = _safe_text(anc.get("path") or "ancestor")
-        anc_has_raw = ("throttled_periods" in anc) or ("throttled_usec" in anc)
-        if anc_has_raw:
-            ap = _num(anc.get("throttled_periods"))
-            au = _num(anc.get("throttled_usec"))
-            if (ap is not None and ap > 0) or (au is not None and au > 0):
-                throttled_ancestors.append(anc)
-            elif ap is None or au is None:
-                unknown_ancestors.append(anc_path)
-        else:
-            arp = _num(anc.get("throttled_periods_per_s"))
-            arm = _num(anc.get("throttled_ms_per_s"))
-            if (arp is not None and arp > 0) or (arm is not None and arm > 0):
-                throttled_ancestors.append(anc)
-            elif arp is None or arm is None:
-                unknown_ancestors.append(anc_path)
+    path = _safe_text(cg.get("path") or "")
+    levels = _fxc_levels(cg, cpu)
+    throttled = []
+    unknown = []
+    for level_path, state, periods, usec, missing_level in levels:
+        name = _safe_text(level_path)
+        if (periods is not None and periods > 0) or (usec is not None and usec > 0):
+            throttled.append((name, periods, usec))
+        elif missing_level:
+            unknown.append("%s (level or cgroup.path missing)" % name)
+        elif state != "unlimited" and (periods is None or usec is None):
+            reason = "cpu.stat counters missing"
+            if state != "limit":
+                reason += "; cpu.max unreadable or unknown"
+            unknown.append("%s (%s)" % (name, reason))
 
-    sources = (
-        "cgroup.cpu.throttled_periods",
-        "cgroup.cpu.throttled_usec",
-        "cgroup.cpu.throttled_periods_per_s",
-        "cgroup.cpu.throttled_ms_per_s",
-        "cgroup.cpu.max",
-        "cgroup.cpu.max_state",
-        "cgroup.cpu.ancestors",
-        "cpu.stat",
-    )
-    if has_raw:
-        leaf_throttled = (raw_periods is not None and raw_periods > 0) or (raw_usec is not None and raw_usec > 0)
-        leaf_missing = (throttled_periods is None or throttled_ms is None) or (raw_periods is None or raw_usec is None)
-    else:
-        leaf_throttled = (throttled_periods is not None and throttled_periods > 0) or (
-            throttled_ms is not None and throttled_ms > 0
-        )
-        leaf_missing = throttled_periods is None or throttled_ms is None
-
-    if not leaf_throttled and not throttled_ancestors and (throttled_periods is None or throttled_ms is None):
-        return _unknown_diag(
-            key, host, ("cpu.stat",), "cgroup CPU throttling counters (cpu.stat) were not reported.", sources
-        )
-
+    rate_periods = _num(cpu.get("throttled_periods_per_s"))
+    rate_ms = _num(cpu.get("throttled_ms_per_s"))
+    periods_rate = _num(cpu.get("periods_per_s"))
     numbers = []
-    if throttled_periods is not None:
-        numbers.append(health._number_item("throttled_periods_per_s", "Throttled periods", throttled_periods, "/s"))
-    if throttled_ms is not None:
-        numbers.append(health._number_item("throttled_ms_per_s", "Throttled CPU time", throttled_ms, "ms/s"))
-    if periods is not None:
-        numbers.append(health._number_item("periods_per_s", "CFS quota periods", periods, "/s"))
-    if cpu_max is not None:
+    for metric, label, value, unit in (
+        ("throttled_periods_per_s", "Throttled periods", rate_periods, "/s"),
+        ("throttled_ms_per_s", "Throttled CPU time", rate_ms, "ms/s"),
+        ("periods_per_s", "CFS quota periods", periods_rate, "/s"),
+    ):
+        if value is not None:
+            numbers.append(health._number_item(metric, label, value, unit))
+    cpu_max = _dict(cpu.get("max"))
+    cpus = _num(cpu_max.get("cpus"))
+    source = _safe_text(cpu.get("max_source") or "")
+    if cpus is not None:
         numbers.append(health._number_item(
-            "cpu_max", "CPU quota (cpu.max)", _num(cpu_max["cpus"]), "CPUs",
-            "%s CPUs (%s of every %s microseconds)" % (_count_text(_round(_num(cpu_max["cpus"]), 2)),
-                                                     _count_text(_num(cpu_max.get("quota_us"))),
-                                                     _count_text(_num(cpu_max.get("period_us"))))))
-
-    if max_state == "limit" and cpu_max is not None:
-        src_note = _fxa_limit_source_note(max_source, cg_path)
-        if src_note:
-            quota_note = " Effective CPU quota (%s CPUs) is %s." % (_count_text(_round(_num(cpu_max["cpus"]), 2)), src_note)
-        else:
-            quota_note = ""
-        if unknown_levels:
-            quota_note += " Could not read cpu.max at: %s." % _fxa_format_path_list(unknown_levels)
-    elif max_state == "unlimited":
+            "cpu_max", "CPU quota (cpu.max)", cpus, "CPUs",
+            "%s CPUs (%s of every %s microseconds)" % (
+                _count_text(_round(cpus, 2)), _count_text(_num(cpu_max.get("quota_us"))),
+                _count_text(_num(cpu_max.get("period_us"))))))
+        src_note = _fxa_limit_source_note(source, path)
+        quota_note = " Effective CPU quota (%s CPUs) is %s." % (_count_text(_round(cpus, 2)), src_note) if src_note else " Effective CPU quota is %s CPUs." % _count_text(_round(cpus, 2))
+    elif cpu.get("max_state") == "unlimited":
         quota_note = " No CPU quota (cpu.max) is active."
     else:
-        levels_txt = _fxa_format_path_list(unknown_levels)
-        if levels_txt:
-            quota_note = " The CPU quota (cpu.max) could not be read (unknown at: %s)." % levels_txt
-        else:
-            unreadable = _unreadable_text(host, ("cpu.max",), "", exact=())
-            quota_note = " The CPU quota (cpu.max) could not be read." + (" " + unreadable if unreadable else "")
-
-    if leaf_throttled or throttled_ancestors:
-        status = "watch"
-        leaf_ms_disp = _count_text(_round(throttled_ms, 2)) if throttled_ms is not None else "unknown"
-        anc_parts = []
-        for anc in throttled_ancestors:
-            ap_path = _safe_text(anc.get("path") or "ancestor")
-            ap_raw_p = _num(anc.get("throttled_periods"))
-            ap_raw_u = _num(anc.get("throttled_usec"))
-            ap_ms = _num(anc.get("throttled_ms_per_s"))
-            if ap_raw_p is not None or ap_raw_u is not None:
-                anc_parts.append(
-                    "%s (%s period%s, %s us)" % (
-                        ap_path,
-                        _count_text(ap_raw_p) if ap_raw_p is not None else "?",
-                        "" if ap_raw_p == 1 else "s",
-                        _count_text(ap_raw_u) if ap_raw_u is not None else "?",
-                    )
-                )
+        quota_note = " The CPU quota (cpu.max) could not be read."
+    unknown_max = cpu.get("unknown_levels")
+    if isinstance(unknown_max, list) and unknown_max:
+        quota_note += " Could not read cpu.max at: %s." % _fxa_format_path_list(unknown_max)
+    sources = ("cgroup.path", "cgroup.cpu.leaf_max_state", "cgroup.cpu.throttled_periods",
+               "cgroup.cpu.throttled_usec", "cgroup.cpu.throttled_periods_per_s",
+               "cgroup.cpu.throttled_ms_per_s", "cgroup.cpu.max", "cgroup.cpu.max_state",
+               "cgroup.cpu.ancestors", "cpu.stat")
+    if throttled:
+        details = ["%s (%s periods, %s us)" % (name, _count_text(p) if p is not None else "unknown",
+                   _count_text(u) if u is not None else "unknown") for name, p, u in throttled]
+        verdict = "CPU quota throttling occurred in the window at %s." % "; ".join(details)
+        leaf_path, _, leaf_p, leaf_u, _ = levels[0]
+        if not any(name == _safe_text(leaf_path) for name, _, _ in throttled):
+            if leaf_p == 0 and leaf_u == 0:
+                verdict += " The leaf cpu.stat reports 0 throttling; leaf counters do not include inherited throttling."
             else:
-                anc_parts.append("%s (%s ms/s)" % (ap_path, _count_text(_round(ap_ms or 0, 2))))
-        anc_paths = _fxa_format_path_list([_safe_text(a.get("path") or "ancestor") for a in throttled_ancestors])
-        if leaf_throttled:
-            headline = "%s ms/s throttled" % leaf_ms_disp
-            if has_raw and (throttled_periods == 0 and throttled_ms == 0):
-                verdict = (
-                    "mysqld's cgroup was CPU-throttled in the window (%s period%s, %s us; rounded rate %.1f "
-                    "periods/s, %s ms/s)."
-                ) % (
-                    _count_text(raw_periods) if raw_periods is not None else "?",
-                    "" if raw_periods == 1 else "s",
-                    _count_text(raw_usec) if raw_usec is not None else "?",
-                    throttled_periods if throttled_periods is not None else 0.0,
-                    leaf_ms_disp,
-                )
-            else:
-                verdict = "mysqld's cgroup was CPU-throttled %.1f periods/s (%s ms/s) in the window." % (
-                    throttled_periods if throttled_periods is not None else 0.0,
-                    leaf_ms_disp,
-                )
-            if throttled_ancestors:
-                verdict += (
-                    " Ancestor cgroup throttling also occurred at %s (%s); leaf cpu.stat counters do not include "
-                    "throttling inherited from ancestors."
-                ) % (anc_paths, "; ".join(anc_parts))
-        else:
-            headline = "Ancestor CPU throttled (%s)" % _safe_text(throttled_ancestors[0].get("path") or "ancestor")
-            verdict = (
-                "Ancestor cgroup CPU throttling occurred in the window at %s (%s); leaf cpu.stat counters (%s) "
-                "report 0 throttling because leaf counters do not include throttling inherited from ancestors."
-            ) % (anc_paths, "; ".join(anc_parts), cg_path or "leaf")
+                verdict += " The leaf's throttling is unknown from its cpu.stat counters; leaf counters do not include inherited throttling."
+        if unknown:
+            verdict += " Other levels unknown: %s." % "; ".join(unknown)
         verdict += quota_note
-        rec = {
-            "text": "Raise the cgroup CPU quota (cpu.max / container CPU limit) or reduce concurrent query CPU load.",
-            "caveat": "CPU throttling adds tail latency spikes across all threads in the cgroup whenever the quota "
-                      "bucket empties within a period.",
-        }
-    elif leaf_missing or unknown_ancestors:
-        missing_parts = []
-        if has_raw and (raw_periods is None or raw_usec is None):
-            missing_parts.append("leaf cpu.stat raw deltas")
-        if unknown_ancestors:
-            missing_parts.append("ancestor cpu.stat (%s)" % _fxa_format_path_list(unknown_ancestors))
-        verdict = "Could not confirm zero cgroup CPU throttling; missing %s.%s" % (
-            " and ".join(missing_parts),
-            quota_note,
-        )
-        return health._diagnostic(
-            key,
-            RULES[key]["title"],
-            "unknown",
-            "Unknown (cpu.stat missing)",
-            verdict,
-            RULES[key]["why"] + " " + RULES[key]["caveat"],
-            "Not judged: missing cgroup cpu.stat counters (%s)." % ", ".join(missing_parts),
-            value=throttled_ms,
-            unit="ms/s",
-            numbers=numbers,
-            sources=sources,
-        )
+        return _diag_from_rule(key, "watch", "CPU quota throttled", verdict, value=rate_ms, unit="ms/s",
+            numbers=numbers, sources=sources, recommendation={
+                "text": "Raise the cgroup CPU quota (cpu.max / container CPU limit) or reduce concurrent query CPU load.",
+                "caveat": "CPU throttling adds tail latency spikes across all threads in the cgroup whenever the quota bucket empties within a period."})
+    if unknown:
+        detail = "; ".join(unknown)
+        return health._diagnostic(key, RULES[key]["title"], "unknown", "Unknown (cgroup levels)",
+            "Could not confirm zero cgroup CPU throttling: %s.%s" % (detail, quota_note),
+            RULES[key]["why"] + " " + RULES[key]["caveat"], "Not judged: %s." % detail,
+            value=rate_ms, unit="ms/s", numbers=numbers, sources=sources)
+    if all(state == "unlimited" for _, state, _, _, _ in levels):
+        verdict = "No CPU quota (cpu.max) is set on mysqld's cgroup or any parent, so it cannot be CPU-throttled."
     else:
-        status = "ok"
-        headline = "0 ms/s throttled"
-        verdict = "No cgroup CPU quota throttling occurred in the window." + quota_note
-        rec = None
-    return _diag_from_rule(
-        key, status, headline, verdict, value=throttled_ms, unit="ms/s", numbers=numbers, recommendation=rec, sources=sources
-    )
+        verdict = "No CPU quota throttling in the window." + quota_note
+    return _diag_from_rule(key, "ok", "No CPU quota throttling", verdict, value=rate_ms, unit="ms/s",
+                           numbers=numbers, sources=sources)
 
 
 def _check_cgroup_memory_limit(host):

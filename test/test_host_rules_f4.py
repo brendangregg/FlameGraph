@@ -90,6 +90,8 @@ class HostRulesF4Tests(unittest.TestCase):
     def test_swap_activity_bidirectional_never_problem_or_thrashing(self):
         for swap_in, swap_out in ((0.2, 0.3), (12.0, 8.0), (500.0, 500.0)):
             h = make_host()
+            h["memory"]["swap_in_pages"] = int(swap_in * 10)
+            h["memory"]["swap_out_pages"] = int(swap_out * 10)
             h["memory"]["swap_in_per_s"] = swap_in
             h["memory"]["swap_out_per_s"] = swap_out
             d = by_key(host_rules.host_family(h)["diagnostics"])["swap_activity"]
@@ -106,6 +108,8 @@ class HostRulesF4Tests(unittest.TestCase):
 
     def test_swap_activity_swap_in_alone_is_context_and_swap_out_alone_is_watch(self):
         h_in = make_host()
+        h_in["memory"]["swap_in_pages"] = 35
+        h_in["memory"]["swap_out_pages"] = 0
         h_in["memory"]["swap_in_per_s"] = 3.5
         h_in["memory"]["swap_out_per_s"] = 0.0
         d_in = by_key(host_rules.host_family(h_in)["diagnostics"])["swap_activity"]
@@ -116,6 +120,8 @@ class HostRulesF4Tests(unittest.TestCase):
         self.assertEqual(nums["swap_out_per_s"], 0.0)
 
         h_out = make_host()
+        h_out["memory"]["swap_in_pages"] = 0
+        h_out["memory"]["swap_out_pages"] = 45
         h_out["memory"]["swap_in_per_s"] = 0.0
         h_out["memory"]["swap_out_per_s"] = 4.5
         d_out = by_key(host_rules.host_family(h_out)["diagnostics"])["swap_activity"]

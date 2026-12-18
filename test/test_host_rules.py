@@ -189,7 +189,7 @@ BASE_HOST_JSON = """
    "max_state": "unlimited",
    "max_source": null,
    "unknown_levels": [],
-   "ancestors": []
+   "leaf_max_state": "unlimited", "ancestors": [{"path": "/system.slice", "max_state": "unlimited"}]
   },
   "memory": {
    "current_bytes": 4400000000,
@@ -631,6 +631,7 @@ class HostRulesContractTests(unittest.TestCase):
         self.assertNotIn("{", json.dumps(d_quota["verdict"]))
 
         h_unk = make_host()
+        h_unk["cgroup"]["cpu"]["leaf_max_state"] = "unknown"
         h_unk["cgroup"]["cpu"]["throttled_periods"] = None
         h_unk["cgroup"]["cpu"]["throttled_usec"] = None
         h_unk["cgroup"]["cpu"]["throttled_periods_per_s"] = None

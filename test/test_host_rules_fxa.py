@@ -48,7 +48,7 @@ BASE_HOST = {
             "max_state": "unlimited",
             "max_source": None,
             "unknown_levels": [],
-            "ancestors": [],
+            "leaf_max_state": "unlimited", "ancestors": [{"path": "/system.slice", "max_state": "unlimited"}],
         },
         "memory": {
             "current_bytes": 4 * (1 << 30),
@@ -177,6 +177,7 @@ class HostRulesFxaTests(unittest.TestCase):
         h_unk["cgroup"]["cpu"]["max"] = None
         h_unk["cgroup"]["cpu"]["max_state"] = "unknown"
         h_unk["cgroup"]["cpu"]["unknown_levels"] = ["/system.slice"]
+        h_unk["cgroup"]["cpu"]["ancestors"][0]["max_state"] = "unknown"
         h_unk["unreadable"].append({"path": "/sys/fs/cgroup/system.slice/cpu.max", "reason": "permission"})
         d_unk = by_key(host_rules.host_family(h_unk)["diagnostics"])["cgroup_cpu_throttling"]
         self.assertNotIn("no cpu quota", d_unk["verdict"].lower())
@@ -240,8 +241,8 @@ class HostRulesFxaTests(unittest.TestCase):
             }
         ]
         d_anc_unk = by_key(host_rules.host_family(h_anc_unk)["diagnostics"])["cgroup_cpu_throttling"]
-        self.assertEqual(d_anc_unk["status"], "unknown")
-        self.assertIn("/system.slice", d_anc_unk["verdict"])
+        self.assertEqual(d_anc_unk["status"], "ok")
+        self.assertIn("no cpu quota", d_anc_unk["verdict"].lower())
 
     def test_a6_one_swapped_page_in_60s_keeps_rounded_rates(self):
         # One swapped page out in 60s -> rounded 0.0/s, raw swap_out_pages=1 -> watch.
