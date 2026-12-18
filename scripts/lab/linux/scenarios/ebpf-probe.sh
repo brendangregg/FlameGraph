@@ -544,9 +544,19 @@ print("".join(password))')"
           timeout 18 "${sysbench_run_args[@]}" oltp_read_only run >"$RUN_LOG" 2>&1 &
           SYSBENCH_PID=$!
           sleep 1
-          profile_program="profile:hz:49 /pid == $DB_PID/ { @[ustack(perf, 64)] = count(); }"
+          # The program ends itself after 10 s with exit(): on Ubuntu 22.04 (sudo 1.9.9) the SIGINT that timeout sends
+          # never reached bpftrace through sudo, so a signal-ended sample never printed its map there.
+          profile_program="profile:hz:49 /pid == $DB_PID/ { @[ustack(perf, 64)] = count(); } interval:s:10 { exit(); }"
           if make_temp FRAME_OUTPUT ebpf-probe-frame; then
-            if timeout -s INT -k 5 10 sudo -n -- "$BPF_PATH" -f json -e "$profile_program" >"$FRAME_OUTPUT" 2>&1; then frame_rc=0; else frame_rc=$?; fi
+            # bpftrace prints the map, and resolves every user address, only when it exits. On a stripped server
+            # binary and 1 vCPU that took 35 s (0.17) to 115 s (0.14) for a 10-second sample, so the outer timeout
+            # allows LAB_BPF_GRACE seconds (default 240) after the 10 s before SIGKILL instead of the old 5.
+            frame_grace="${LAB_BPF_GRACE:-240}"
+            [[ "$frame_grace" =~ ^[0-9]{1,4}$ ]] || frame_grace=240
+            frame_start=$SECONDS
+            if timeout -s INT -k 5 "$((10 + frame_grace))" sudo -n -- "$BPF_PATH" -f json -e "$profile_program" >"$FRAME_OUTPUT" 2>&1; then frame_rc=0; else frame_rc=$?; fi
+            frame_secs=$((SECONDS - frame_start))
+            log "bpftrace sample ended after ${frame_secs}s (exit $frame_rc)"
           else
             FRAME_OUTPUT=""
             frame_rc=1
@@ -643,7 +653,11 @@ print(json.dumps({"samples":samples,"distinct_stacks":len(unique),"median_user_s
  "share_outermost_unresolved_address":unresolved/samples if samples else None}))' "$FRAME_OUTPUT")"; then
             FRAME_POINTERS="$frame_stats"
             if [[ "$(jq -r '.samples // 0' <<<"$frame_stats")" -eq 0 ]]; then
-              set_error frame_pointers.sample "bpftrace profile produced no stack samples (exit $frame_rc)"
+              if [[ "$frame_rc" -eq 137 ]]; then
+                set_error frame_pointers.sample "bpftrace profile produced no stack samples: killed after ${frame_secs}s, it did not finish within 10s plus ${frame_grace}s (exit $frame_rc)"
+              else
+                set_error frame_pointers.sample "bpftrace profile produced no stack samples (exit $frame_rc after ${frame_secs}s); output starts: $(head -c 300 -- "$FRAME_OUTPUT" 2>/dev/null | tr '\n' ' ')"
+              fi
             fi
             else
               set_error frame_pointers.sample "${frame_stats:-frame stack JSON parser failed}"
