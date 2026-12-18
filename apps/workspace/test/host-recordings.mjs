@@ -54,6 +54,8 @@ const calls = { host: [], readiness: [], plan: [], run: [], cancel: [], get: [],
 const recs = new Map(); // recording_id -> Recording the mock serves
 let nextId = 1;
 let healthBody = health;
+let readinessDelay = 0;
+let refuseRun = false;
 let planReply = null; // () => {status, body}
 let hostReply = { status: 200, body: { host: hostReport, family, readiness } };
 const keys = (body) => Object.keys(body).sort();
@@ -76,7 +78,7 @@ const h = await open("/api/remote/host", "host-recordings", {
   "/api/remote/trace/readiness": (body) => {
     calls.readiness.push(body);
     assert.deepEqual(keys(body), ["connection"]);
-    return { status: 200, body: readiness };
+    return { status: 200, body: readiness, delay: readinessDelay };
   },
   "/api/remote/trace/plan": (body) => {
     calls.plan.push(body);
@@ -84,6 +86,7 @@ const h = await open("/api/remote/host", "host-recordings", {
     return planReply ? planReply(body) : { status: 200, body: planFor(body) };
   },
   "/api/remote/trace/run": (body) => {
+    if (refuseRun) return { status: 400, body: { error: "Read host to check this host again.", code: "needs_check" } };
     calls.run.push(body);
     assert.deepEqual(keys(body), ["token"]);
     const id = `rec-${nextId++}`;
@@ -137,6 +140,7 @@ async function shoot(name) {
     await page.setViewport({ width, height: width === 720 ? 560 : 1000 });
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await pause(250);
+    await noOverflow(`${name} ${theme} ${width}`);
     await page.screenshot({ path: path.join(shots, `host-${name}-${theme}-${width}.png`) });
   }
   await page.evaluate(() => { delete document.documentElement.dataset.theme; });
@@ -255,7 +259,37 @@ try {
   assert.match(await text(`${view("recordings")} [data-plan-error]`), /process id changed/);
   assert.equal(calls.run.length, 0, "a refused plan starts nothing");
   assert.equal(await page.$("dialog.recording-confirm"), null, "no confirmation for a refused plan");
+  const beforeRecheck = calls.readiness.length;
+  planReply = () => ({ status: 400, body: { error: "Read host to check this host again.", code: "needs_check" } });
+  await page.click(cpuRecord);
+  const checkAgain = `${view("recordings")} [data-plan-error] [data-action="check-host-again"]`;
+  await page.waitForSelector(checkAgain, { visible: true });
+  assert.match(await text(`${view("recordings")} [data-plan-error]`), /Read host to check this host again/);
+  await shoot("needs-check");
+  assert.equal(calls.readiness.length, beforeRecheck, "a stale check never automatically reads SSH");
+  readinessDelay = 800;
+  await page.click(checkAgain);
+  await page.waitForFunction((selector) => document.querySelector(selector)?.disabled, {}, checkAgain);
+  assert.match(await text(checkAgain), /Checking host/);
+  await page.waitForSelector(`${view("recordings")} [data-plan-error]`, { hidden: true });
+  assert.equal(calls.readiness.length, beforeRecheck + 1, "Check host again makes exactly one readiness request");
+  assert.equal(calls.run.length, 0, "checking never starts a recording");
+  readinessDelay = 0;
   planReply = null;
+
+  // A stale run uses the same click-only recovery and discards its old review.
+  await page.click(cpuRecord);
+  await page.waitForSelector("dialog.recording-confirm[open]");
+  refuseRun = true;
+  await clickText("dialog.recording-confirm", "Start recording");
+  const runCheckAgain = 'dialog.recording-confirm [data-run-error] [data-action="check-host-again"]';
+  await page.waitForSelector(runCheckAgain, { visible: true });
+  assert.equal(calls.readiness.length, beforeRecheck + 1, "a refused run never automatically checks the host");
+  await page.click(runCheckAgain);
+  await page.waitForSelector("dialog.recording-confirm", { hidden: true });
+  assert.equal(calls.readiness.length, beforeRecheck + 2, "run recovery checks exactly once");
+  assert.equal(calls.run.length, 0, "run recovery never retries the obsolete plan");
+  refuseRun = false;
 
   // ---- 6. CPU recording: confirm shows the exact program and command -----------------
   await page.click(cpuRecord);
@@ -311,6 +345,8 @@ try {
   const counts = await page.$$eval(`${view("recordings")} .rec-hist[data-series="redo log"] .rec-hist-count`, (els) => els.map((e) => e.textContent));
   assert.deepEqual(counts, ["1,300", "900", "200", "50"]);
   assert.match(await text(`${view("recordings")} .rec-result`), /fewer slow calls is better/);
+  assert.deepEqual(await page.$$eval(`${view("recordings")} .rec-notes li`, (els) => els.map((e) => e.textContent)), histRec.result.notes);
+  assert.equal(await page.$(`${view("recordings")} .rec-notes img, ${view("recordings")} .rec-notes b`), null, "HTML-looking notes stay literal text");
   await noOverflow("histogram 1440");
   await shoot("histogram");
 

@@ -43,6 +43,14 @@ import { useViewOnScreen } from "./viewOnScreen";
 
 const TERMINAL: RecordingState[] = ["done", "failed", "cancelled"];
 const POLL_MS = 2000;
+// Match ebpf_catalog._MAX_TEXT_NOTES and its 400-character warning cap.
+const MAX_NOTES = 10;
+const MAX_NOTE_CHARS = 400;
+type RecordingError = { message: string; needsCheck: boolean };
+const recordingError = (e: unknown, fallback: string): RecordingError => ({
+  message: errorText(e, fallback),
+  needsCheck: e instanceof ApiError && e.code === "needs_check",
+});
 
 const STATE_WORDS: Record<RecordingState, string> = {
   planned: "Planned",
@@ -249,10 +257,11 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
   const [selected, setSelected] = useState("");
   const [values, setValues] = useState<Record<string, Record<string, number | boolean>>>({});
   const [planning, setPlanning] = useState("");
-  const [planErrors, setPlanErrors] = useState<Record<string, string>>({});
+  const [planErrors, setPlanErrors] = useState<Record<string, RecordingError | undefined>>({});
   const [review, setReview] = useState<{ entry: CatalogEntry; plan: TracePlan } | null>(null);
   const [running, setRunning] = useState(false);
-  const [runError, setRunError] = useState("");
+  const [runError, setRunError] = useState<RecordingError | null>(null);
+  const checking = useRef(false);
   const [cancelNote, setCancelNote] = useState<Record<string, string>>({});
   const [busyUntil, setBusyUntil] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -309,9 +318,17 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
   }, [recordings, merge]);
 
   async function check() {
+    if (checking.current || disabled || gateLink) return;
+    checking.current = true;
     recheck();
-    await reads.run("recordings:readiness", "Checking the host over SSH…", (c, signal) => traceReadiness(c, signal),
-      (b) => { setOwn(b.report); setBusyUntil(b.report.busy_until); setError(""); });
+    try {
+      await reads.run("recordings:readiness", "Checking the host over SSH…", (c, signal) => traceReadiness(c, signal),
+      (b) => {
+        setOwn(b.report); setBusyUntil(b.report.busy_until); setError("");
+        setPlanErrors((all) => Object.fromEntries(Object.entries(all).filter(([, e]) => !e?.needsCheck)));
+        if (runError?.needsCheck) { setRunError(null); setReview(null); }
+      });
+    } finally { checking.current = false; }
   }
 
   const hostBusy = active.length > 0 || (!!(busyUntil || readiness?.busy_until) && Date.parse((busyUntil || readiness?.busy_until)!) > Date.now());
@@ -347,12 +364,12 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
 
   async function plan(entry: CatalogEntry) {
     setPlanning(entry.id);
-    setPlanErrors((e) => ({ ...e, [entry.id]: "" }));
+    setPlanErrors((e) => ({ ...e, [entry.id]: undefined }));
     try {
       const made = await tracePlan(connection, entry.id, optionsOf(entry));
-      if (mounted.current) { setReview({ entry, plan: made }); setRunError(""); }
+      if (mounted.current) { setReview({ entry, plan: made }); setRunError(null); }
     } catch (e) {
-      if (mounted.current) setPlanErrors((all) => ({ ...all, [entry.id]: errorText(e, "The plan was refused.") }));
+      if (mounted.current) setPlanErrors((all) => ({ ...all, [entry.id]: recordingError(e, "The plan was refused.") }));
     } finally {
       if (mounted.current) setPlanning("");
     }
@@ -360,14 +377,14 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
   async function confirm() {
     if (!review) return;
     setRunning(true);
-    setRunError("");
+    setRunError(null);
     try {
       const started = await traceRun(review.plan.token);
       merge({ recording_id: started.recording_id, catalog_id: review.entry.id, state: started.state, duration_s: review.plan.duration_s, started_at: new Date().toISOString() });
       setSelected(started.recording_id);
       setReview(null);
     } catch (e) {
-      setRunError(e instanceof ApiError ? e.message : errorText(e, "The recording did not start."));
+      setRunError(recordingError(e, "The recording did not start."));
     } finally {
       if (mounted.current) setRunning(false);
     }
@@ -400,6 +417,12 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
   const sudo = readiness?.ebpf?.sudo;
   const bt = readiness?.ebpf?.bpftrace;
   const loading = !!reads.loading;
+  const checkAgainButton = (
+    <button type="button" className="button" data-action="check-host-again"
+      disabled={disabled || gateLink || loading} onClick={() => void check()}>
+      {loading ? "Checking host…" : "Check host again"}
+    </button>
+  );
   const linkButton = (
     <button type="button" className="button primary" data-action="link-ssh-host" disabled={!onOpenRemoteSetup}
       onClick={() => onOpenRemoteSetup?.(connection.profile_id || null)}>
@@ -508,12 +531,15 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
                   </div>
                   <div className="rec-card-foot">
                     <button type="button" className="button primary" data-action="record" data-catalog={entry.id}
-                      disabled={!!why || !!planning || disabled} title={why || undefined} onClick={() => void plan(entry)}>
+                      disabled={!!why || !!planning || disabled || loading} title={why || undefined} onClick={() => void plan(entry)}>
                       {planning === entry.id ? "Planning…" : "Record"}
                     </button>
                     {why && <span className="hint rec-why" data-why>{why}</span>}
                   </div>
-                  {planErrors[entry.id] && <p className="form-error" role="alert" data-plan-error>{planErrors[entry.id]}</p>}
+                  {planErrors[entry.id] && <div className="form-error rec-card-foot" role="alert" data-plan-error>
+                    <span>{planErrors[entry.id]?.message}</span>
+                    {planErrors[entry.id]?.needsCheck && checkAgainButton}
+                  </div>}
                 </li>
               );
             })}
@@ -563,6 +589,14 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
         <section className="rec-result" aria-label="Recording result" data-result={shown.recording_id} data-kind={shown.result && "kind" in shown.result ? shown.result.kind : undefined}>
           <h3>{entryOf(shown.catalog_id)?.title || shown.catalog_id}</h3>
           {shown.state === "done" && <ResultView recording={shown} entry={entryOf(shown.catalog_id)} />}
+          {shown.state === "done" && shown.result && "kind" in shown.result && !!shown.result.notes?.length && (
+            <section className="rec-notes" aria-label="Notes">
+              <h4>Notes</h4>
+              <ul>{shown.result.notes.slice(0, MAX_NOTES).map((note, index) => (
+                <li key={index}>{Array.from(note).slice(0, MAX_NOTE_CHARS).join("")}</li>
+              ))}</ul>
+            </section>
+          )}
           {shown.state === "failed" && <p className="form-error" role="alert">{shown.reason || (shown.result && "error" in shown.result ? shown.result.error : "The recording failed.")}</p>}
           {shown.state === "cancelled" && <p className="hint">This recording was cancelled here, so it has no result.</p>}
           {!TERMINAL.includes(shown.state) && <p className="hint">{STATE_WORDS[shown.state]}. The result appears here when it ends.</p>}
@@ -591,10 +625,10 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
           description={`This runs bpftrace on the host for ${review.plan.duration_s} s. ${OVERHEAD_WORDS[review.plan.overhead]}. It reads kernel events for mysqld only and writes nothing on the host.`}
           confirmLabel="Start recording"
           confirmTone="primary"
-          busy={running}
-          busyLabel="Starting…"
+          busy={running || loading}
+          busyLabel={loading ? "Checking host…" : "Starting…"}
           progress="Waiting for the host"
-          onCancel={() => { if (!running) { setReview(null); setRunError(""); } }}
+          onCancel={() => { if (!running) { setReview(null); setRunError(null); } }}
           onConfirm={() => void confirm()}
           className="recording-confirm"
         >
@@ -603,7 +637,9 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
           <p><strong>bpftrace program</strong></p>
           <div className="rec-program"><Commands text={review.plan.program} label="bpftrace program that runs" /></div>
           <p className="hint">The recording ends by itself after {review.plan.duration_s} s; symbol names are resolved for up to {review.plan.kill_budget_s} s in total. Cancel stops waiting here, not on the host.</p>
-          {runError && <p className="form-error" role="alert" data-run-error>{runError}</p>}
+          {runError && <div className="form-error rec-card-foot" role="alert" data-run-error>
+            <span>{runError.message}</span>{runError.needsCheck && checkAgainButton}
+          </div>}
         </ConfirmSheet>
       )}
     </ViewLayout>

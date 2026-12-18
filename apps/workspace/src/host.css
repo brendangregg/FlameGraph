@@ -46,3 +46,6 @@
 @media (max-width: 760px) {
   .rec-hist-row { grid-template-columns: minmax(80px, 120px) 1fr 48px; }
 }
+
+.recordings-view .rec-notes ul { margin: 0; padding-left: var(--space-4); }
+.recordings-view .rec-notes li, .recordings-view [data-plan-error], .recording-confirm [data-run-error] { overflow-wrap: anywhere; }

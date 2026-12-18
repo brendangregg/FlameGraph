@@ -282,6 +282,8 @@ See [Set up Remote management](howto-connections.md#set-up-remote-management), [
 
 **Workload** > **Host** and **Workload** > **Recordings** look past SQL counters into the Linux machine running MySQL or MariaDB. **Host** samples Linux CPU, pressure (PSI), memory, swap, `mysqld` threads, block disks, filesystem free space, and network counters over SFTP so you can tell whether the host or the database server is the limit. **Recordings** runs short, bounded `bpftrace` recordings against the `mysqld` process to answer where CPU time goes, why threads wait off-CPU, how long fsyncs or block I/O take, and which syscalls, TCP churn, or page faults occur.
 
+Recording warnings appear in **Notes** below the result. If the process restarted or the SSH link changed, **Check host again** beside the error checks readiness once when clicked. Review a new plan before starting the recording again.
+
 ### Link the SSH host
 
 Both views require a saved database connection paired with a saved **File transfer** SSH login in **Remote management** (see [Set up Remote management](howto-connections.md#set-up-remote-management)).

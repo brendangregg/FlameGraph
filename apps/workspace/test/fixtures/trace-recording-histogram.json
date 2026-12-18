@@ -67,6 +67,10 @@
      }
     ]
    }
+  ],
+  "notes": [
+   "bpftrace reported an error during the recording, so the result may be incomplete: failed to read a sample.",
+   "<img src=\"invalid\" onerror=\"alert(1)\"> Warning: <b>partial output</b>"
   ]
  }
 }

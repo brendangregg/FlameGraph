@@ -180,6 +180,7 @@ export type RecordingState = "planned" | "running" | "resolving" | "done" | "fai
 export type StackSample = { thread: string; count: number; frames: string[] };
 export type StacksResult = {
   kind: "stacks";
+  notes?: string[];
   total: number;
   truncated: boolean;
   early_stop_ratio: number;
@@ -194,14 +195,16 @@ export type HistogramSeries = {
   estimated?: boolean;
   buckets: HistogramBucket[];
 };
-export type HistogramResult = { kind: "histogram"; unit: string; series: HistogramSeries[] };
+export type HistogramResult = { kind: "histogram"; notes?: string[]; unit: string; series: HistogramSeries[] };
 export type TableResult = {
   kind: "table";
+  notes?: string[];
   columns: { key: string; label: string; unit?: string | null }[];
   rows: Record<string, string | number | null>[];
 };
 export type EventsResult = {
   kind: "events";
+  notes?: string[];
   events: { at_s: number; fields: Record<string, string | number | null> }[];
   dropped: number;
 };

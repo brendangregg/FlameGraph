@@ -16603,6 +16603,8 @@ Workspace UI: `apps/workspace/src/ServiceView.tsx`,
 
 ### Host and eBPF recordings
 
+The recording result renders optional `notes` as plain text below every result kind, limited to 10 entries and 400 Unicode characters per entry. Plan and run errors with `code: "needs_check"` offer **Check host again**, calling the existing readiness check only on click. A completed check clears stale-check errors; recovery from a run refusal closes the obsolete review so another recording requires a fresh plan.
+
 Linux database-host metrics and reviewed `bpftrace` recordings live under **Workload > Host** (`host`, `apps/workspace/src/Host.tsx`) and **Workload > Recordings** (`recordings`, `apps/workspace/src/Recordings.tsx`, both in `serverViews.ts` `WORKLOAD_VIEWS` under group `"Host"`). Backend modules: `myflames/host_metrics.py`, `myflames/host_rules.py`, `myflames/ebpf_catalog.py`, `myflames/ebpf_output.py`, `myflames/remote_trace.py`, `myflames/sftp.py` (`read_pseudo`, `statvfs`), `myflames/sftp_api.py` (`cached_session`), `myflames/galera_host.py` (`trace=True`, `stdin_bytes`), `myflames/ui.py` (`_remote_trace_response`, `_health_host_response`, `_report_host`), and `myflames/report.py` (`_host_findings`). Frontend helpers and types: `apps/workspace/src/hostTypes.ts`, `hostFold.ts`, `hostLink.ts`, `api.ts`, `Health.tsx`, and `Server.tsx`.
 
 - **Requirements**:

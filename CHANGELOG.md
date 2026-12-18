@@ -10,7 +10,7 @@ This file lists the changes merged since the last release. Add an entry under [U
 
 - Adds the Linux x86_64 desktop app in `.deb`, `.rpm`, and `AppImage` formats (glibc 2.34 or newer), with the Chromium sandbox kept enabled, in-place updates for `AppImage` installs (update notices linking to GitHub Releases for `.deb` and `.rpm`), and the bundled MySQL 8.4 client.
 - Linux packages are GPG-signed and come with a signed checksum list; each release is checked against the published release key before it ships.
-- Adds **Workload > Host** and **Workload > Recordings** for Linux database hosts paired through **Remote management**. **Host** samples CPU, pressure, memory, swap, `mysqld` threads, disk latency, filesystem free space, and network counters over SFTP on **Read host**, while **Recordings** runs ten reviewed, self-ending `bpftrace` traces with flame graphs, latency histograms, tables, and event lists.
+- Adds **Workload > Host** and **Workload > Recordings** for Linux database hosts paired through **Remote management**. **Host** samples CPU, pressure, memory, swap, `mysqld` threads, disk latency, filesystem free space, and network counters over SFTP on **Read host**, while **Recordings** runs ten reviewed, self-ending `bpftrace` traces with flame graphs, latency histograms, tables, and event lists. A recording lists bpftrace's warnings under its result, and when the database server restarted or the link changed since the last check, **Check host again** checks the host on your click.
 
 ### Improvements
 
