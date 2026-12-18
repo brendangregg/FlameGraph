@@ -1,5 +1,6 @@
 """RR6 abuse-case tests: the re-review of the pid-file refresh, readiness
-facts and one-pass redaction (findings 1, 3, 4, 6 and 7)."""
+facts and one-pass redaction (findings 1, 3, 4, 6 and 7), and the RR7
+re-review of that fix (findings 1 to 4)."""
 import unittest
 from unittest import mock
 
@@ -152,6 +153,64 @@ class PidFileRefreshRR6Tests(TraceHarness):
                 cached = self._refresh()
                 self.assertEqual(cached['readiness']['checked_at'], explicit['readiness']['checked_at'])
         self._conn_dict = original
+
+
+class RR7RedactionUnitTests(unittest.TestCase):
+    def test_finding3_a_secret_inside_the_marker_never_rewrites_it(self):
+        self.assertEqual(remote_actions._redact_text("ALTER USER u IDENTIFIED BY 'xyz'", 'act'),
+                         "ALTER USER u IDENTIFIED BY '[redacted]'")
+        value = 'hello'
+        for _ in range(4):
+            value = remote_actions._redact_text(value, 'e')
+            self.assertEqual(value, 'h[redacted]llo')
+        detail = {'sudo': {'detail': 'sudo: a password is required for ops'}}
+        once = remote_trace._redact_value(detail, ('e',))
+        self.assertEqual(remote_trace._redact_value(once, ('e',)), once)
+
+    def test_finding2_a_marker_next_to_host_text_cannot_spell_a_secret(self):
+        for text, secrets, secret in (('host x\x01mysecret', ('x\\u0001', 'd]mysecret'), 'd]mysecret'),
+                                      ('WARNING: AAAAA[redacted]BBBBB', ('A[redacted]B',), 'A[redacted]B')):
+            with self.subTest(secret=secret):
+                out = remote_actions._redact_text(text, *secrets)
+                self.assertNotIn(secret, out)
+                self.assertIn('[redacted]', out)
+        # Past the bound, the whole value is hidden rather than one spelling left.
+        out = remote_actions._redact_text('A' * 20 + '[redacted]' + 'B' * 20, 'A[redacted]B')
+        self.assertNotIn('A[redacted]B', out)
+
+    def test_finding2_a_secret_holding_the_marker_text_is_still_hidden(self):
+        out = remote_actions._redact_text('[redacted]\nERROR: tail', '[redacted]\nERROR: tail')
+        self.assertEqual(out, '[redacted]')
+
+    def test_finding4_both_quote_kinds_backslash_escaped(self):
+        secret = 'pass\'w"rd'
+        spelled = 'pass\\\'w\\"rd'
+        self.assertIn(spelled, dbops.secret_variants(secret))
+        for out in (dbops.redact('warn: %s end' % spelled, secret),
+                    remote_actions._redact_text('warn: %s end' % spelled, secret)):
+            self.assertEqual(out, 'warn: [redacted] end')
+
+
+class RR7AuditVersionTests(TraceHarness):
+    def setUp(self):
+        super().setUp()
+        self.metrics.BPFTRACE_PATHS = host_metrics.BPFTRACE_PATHS
+        self.secret = '123.456.789'
+        self.ebpf['bpftrace']['version'] = self.secret
+        original = self._conn_dict
+        self._conn_dict = lambda *args, **kwargs: original(*args, password=self.secret, **kwargs)
+
+    def test_finding1_the_audit_row_never_holds_a_sql_password_equal_to_the_version(self):
+        plan = self.planned()
+        stored = self.workspace.remote_traces['plans'][plan['token']]
+        self.assertEqual(stored['details']['version'], self.secret, 'the token binds the validated version')
+        result = self.finish(self.start(plan))
+        self.assertIn(result['state'], ('done', 'failed'), result)
+        records = self.store.audit_records()
+        self.assertTrue(records)
+        for text in _strings(records):
+            self.assertNotIn(self.secret, text)
+        self.assertEqual(records[0]['target']['version'], '[redacted]')
 
 
 if __name__ == '__main__':

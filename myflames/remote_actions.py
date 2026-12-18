@@ -11,6 +11,7 @@ Execution machinery (spawn guard, transport trust, pinned host-key reading,
 in-process run lock and unknown-outcome exception) is imported directly from
 cluster_recovery rather than copied.
 """
+import bisect
 import copy
 import datetime
 import hashlib
@@ -235,6 +236,45 @@ def _secret_forms(secrets_to_hide):
     return tuple(sorted(variants, key=len, reverse=True))
 
 
+_MARKER_RE = re.compile(re.escape(dbops.REDACTED))
+_REPLACE_ROUNDS = 8
+
+
+def _replace_outside_markers(variants, value):
+    """Replace every spelling of a secret with [redacted], all at once.
+
+    *variants* are longest first, so one alternation takes the longest
+    spelling at each position and never rescans its own replacement. A match
+    that lies wholly inside an existing [redacted] marker is kept: a secret
+    that is part of the marker (e, act) must not rewrite it, and redacting
+    shown text again must not make it grow. A marker next to host text can
+    spell a secret (d]x before x), so the pass repeats until nothing changes;
+    past the bound the whole value is hidden.
+    """
+    if not variants or not value:
+        return value
+    marker = dbops.REDACTED
+    for _ in range(_REPLACE_ROUNDS):
+        present = [variant for variant in variants if variant in value]
+        if not present:
+            return value
+        spans = [m.span() for m in _MARKER_RE.finditer(value)] if marker in value else []
+        starts = [start for start, _end in spans]
+        changed = []
+
+        def replace(match, spans=spans, starts=starts, changed=changed):
+            start, end = match.span()
+            at = bisect.bisect_right(starts, start) - 1
+            if at >= 0 and end <= spans[at][1]:
+                return match.group(0)
+            changed.append(True)
+            return marker
+        value = re.compile('|'.join(re.escape(variant) for variant in present)).sub(replace, value)
+        if not changed:
+            return value
+    return marker
+
+
 def _redact_with_variants(text, variants, truncated=False):
     value = '' if text is None else str(text)
     if truncated and variants:
@@ -252,17 +292,12 @@ def _redact_with_variants(text, variants, truncated=False):
             value = raw.decode('utf-8', 'replace')
     # Hide all literal variants before generic SQL patterns can rewrite a
     # shorter secret containing credential syntax.
-    for variant in variants:
-        if variant in value:
-            value = value.replace(variant, dbops.REDACTED)
+    value = _replace_outside_markers(variants, value)
     value = terminal_text(dbops.redact(value))
     # Escaping a control character (U+0001 becomes the six characters
     # \u0001) or a generic replacement can spell a secret that the raw text
     # did not hold, so the literal pass runs once more on the shown text.
-    for variant in variants:
-        if variant in value:
-            value = value.replace(variant, dbops.REDACTED)
-    return value
+    return _replace_outside_markers(variants, value)
 
 
 def _compile_redactor(*secrets_to_hide):

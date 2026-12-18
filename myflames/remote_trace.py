@@ -874,8 +874,12 @@ def plan(payload, workspace):
             tokens.revoke(next(iter(registry['plans'])))
             registry['plans'].pop(next(iter(registry['plans'])))
         token = tokens.issue(OPERATION, target['identity'], details)
+        # details keep the validated version for the token and the parser;
+        # the audit row gets it redacted with every secret known here (the
+        # SQL passwords too, which run() no longer has).
         registry['plans'][token] = {'target': target, 'details': details, 'program': program,
-                                   'command': command, 'overhead': entry['overhead']}
+                                   'command': command, 'overhead': entry['overhead'],
+                                   'audit_version': _redact_text(version, known)}
     plan_view = {'token': token, 'catalog_id': entry['id'], 'program': program, 'command': command,
                  'duration_s': duration, 'kill_budget_s': budget, 'overhead': entry['overhead'],
                  'expires_at': _iso(time.time() + tokens.ttl)}
@@ -941,7 +945,8 @@ def run(payload, workspace):
         remote_actions._claim_attempt(audit, target['profile_id'], target['ssh']['id'],
                                       pre['details']['proof']['unit'], workspace, pre['command'],
                                       dict(pre['details'], profile_id=target['profile_id'], ssh_id=target['ssh']['id'],
-                                           unit=pre['details']['proof']['unit'], spawned_at=None),
+                                           unit=pre['details']['proof']['unit'], spawned_at=None,
+                                           version=pre.get('audit_version', dbops.REDACTED)),
                                       {'proof': pre['details']['proof']})
         job['public']['audit_id'] = audit.id
         worker = threading.Thread(target=_execute, args=(workspace, job, audit), name='host-recording', daemon=True)

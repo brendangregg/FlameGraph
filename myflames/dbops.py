@@ -6860,7 +6860,8 @@ def secret_variants(password):
         variants.update((form, form.replace("'", "''"),
                          form.replace("\\", "\\\\").replace("'", "\\'"),
                          form.replace('"', '""'),
-                         form.replace("\\", "\\\\").replace('"', '\\"')))
+                         form.replace("\\", "\\\\").replace('"', '\\"'),
+                         form.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"')))
     return variants
 
 
