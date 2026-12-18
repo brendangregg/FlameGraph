@@ -33,9 +33,10 @@ _UNSET = object()
 
 
 def _safe(text, *secrets):
-    for secret in secrets:
-        text = dbops.redact(text, secret)
-    return terminal_text(text)
+    if text is None:
+        return None
+    from . import remote_actions
+    return remote_actions._redact_text(text, *secrets)
 
 
 def _finite(value):

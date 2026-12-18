@@ -207,43 +207,65 @@ def _check_profile_id(profile_id):
 
 
 def _secret_forms(secrets_to_hide):
-    """Each secret as sent, plus its terminal_text form.
+    """Every literal and terminal-safe spelling of *secrets_to_hide*, longest first.
 
     galera_host.run escapes control characters (terminal_text) after it
-    redacts only the SSH secret, so a database or peer password with ESC, BEL
-    or a C1 character reaches this module already escaped: hide both forms.
+    redacts only the SSH secret, so a database or peer password with CR, ESC,
+    BEL or a C1 character reaches this module already escaped. Build
+    dbops.secret_variants first (including CRLF forms) and include
+    terminal_text(variant) for every variant so every literal spelling is
+    replaced longest-first before generic SQL patterns run.
     """
-    forms = []
+    variants = set()
+    seen_forms = set()
     for secret in secrets_to_hide:
         if not isinstance(secret, str) or not secret:
             continue
         for form in (secret, terminal_text(secret)):
-            if form and form not in forms:
-                forms.append(form)
-    return forms
+            if not form or form in seen_forms:
+                continue
+            seen_forms.add(form)
+            for variant in dbops.secret_variants(form):
+                if not variant:
+                    continue
+                variants.add(variant)
+                escaped = terminal_text(variant)
+                if escaped:
+                    variants.add(escaped)
+    return tuple(sorted(variants, key=len, reverse=True))
+
+
+def _redact_with_variants(text, variants, truncated=False):
+    value = '' if text is None else str(text)
+    if truncated and variants:
+        raw = value.encode('utf-8', 'replace')
+        best = 0
+        for secret in variants:
+            encoded_sec = secret.encode('utf-8')
+            limit = min(len(raw), len(encoded_sec) - 1)
+            for length in range(limit, best, -1):
+                if raw.endswith(encoded_sec[:length]):
+                    best = length
+                    break
+        if best:
+            raw = raw[:-best] + b'[redacted]'
+            value = raw.decode('utf-8', 'replace')
+    # Hide all literal variants before generic SQL patterns can rewrite a
+    # shorter secret containing credential syntax.
+    for variant in variants:
+        if variant in value:
+            value = value.replace(variant, dbops.REDACTED)
+    return terminal_text(dbops.redact(value))
+
+
+def _compile_redactor(*secrets_to_hide):
+    """Precompute secret variants once for callers redacting many values."""
+    variants = _secret_forms(secrets_to_hide)
+    return lambda text, truncated=False: _redact_with_variants(text, variants, truncated=truncated)
 
 
 def _redact_text(text, *secrets_to_hide, truncated=False):
-    value = '' if text is None else str(text)
-    forms = _secret_forms(secrets_to_hide)
-    if truncated:
-        raw = value.encode('utf-8', 'replace')
-        for secret in forms:
-            encoded_sec = secret.encode('utf-8')
-            for length in range(min(len(raw), len(encoded_sec) - 1), 0, -1):
-                if raw.endswith(encoded_sec[:length]):
-                    raw = raw[:-length] + b'[redacted]'
-                    break
-        value = raw.decode('utf-8', 'replace')
-    # Hide all literal variants before generic SQL patterns can rewrite a
-    # shorter secret containing credential syntax. Sort across all secrets,
-    # including their terminal-safe forms, so a containing variant wins.
-    variants = set()
-    for secret in forms:
-        variants.update(dbops.secret_variants(secret))
-    for variant in sorted(variants, key=len, reverse=True):
-        value = value.replace(variant, dbops.REDACTED)
-    return terminal_text(dbops.redact(value))
+    return _redact_with_variants(text, _secret_forms(secrets_to_hide), truncated=truncated)
 
 
 def _bool_var(value):
