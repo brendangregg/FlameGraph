@@ -57,8 +57,8 @@ class RawCountersTest(unittest.TestCase):
 
     def test_swap_in_with_missing_out(self):
         d = host_rules._check_swap_activity({'memory': {'swap_in_pages': 1}})
-        self.assertEqual(d['status'], 'info')
-        self.assertIn('swap_out_pages unknown', d['verdict'])
+        self.assertEqual(d['status'], 'unknown')  # swap-out decides watch, so it cannot be ignored
+        self.assertIn('swap-out count was not reported', d['verdict'])
 
     def test_root_and_missing_path(self):
         self.assertEqual(cpu_diag(cpu_host(path='/'))['status'], 'ok')

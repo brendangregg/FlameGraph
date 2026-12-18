@@ -227,7 +227,7 @@ class HostRulesFxaTests(unittest.TestCase):
         self.assertEqual(nums_leaf["throttled_periods_per_s"], 0.0)
         self.assertEqual(nums_leaf["throttled_ms_per_s"], 0.0)
 
-        # Unreadable ancestor cpu.stat with quiet leaf cannot claim ok.
+        # An ancestor with no CPU quota and no throttle counters cannot throttle: ok.
         h_anc_unk = make_host()
         h_anc_unk["cgroup"]["cpu"]["ancestors"] = [
             {
@@ -243,6 +243,15 @@ class HostRulesFxaTests(unittest.TestCase):
         d_anc_unk = by_key(host_rules.host_family(h_anc_unk)["diagnostics"])["cgroup_cpu_throttling"]
         self.assertEqual(d_anc_unk["status"], "ok")
         self.assertIn("no cpu quota", d_anc_unk["verdict"].lower())
+
+        # The same ancestor with a quota (or an unknown quota) and no counters cannot claim ok.
+        for state in ("limit", "unknown"):
+            h_anc_lim = make_host()
+            h_anc_lim["cgroup"]["cpu"]["ancestors"] = [dict(h_anc_unk["cgroup"]["cpu"]["ancestors"][0], max_state=state)]
+            d_anc_lim = by_key(host_rules.host_family(h_anc_lim)["diagnostics"])["cgroup_cpu_throttling"]
+            self.assertEqual(d_anc_lim["status"], "unknown", state)
+            self.assertIn("/system.slice", d_anc_lim["verdict"])
+            self.assertNotIn("No CPU quota (cpu.max) is active", d_anc_lim["verdict"])
 
     def test_a6_one_swapped_page_in_60s_keeps_rounded_rates(self):
         # One swapped page out in 60s -> rounded 0.0/s, raw swap_out_pages=1 -> watch.

@@ -1173,7 +1173,10 @@ def _check_swap_activity(host):
             out_disp,
         )
         if raw_out is None or raw_out < 0:
-            verdict = "Swap-in activity observed (%s pages in; swap_out_pages unknown)." % _count_text(raw_in)
+            # Swap-out is unknown, and swap-out decides watch: do not let "info" hide it.
+            status = "unknown"
+            verdict = ("Swap-in activity observed (%s page%s in), but the swap-out count was not reported, so "
+                       "new swapping cannot be ruled out.") % (_count_text(raw_in), "" if raw_in == 1 else "s")
         rec = None
     else:
         status = "ok"
@@ -1327,7 +1330,10 @@ def _fxc_levels(cg, cpu):
     path = cg.get("path")
     path_known = isinstance(path, str) and path.startswith("/")
     if path == "/":
-        return [("/", "unlimited", None, None, False)]
+        # The root cgroup has no cpu.max, but only when cgroup v2 was actually
+        # read there does that mean "no quota" (the collector says so).
+        state = "unlimited" if cpu.get("leaf_max_state") == "unlimited" else "unknown"
+        return [("/", state, None, None, False)]
     levels = [(path if path_known else "leaf (cgroup.path unknown)", cpu.get("leaf_max_state"),
                _num(cpu.get("throttled_periods")), _num(cpu.get("throttled_usec")), False)]
     ancestors = cpu.get("ancestors")
@@ -1389,8 +1395,11 @@ def _check_cgroup_cpu_throttling(host):
                 _count_text(_num(cpu_max.get("period_us"))))))
         src_note = _fxa_limit_source_note(source, path)
         quota_note = " Effective CPU quota (%s CPUs) is %s." % (_count_text(_round(cpus, 2)), src_note) if src_note else " Effective CPU quota is %s CPUs." % _count_text(_round(cpus, 2))
-    elif cpu.get("max_state") == "unlimited":
+    elif (cpu.get("max_state") == "unlimited" and not unknown
+          and all(state == "unlimited" for _, state, _, _, _ in levels)):
         quota_note = " No CPU quota (cpu.max) is active."
+    elif cpu.get("max_state") == "unlimited":
+        quota_note = " No CPU quota was found, but some cgroup levels could not be checked."
     else:
         quota_note = " The CPU quota (cpu.max) could not be read."
     unknown_max = cpu.get("unknown_levels")

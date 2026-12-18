@@ -998,6 +998,8 @@ def _delta(first, second):
 
 def _fxm2_elapsed(first, second, source, fallback_seconds):
     """Elapsed time between one counter source's midpoint read timestamps."""
+    if fallback_seconds is None or fallback_seconds <= 0:
+        return None  # compare rejected the sample interval: no rate anywhere
     first_time = (first.get('times') or {}).get(source)
     second_time = (second.get('times') or {}).get(source)
     if first_time is None or second_time is None:
@@ -1105,7 +1107,9 @@ def _mysqld(first, second, seconds, restarted):
                       'processes': (second.get('limits') or {}).get('processes')},
            'io': None}
     a, b = first.get('io'), second.get('io')
-    if a and b and not restarted:
+    p1, p2 = first.get('proc') or {}, second.get('proc') or {}
+    same_process = p1.get('starttime') is not None and p1.get('starttime') == p2.get('starttime')
+    if a and b and not restarted and same_process:
         source = '/proc/%d/io' % second['pid']
         out['io'] = {'read_bytes_per_s': _fxm2_rate(first, second, source, a['read_bytes'], b['read_bytes'], seconds),
                      'write_bytes_per_s': _fxm2_rate(first, second, source, a['write_bytes'], b['write_bytes'], seconds),
@@ -1193,11 +1197,13 @@ def _cgroup(first, second, seconds):
     out['cpu'].update({'max': value, 'max_state': state, 'max_source': source, 'unknown_levels': unknown})
     # cpu.max state of the leaf alone: a level with no quota cannot throttle itself (cgroup-v2.rst:134-141,
     # 455-475). The root cgroup has no cpu.max; an unknown path is unknown.
-    leaf_levels = b.get('levels') or []
+    leaf_levels = b.get('levels')
     if leaf_levels:
         out['cpu']['leaf_max_state'] = leaf_levels[0]['cpu_max']['state']
+    elif leaf_levels == [] and b.get('path') == '/' and b.get('version') == 2:
+        out['cpu']['leaf_max_state'] = 'unlimited'  # the root cgroup was read: it has no cpu.max
     else:
-        out['cpu']['leaf_max_state'] = 'unlimited' if b.get('path') == '/' else 'unknown'
+        out['cpu']['leaf_max_state'] = 'unknown'  # cgroup v2 files were not read (levels None)
     previous = {level['path']: level for level in a.get('levels') or []}
     for level in (b.get('levels') or [])[1:]:
         ancestor = {'path': level['path'], 'max': level['cpu_max']['value'],
