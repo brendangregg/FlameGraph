@@ -75,6 +75,47 @@ class RemoteTraceSecfix4ClaimsTests(TraceHarness):
         finally:
             conn.close()
 
+    def test_older_rows_keep_their_own_identity_after_ssh_retarget_and_delete(self):
+        # SEC-RR3: a row without host_key_claims used the saved SSH record
+        # first, so retargeting or deleting that record dropped its identity.
+        line_a, fp_a = _fake_ssh_pubkey_line('legacy.example', seed=b'legacy-host-a')
+        line_alias, fp_alias = _fake_ssh_pubkey_line('10.0.0.20', seed=b'legacy-host-a')
+        line_b, _fp_b = _fake_ssh_pubkey_line('retarget.example', seed=b'legacy-host-b')
+        self.assertEqual(fp_a, fp_alias)
+        _, alias_ssh = self._save_host('p2', '10.0.0.20', 3307, (line_alias, line_b))
+        cases = (
+            ('stored fingerprint', {'host_key_fingerprint': fp_a}),
+            ('single digest, redacted fingerprint',
+             {'host_key_claim': cluster_recovery._hash(['remote_host_key', fp_a]),
+              'host_key_fingerprint': '[redacted]'}),
+        )
+        n = 0
+        for label, identity in cases:
+            for change in ('retarget', 'delete'):
+                n += 1
+                with self.subTest(label, change=change):
+                    pid = 'p%d' % (10 + n)
+                    _, legacy_ssh = self._save_host(pid, 'legacy.example', 3300 + n, (line_a,))
+                    target = {'profile_id': pid, 'ssh_id': legacy_ssh['id'], 'unit': 'mysql.service',
+                              'kill_budget_s': 20, 'spawned_at': None}
+                    target.update(identity)
+                    older = dbops.AuditTrail(self.store, remote_trace.OPERATION, 'ui')
+                    older.attempt(['reviewed host command'], target=target)
+                    if change == 'retarget':
+                        ssh_connections.save(self.store, {'connection': {
+                            'id': legacy_ssh['id'], 'name': legacy_ssh['name'], 'host': 'retarget.example',
+                            'port': 22, 'user': legacy_ssh['user'], 'auth': legacy_ssh['auth'],
+                        }})
+                    else:
+                        ssh_connections.delete(self.store, legacy_ssh['id'])
+                    try:
+                        with self.assertRaises(remote_actions.RemoteActionRefusal) as caught:
+                            other = self._claim(remote_trace.OPERATION, 'p2', alias_ssh, fp_alias)
+                            other.complete('ok')
+                        self.assertEqual(caught.exception.code, 'busy')
+                    finally:
+                        older.complete('ok')
+
     def test_finding6_multikey_alias_overlap_blocks_durable_and_inmemory_claims(self):
         line1_a, fp1 = _fake_ssh_pubkey_line('db1.example', seed=b'host-a-key-1')
         line2_a, fp2 = _fake_ssh_pubkey_line('db1.example', seed=b'host-a-key-2')

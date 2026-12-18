@@ -418,11 +418,15 @@ def _row_host_key_claims(workspace, target, connection=None, include_members=Fal
         return set()
     claims = set(_valid_claim_hashes(target.get('host_key_claims')))
     if not claims:
-        # Legacy rows lack host_key_claims and may have a redacted fingerprint.
-        claims.update(
-            _saved_host_key_claims(workspace, target.get('ssh_id'), connection)
-            or _host_key_claims(target.get('host_key_fingerprint'))
-        )
+        # Older rows lack host_key_claims. Their own durable identity comes
+        # first: an earlier single digest (the same formula as one per-key
+        # claim, so it matches a single-key host) and the fingerprint stored
+        # at claim time. The saved SSH record is consulted only when the row
+        # has neither, because it may since have been retargeted or deleted.
+        claims.update(_valid_claim_hashes([target.get('host_key_claim')]))
+        claims.update(_host_key_claims(target.get('host_key_fingerprint')))
+        if not claims:
+            claims.update(_saved_host_key_claims(workspace, target.get('ssh_id'), connection))
     if include_members:
         member_claims = _valid_claim_hashes(target.get('member_host_key_claims'))
         if member_claims:
