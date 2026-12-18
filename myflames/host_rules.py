@@ -404,14 +404,15 @@ RULES = {
         "title": "TCP retransmissions",
         "rule": _NO_THRESHOLD,
         "why": (
-            "RetransSegs / OutSegs from /proc/net/snmp measures the share of outgoing TCP segments retransmitted due "
+            "RetransSegs / OutSegs from /proc/<pid>/net/snmp measures the share of outgoing TCP segments retransmitted due "
             "to packet loss, congestion, or loss-recovery probes."
         ),
         "caveat": (
             "Kernel SNMP documentation defines no universal retransmission percentage threshold; WAN/cross-AZ links, "
-            "Tail Loss Probes, and SACK retransmits differ from local LAN traffic. Counters are host-wide."
+            "Tail Loss Probes, and SACK retransmits differ from local LAN traffic. Counters are in mysqld's network "
+            "namespace."
         ),
-        "source": "Linux kernel Documentation/networking/snmp_counter.rst and /proc/net/snmp (Tcp RetransSegs, OutSegs).",
+        "source": "Linux kernel Documentation/networking/snmp_counter.rst and /proc/<pid>/net/snmp (Tcp RetransSegs, OutSegs).",
         "settings": ["net.ipv4.tcp_keepalive_time"],
     },
     # ---- cross-checks (host + sql) ----
@@ -577,8 +578,8 @@ RULES = {
         ),
         "caveat": (
             "In MySQL 8.0.13+, InnoDB internal on-disk temp tables default to #innodb_temp under datadir. In 5.7 and "
-            "8.0.0 to 8.0.12 they use the temporary tablespace file named first in innodb_temp_data_file_path "
-            "(ibtmp1 by default), placed in innodb_data_home_dir (datadir when empty). Before 8.0.16 the location "
+            "8.0.0 to 8.0.12 every file in innodb_temp_data_file_path contributes to the temporary tablespace "
+            "(ibtmp1 by default), placed under innodb_data_home_dir (datadir when empty). Before 8.0.16 the location "
             "depends on internal_tmp_disk_storage_engine, so a missing value is unknown rather than assumed InnoDB; "
             "the variable was removed in 8.0.16. Free space is judged only when mysqld and the reader see the same "
             "mount at the target path (filesystem_view \"same\"). MySQL filesort merges "
@@ -1724,6 +1725,12 @@ _FXB_NETNS_UNCONFIRMED = (
     "mysqld's network namespace could not be confirmed to be the reader's, so net.core.somaxconn may belong "
     "to another namespace."
 )
+_FXB_NETNS_COUNTER_CAVEAT = (
+    "Counters are in mysqld's network namespace, which could not be confirmed to match the SSH reader's namespace."
+)
+_FXB_NETNS_COUNTER_OTHER = (
+    "Counters are in mysqld's network namespace, which differs from the SSH reader's namespace."
+)
 
 
 def _fxb_await_state(disk, await_key, rate_key):
@@ -1731,14 +1738,14 @@ def _fxb_await_state(disk, await_key, rate_key):
 
     The collector reports a null await when no request of that kind completed
     in the window (iostats.rst fields 1 and 5 count completed requests). A null
-    await is read as "no completion" only when the matching completion rate is
-    0: a null rate means the window was not measured (for example the device
-    identity changed between samples), never that nothing completed.
+    await is read as "no completion" only when the matching raw completion
+    delta is 0. Rounded per-second rates can be 0.0 when I/O did complete.
     """
     ms = _num(disk.get(await_key))
     if ms is not None:
         return "value", ms
-    if _num(disk.get(rate_key)) == 0:
+    completion_key = "reads" if rate_key == "reads_per_s" else "writes"
+    if type(disk.get(completion_key)) is int and disk[completion_key] == 0:
         return "none", None
     return "unknown", None
 
@@ -1752,7 +1759,7 @@ def _fxb_await_text(state, ms, kind):
 
 
 def _fxb_first_temp_file(spec):
-    """First file name of innodb_temp_data_file_path, or "" when unparseable.
+    """First file name of one innodb_temp_data_file_path entry, or "".
 
     mysql-server 5.7.44 storage/innobase/fsp/fsp0sysspace.cc SysTablespace::
     parse_params: the name runs to the first ':' not followed by '\\', '/' or
@@ -1767,6 +1774,52 @@ def _fxb_first_temp_file(spec):
     if i >= len(text):
         return ""
     return text[:i].strip()
+
+
+def _fxb_temp_file_names(spec):
+    """Parse every semicolon-separated MySQL 5.7 InnoDB datafile name."""
+    import re
+
+    def size_mib(digits, unit):
+        if digits is None or len(digits) > 18:
+            return None
+        amount = int(digits)
+        if unit in ("G", "g"):
+            amount *= 1024
+        elif unit in ("K", "k"):
+            amount //= 1024
+        elif unit not in ("M", "m"):
+            amount //= 1024 * 1024
+        return amount if amount > 0 else None
+
+    text = str(spec or "").strip()
+    if not text:
+        return None
+    entries = text.split(";")
+    names = []
+    for index, entry in enumerate(entries):
+        name = _fxb_first_temp_file(entry)
+        delimiter = -1
+        for pos, char in enumerate(entry):
+            if char == ":" and not (pos + 1 < len(entry) and entry[pos + 1] in "\\/:"):
+                delimiter = pos
+                break
+        if not name or delimiter < 0:
+            return None
+        options = entry[delimiter + 1:].strip()
+        match = re.fullmatch(
+            r"([0-9]+)([kKmMgG])?(?::autoextend(?::max:([0-9]+)([kKmMgG])?)?)?(?:newraw|raw|new)?",
+            options,
+        )
+        initial_mib = size_mib(match.group(1), match.group(2)) if match else None
+        max_mib = size_mib(match.group(3), match.group(4)) if match and match.group(3) else None
+        if (not match or initial_mib is None or (":max:" in options and
+                (max_mib is None or max_mib < initial_mib))):
+            return None
+        if ":autoextend" in options and index != len(entries) - 1:
+            return None
+        names.append(name)
+    return names
 
 
 def _fxb_mysql_temp_target(host, variables, vt):
@@ -1805,58 +1858,55 @@ def _fxb_mysql_temp_target(host, variables, vt):
             "%s was not reported, so the InnoDB temporary tablespace location is unknown." % " and ".join(missing),
         )
     raw_spec = variables.get("innodb_temp_data_file_path")
-    name = _fxb_first_temp_file(raw_spec)
-    if not name:
+    names = _fxb_temp_file_names(raw_spec)
+    if not names:
         return (
             "unknown", "InnoDB temporary tablespace", None, "",
             "innodb_temp_data_file_path (%s) could not be parsed, so the InnoDB temporary tablespace location is "
             "unknown." % _safe_text(raw_spec),
         )
-    if name.startswith("/"):
-        return (
-            "unknown", "InnoDB temporary tablespace", None, "",
-            "innodb_temp_data_file_path names an absolute file (%s), which InnoDB appends to innodb_data_home_dir, "
-            "so the temporary tablespace location is unknown." % _safe_text(name),
-        )
     home = str(variables.get("innodb_data_home_dir") or "").strip()
     datadir_var = str(variables.get("datadir") or "").strip()
     data_disks = _disks_with_role(host, "datadir")
-    rel_name = posixpath.normpath(name)
     if home.startswith("/"):
         base = home
     elif datadir_var.startswith("/"):
         # mysqld runs with the datadir as its working directory, so an empty or
         # relative innodb_data_home_dir is the datadir or a path under it.
         base = posixpath.join(datadir_var, home)
-    elif not home and "/" not in rel_name and rel_name not in (".", ".."):
-        # The file sits directly in the datadir, so the datadir's filesystem holds it.
-        return (
-            "datadir", "datadir", data_disks[0] if data_disks else None,
-            "InnoDB internal temp tables use %s in the datadir (innodb_data_home_dir is empty)" % _safe_text(rel_name),
-            None,
-        )
     else:
         return (
             "unknown", "InnoDB temporary tablespace", None, "",
-            "datadir was not reported, so the relative InnoDB temporary tablespace path (%s) cannot be resolved."
-            % _safe_text(posixpath.join(home, name) if home else name),
+            "datadir was not reported, so the InnoDB temporary tablespace files cannot be resolved.",
         )
-    full = posixpath.normpath(posixpath.join(base, name))
-    desc = "InnoDB internal temp tables use %s (innodb_data_home_dir joined with innodb_temp_data_file_path)" % (
-        _safe_text(full),
-    )
-    matched = _f2_match_nonroot_disk(host, full)
-    if matched is not None:
-        if any(matched is d for d in data_disks):
-            return ("datadir", "datadir", matched, desc, None)
-        return ("innodb_temp_data_file_path", "InnoDB temporary tablespace", matched, desc, None)
     norm_dd = posixpath.normpath(datadir_var) if datadir_var.startswith("/") else ""
-    if norm_dd and (full == norm_dd or full.startswith(norm_dd.rstrip("/") + "/")) and data_disks:
-        return ("datadir", "datadir", data_disks[0], desc, None)
-    return (
-        "unknown", "InnoDB temporary tablespace", None, "",
-        "Filesystem statistics for the InnoDB temporary tablespace (%s) were not reported." % _safe_text(full),
+    resolved, descriptions = [], []
+    for name in names:
+        # fil_make_filepath concatenates the file name to its home even when
+        # that name begins with '/', then normalizes the resulting path.
+        full = posixpath.normpath(base.rstrip("/") + "/" + name.lstrip("/"))
+        descriptions.append(_safe_text(full))
+        matched = _f2_match_nonroot_disk(host, full)
+        if matched is None and norm_dd and (full == norm_dd or full.startswith(norm_dd.rstrip("/") + "/")):
+            matched = data_disks[0] if data_disks else None
+        if matched is None:
+            return (
+                "unknown", "InnoDB temporary tablespace", None, "",
+                "Filesystem statistics for InnoDB temporary tablespace file (%s) were not reported."
+                % _safe_text(full),
+            )
+        if not any(existing.get("mount") == matched.get("mount") for existing in resolved):
+            resolved.append(matched)
+    data_mounts = set(disk.get("mount") for disk in data_disks)
+    all_data = bool(resolved) and all(disk.get("mount") in data_mounts for disk in resolved)
+    if all_data:
+        target_role, target_label = "datadir", "datadir"
+    else:
+        target_role, target_label = "innodb_temp_data_file_path", "InnoDB temporary tablespace"
+    desc = "InnoDB internal temp tables use files %s (innodb_data_home_dir joined with innodb_temp_data_file_path)" % (
+        ", ".join(descriptions),
     )
+    return target_role, target_label, resolved, desc, None
 
 
 def _check_disk_free_space(host):
@@ -2223,15 +2273,19 @@ def _check_listen_overflows(host):
 def _check_tcp_retransmits(host):
     key = "tcp_retransmits"
     net = _dict(_dict(host).get("network"))
+    ns = _fxb_net_namespace(host)
     retrans = _num(net.get("retrans_segs_per_s"))
     out_segs = _num(net.get("out_segs_per_s"))
     retrans_pct = _num(net.get("retrans_pct"))
-    settings = [_kernel_setting(host, "net.ipv4.tcp_keepalive_time")]
-    sources = ("network.retrans_segs_per_s", "network.out_segs_per_s", "network.retrans_pct", "/proc/net/snmp")
+    settings = [_kernel_setting(host, "net.ipv4.tcp_keepalive_time") if ns != "other" else None]
+    sources = ("network.retrans_segs_per_s", "network.out_segs_per_s", "network.retrans_pct",
+               "/proc/<pid>/net/snmp")
     if retrans is None or (retrans_pct is None and out_segs is None):
+        reason = "TCP retransmission counters (/proc/<pid>/net/snmp) were not reported."
+        if ns != "same":
+            reason += " " + (_FXB_NETNS_COUNTER_OTHER if ns == "other" else _FXB_NETNS_COUNTER_CAVEAT)
         return _unknown_diag(
-            key, host, ("/proc/net/snmp", "snmp"), "TCP retransmission counters (/proc/net/snmp) were not reported.",
-            sources, settings=settings
+            key, host, ("snmp",), reason, sources, settings=settings
         )
     if retrans_pct is None:
         retrans_pct = (100.0 * retrans / out_segs) if out_segs else 0.0
@@ -2242,10 +2296,12 @@ def _check_tcp_retransmits(host):
     if out_segs is not None:
         numbers.append(health._number_item("out_segs_per_s", "Outgoing TCP segments", out_segs, "/s"))
     headline = "%.2f%% (%s/s)" % (retrans_pct, _count_text(_round(retrans, 2)))
-    verdict = "Host TCP retransmission rate was %.2f%% (%s retransmitted segments/s)." % (
+    verdict = "TCP retransmission rate in mysqld's network namespace was %.2f%% (%s retransmitted segments/s)." % (
         retrans_pct,
         _count_text(_round(retrans, 2)),
     )
+    if ns != "same":
+        verdict += " " + (_FXB_NETNS_COUNTER_OTHER if ns == "other" else _FXB_NETNS_COUNTER_CAVEAT)
     return _diag_from_rule(
         key, "info", headline, verdict, value=retrans_pct, unit="%", numbers=numbers, settings=settings, sources=sources
     )
@@ -2750,21 +2806,25 @@ def _check_back_log_vs_somaxconn(host, sql):
     listen = _dict(net.get("listen"))
     queue = _num(listen.get("queue"))
     settings = [_sql_setting(variables, "back_log", engine, version), _kernel_setting(host, "net.core.somaxconn")]
-    sources = ("back_log", "kernel.net.core.somaxconn", "network.listen_overflows", "/proc/net/netstat")
+    sources = ("back_log", "kernel.net.core.somaxconn", "network.listen_overflows", "/proc/<pid>/net/netstat")
     ns = _fxb_net_namespace(host)
     if ns == "other":
         settings[1] = None
         return _unknown_diag(key, host, (), _FXB_NETNS_OTHER, sources, settings=settings)
     if somaxconn is None or overflows is None:
+        reason = "Host net.core.somaxconn or ListenOverflows was not reported."
+        if ns is None:
+            reason += " " + _FXB_NETNS_COUNTER_CAVEAT
         return _unknown_diag(
-            key, host, ("somaxconn", "/proc/net/netstat"),
-            "Host net.core.somaxconn or ListenOverflows was not reported.",
+            key, host, ("somaxconn", "netstat"), reason,
             sources, settings=settings
         )
     if back_log is None:
+        reason = "SQL back_log was not reported."
+        if ns is None:
+            reason += " " + _FXB_NETNS_COUNTER_CAVEAT
         return _unknown_diag(
-            key, host, (),
-            "SQL back_log was not reported.",
+            key, host, (), reason,
             sources, settings=settings
         )
     # mysql-server 5.7.44/8.0.2 use the capped /5 formula; 8.0.3 changes
@@ -2793,9 +2853,11 @@ def _check_back_log_vs_somaxconn(host, sql):
     raw_back_log = back_log
     if back_log == 0:
         if autosized is None:
+            reason = "Cannot resolve back_log=0: " + default_reason + "."
+            if ns is None:
+                reason += " " + _FXB_NETNS_COUNTER_CAVEAT
             return _unknown_diag(
-                key, host, (), "Cannot resolve back_log=0: " + default_reason + ".",
-                sources, settings=settings
+                key, host, (), reason, sources, settings=settings
             )
         back_log = autosized
     # The shared setting catalog is not sufficiently version-specific here.
@@ -2852,7 +2914,7 @@ def _check_back_log_vs_somaxconn(host, sql):
             "text": "Set net.core.somaxconn >= back_log and raise back_log if connection bursts exceed %s (requires mysqld restart)."
                     % _count_text(effective),
             "caveat": "Raising somaxconn only takes effect on mysqld's listening socket after mysqld restarts; "
-                      "ListenOverflows is host-wide.",
+                      "ListenOverflows counts listening sockets in mysqld's network namespace.",
         }
     elif back_log > somaxconn:
         status = "watch"
@@ -3265,36 +3327,56 @@ def _check_tmp_disk_tables_vs_tmpdir(host, sql):
             "Disk statistics for %s were not reported." % target_label,
             sources, settings=settings
         )
-
-    view_reason = _fxb_filesystem_reason(td)
-    if view_reason:
-        return _unknown_diag(key, host, (), view_reason, sources + ("disks[].filesystem_view",), settings=settings)
-
-    free_b = _num(td.get("free_bytes"))
-    total_b = _num(td.get("total_bytes"))
-    free_inodes = _num(td.get("free_inodes"))
-    if _num(td.get("total_inodes")) == 0:
-        # No fixed inode table (btrfs): zero free inodes is no limit, not full.
-        free_inodes = None
-    fs_type = _safe_text(td.get("fs_type") or "").lower()
-    if free_b is None or total_b is None or total_b <= 0:
-        mount = str(td.get("mount") or "")
-        return _unknown_diag(
-            key, host, ("statvfs",),
-            "%s free space on %s was not reported." % (target_label, _disk_label(td)),
-            sources, settings=settings, exact=(mount,) if mount else ()
-        )
-    free_pct = 100.0 * free_b / total_b
+    target_disks = td if isinstance(td, list) else [td]
+    judged = []
+    for disk in target_disks:
+        view_reason = _fxb_filesystem_reason(disk)
+        if view_reason:
+            return _unknown_diag(key, host, (), view_reason, sources + ("disks[].filesystem_view",),
+                                 settings=settings)
+        free_bytes = _num(disk.get("free_bytes"))
+        total_bytes = _num(disk.get("total_bytes"))
+        free_inodes = _num(disk.get("free_inodes"))
+        if _num(disk.get("total_inodes")) == 0:
+            # No fixed inode table (btrfs): zero free inodes is no limit, not full.
+            free_inodes = None
+        if free_bytes is None or total_bytes is None or total_bytes <= 0:
+            mount = str(disk.get("mount") or "")
+            return _unknown_diag(
+                key, host, ("statvfs",),
+                "%s free space on %s was not reported." % (target_label, _disk_label(disk)),
+                sources, settings=settings, exact=(mount,) if mount else ()
+            )
+        judged.append({"disk": disk, "free_bytes": free_bytes, "total_bytes": total_bytes,
+                       "free_inodes": free_inodes, "fs_type": _safe_text(disk.get("fs_type") or "").lower(),
+                       "free_pct": 100.0 * free_bytes / total_bytes})
+    full = next((entry for entry in judged if entry["free_bytes"] == 0 or
+                 (entry["free_inodes"] is not None and entry["free_inodes"] == 0)), None)
+    if full is not None:
+        selected = full
+    else:
+        risky_tmpfs = rate > 0 and any(entry["fs_type"] == "tmpfs" for entry in judged)
+        selected = (next(entry for entry in judged if entry["fs_type"] == "tmpfs") if risky_tmpfs else
+                    min(judged, key=lambda entry: entry["free_pct"]))
+    td = selected["disk"]
+    free_b, total_b, free_inodes = selected["free_bytes"], selected["total_bytes"], selected["free_inodes"]
+    fs_type, free_pct = selected["fs_type"], selected["free_pct"]
     prefix = "datadir" if target_role == "datadir" else target_role
-    numbers = [
-        health._number_item("tmp_disk_per_s", "Created_tmp_disk_tables rate", rate, "/s"),
-        health._number_item("%s_free_bytes" % prefix, "%s free space (%s)" % (target_label, _disk_label(td)), free_b, "B"),
-        health._number_item("%s_free_pct" % prefix, "%s free share" % target_label, free_pct, "%"),
-    ]
-    if fs_type:
-        numbers.append(health._number_item("%s_fs_type" % prefix, "%s filesystem" % target_label, None, "", fs_type))
-    if free_inodes is not None:
-        numbers.append(health._number_item("%s_free_inodes" % prefix, "%s free inodes" % target_label, free_inodes, ""))
+    numbers = [health._number_item("tmp_disk_per_s", "Created_tmp_disk_tables rate", rate, "/s")]
+    for index, entry in enumerate(judged):
+        disk = entry["disk"]
+        suffix = "_%d" % (index + 1) if len(judged) > 1 else ""
+        label = "%s (%s)" % (target_label, _disk_label(disk))
+        numbers.append(health._number_item("%s_free_bytes%s" % (prefix, suffix),
+                                           "%s free space" % label, entry["free_bytes"], "B"))
+        numbers.append(health._number_item("%s_free_pct%s" % (prefix, suffix),
+                                           "%s free share" % label, entry["free_pct"], "%"))
+        if entry["fs_type"]:
+            numbers.append(health._number_item("%s_fs_type%s" % (prefix, suffix),
+                                               "%s filesystem" % label, None, "", entry["fs_type"]))
+        if entry["free_inodes"] is not None:
+            numbers.append(health._number_item("%s_free_inodes%s" % (prefix, suffix),
+                                               "%s free inodes" % label, entry["free_inodes"], ""))
     if not uses_datadir and data_disks and data_disks[0] is not td and data_disks[0].get("mount") != td.get("mount"):
         dd = data_disks[0]
         dd_free = _num(dd.get("free_bytes"))

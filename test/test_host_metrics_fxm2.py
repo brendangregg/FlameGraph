@@ -183,7 +183,7 @@ class TestDiskDeltas(unittest.TestCase):
         row2['stats'] = [100000, 0, 100000, 100000, 100000, 0, 100000, 100000, 5, 100000, 100000]
         disk = hm.compare(first, second)['disks'][0]
         for key in ('reads_per_s', 'writes_per_s', 'read_kib_per_s', 'write_kib_per_s',
-                    'read_await_ms', 'write_await_ms', 'util_pct', 'queue_depth'):
+                    'reads', 'writes', 'read_await_ms', 'write_await_ms', 'util_pct', 'queue_depth'):
             self.assertIsNone(disk[key], key)
         self.assertTrue(any('device at mount' in note for note in hm.compare(first, second)['notes']))
 

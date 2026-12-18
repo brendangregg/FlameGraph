@@ -358,7 +358,8 @@ class HostRulesF2Tests(unittest.TestCase):
 
         # MySQL 8.0.12 uses ibtmp1 under datadir (before 8.0.13 #innodb_temp).
         sql_8012 = make_mysql_sql("8.0.12")
-        sql_8012["variables"].update(internal_tmp_disk_storage_engine="INNODB", innodb_data_home_dir="", innodb_temp_data_file_path="ibtmp1:12M:autoextend")
+        sql_8012["variables"].update(datadir="/var/lib/mysql", internal_tmp_disk_storage_engine="INNODB",
+                                      innodb_data_home_dir="", innodb_temp_data_file_path="ibtmp1:12M:autoextend")
         sql_8012["status_rates"]["Created_tmp_disk_tables"] = 1.0
         d_8012 = by_key(host_rules.cross_checks(h, sql_8012))["tmp_disk_tables_vs_tmpdir"]
         self.assertEqual(d_8012["status"], "ok")
@@ -367,7 +368,8 @@ class HostRulesF2Tests(unittest.TestCase):
         # MySQL 5.7 with InnoDB (ibtmp1 under datadir): tmpdir on tmpfs stays ok.
         h_split = make_split_host(datadir_fs="ext4", tmpdir_fs="tmpfs")
         sql_57 = make_mysql_sql("5.7.44")
-        sql_57["variables"].update(internal_tmp_disk_storage_engine="INNODB", innodb_data_home_dir="", innodb_temp_data_file_path="ibtmp1:12M:autoextend")
+        sql_57["variables"].update(datadir="/var/lib/mysql", internal_tmp_disk_storage_engine="INNODB",
+                                   innodb_data_home_dir="", innodb_temp_data_file_path="ibtmp1:12M:autoextend")
         sql_57["status_rates"]["Created_tmp_disk_tables"] = 3.0
         d_57_inno = by_key(host_rules.cross_checks(h_split, sql_57))["tmp_disk_tables_vs_tmpdir"]
         self.assertEqual(d_57_inno["status"], "ok")

@@ -184,6 +184,7 @@ class TestPlainVm(unittest.TestCase):
         self.assertEqual((disk['device'], disk['partition'], disk['mount'], disk['fs_type']),
                          ('sda', 'sda2', '/', 'ext4'))
         self.assertEqual(disk['roles'], ['datadir', 'redo', 'binlog', 'tmpdir'])
+        self.assertEqual((disk['reads'], disk['writes']), (120, 4100))
         self.assertEqual((disk['reads_per_s'], disk['writes_per_s']), (12.0, 410.0))
         self.assertEqual((disk['read_kib_per_s'], disk['write_kib_per_s']), (19.2, 980.0))
         self.assertEqual((disk['read_await_ms'], disk['write_await_ms']), (0.8, 2.4))

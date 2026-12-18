@@ -67,5 +67,42 @@ class RateGuardTest(unittest.TestCase):
                 self.assertEqual(out['io'] is not None, has_rates)
 
 
+class DiskIdentityTest(unittest.TestCase):
+    def _row(self, name, mm='8:1', stats=True):
+        return {'mount': '/var/lib/mysql', 'device': 'sda', 'partition': 'sda1', 'name': name, 'fs_type': 'ext4',
+                'mount_options': 'rw', 'roles': ['datadir'], 'queue': {}, 'vfs': None, 'filesystem_view': 'same',
+                'identity': {'major_minor': mm, 'name': name},
+                'stats': [10, 0, 80, 5, 20, 0, 160, 9, 0, 30, 40] if stats else None}
+
+    def _compare(self, r1, r2):
+        notes = []
+        first = {'disks': [r1], 'times': {}}
+        second = {'disks': [r2], 'times': {}}
+        out = hm._disks(first, second, 10.0, notes)
+        return out[0], notes
+
+    def test_failed_read_in_one_sample_is_not_a_device_change(self):
+        item, notes = self._compare(self._row(None, stats=False), self._row('sda1'))
+        self.assertFalse(any('changed between samples' in n for n in notes))
+        self.assertIsNone(item['reads'])
+
+    def test_real_device_change_is_noted_and_gives_no_delta(self):
+        item, notes = self._compare(self._row('sda1'), self._row('sdb1', mm='8:17'))
+        self.assertTrue(any('changed between samples' in n for n in notes))
+        self.assertIsNone(item['reads'])
+
+    def test_same_device_gives_deltas(self):
+        r2 = self._row('sda1'); r2['stats'] = [15, 0, 120, 7, 20, 0, 160, 9, 0, 35, 45]
+        item, notes = self._compare(self._row('sda1'), r2)
+        self.assertEqual(item['reads'], 5)
+        self.assertEqual(item['writes'], 0)
+
+    def test_samples_without_identity_give_no_delta(self):
+        r1, r2 = self._row('sda1'), self._row('sda1')
+        del r1['identity']; del r2['identity']
+        item, _notes = self._compare(r1, r2)
+        self.assertIsNone(item['reads'])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -471,21 +471,35 @@ def _fxm1_socket_inodes(text):
     return inodes
 
 
-def _fxm1_level_read(reader, path):
-    """A missing controller file contributes no restriction, not a read error."""
+def _fxm1_network_namespace(listener, target_views, own_views):
+    """Prove a shared network namespace by a positive listener inode match."""
+    if not listener or listener.get('inode') is None:
+        return None
+    inode = listener['inode']
+    if any(inode in _fxm1_socket_inodes(text) for text in own_views if text is not None):
+        return 'same'
+    if all(text is not None for text in target_views + own_views):
+        return 'other'
+    return None
+
+
+def _fxm1_level_read(reader, path, level_exists=True):
+    """A missing interface file is optional only when cpu.stat proved the level exists."""
     text = reader.read(path)
     missing = {'path': path, 'reason': 'missing'}
-    if text is None and missing in reader.unreadable:
+    if level_exists and text is None and missing in reader.unreadable:
         reader.unreadable.remove(missing)
         reader._seen.discard((path, 'missing'))
         return None, True
     return text, False
 
 
-def _fxm1_limit(reader, path, cpu=False):
+def _fxm1_limit(reader, path, cpu=False, level_exists=True):
     # Documentation/admin-guide/cgroup-v2.rst: interface files depend on
     # parent subtree_control; a missing file differs from an unreadable one.
-    text, missing = _fxm1_level_read(reader, path)
+    text, missing = _fxm1_level_read(reader, path, level_exists=level_exists)
+    if not level_exists:
+        return {'value': None, 'state': 'unknown'}
     if missing:
         return {'value': None, 'state': 'unlimited'}
     if text is None:
@@ -689,16 +703,21 @@ def _role_paths(paths):
         return {}
     out = {}
     datadir = paths.get('datadir')
+    if not isinstance(datadir, str) or '\x00' in datadir or len(datadir) > 4096:
+        datadir = None
     for role in ROLES:
         value = paths.get(role)
         if not isinstance(value, str) or not value or '\x00' in value or len(value) > 4096:
             continue
         if role == 'binlog' and not value.endswith('/'):
             value = posixpath.dirname(value) or '.'  # @@log_bin_basename is a file prefix.
-        if not value.startswith('/') and isinstance(datadir, str) and datadir.startswith('/'):
+        if not value.startswith('/') and datadir is not None and datadir.startswith('/'):
             value = posixpath.join(datadir, value)
         if value.startswith('/'):
-            out[role] = posixpath.normpath(value)
+            value = posixpath.normpath(value)
+            if (len(value) <= 4096 and '\x00' not in value and
+                    not any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)):
+                out[role] = value
     return out
 
 
@@ -777,11 +796,7 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
             if found is not None and (listener is None or found['queue'] > listener['queue']):
                 listener = found
     sample['listen'] = {'port': port, 'queue': listener['queue'] if listener else None}
-    namespace = None
-    if listener and listener['inode'] is not None and all(text is not None for text in target_views + own_views):
-        inodes = set().union(*(_fxm1_socket_inodes(text) for text in own_views))
-        namespace = 'same' if listener['inode'] in inodes else 'other'
-    sample['net']['namespace'] = namespace
+    sample['net']['namespace'] = _fxm1_network_namespace(listener, target_views, own_views)
 
     # Mounts, cgroup and disks.
     mounts = _fxm1_table(reader, base + '/mountinfo', reader.read(base + '/mountinfo'))
@@ -808,9 +823,10 @@ def _read_cgroup(reader, path, version, mounts):
         return result
     if path is None:
         return result
-    if not any(m['fs_type'] == 'cgroup2' and m['mount'] == '/sys/fs/cgroup' for m in mounts):
-        reader.note('No cgroup v2 filesystem is mounted at /sys/fs/cgroup in the SFTP reader\'s mount table, '
-                    'so its cgroup files were not read.')
+    if not any(m['fs_type'] == 'cgroup2' and m['mount'] == '/sys/fs/cgroup' and m.get('root') == '/'
+               for m in mounts):
+        reader.note('No cgroup v2 filesystem with root / is mounted at /sys/fs/cgroup in the SFTP reader\'s '
+                    'mount table, so its cgroup files were not read.')
         return result
     folder = _cgroup_dir(path)
     if folder is None or _allowed(folder + '/cpu.max') is None:
@@ -821,12 +837,13 @@ def _read_cgroup(reader, path, version, mounts):
     levels = []
     current = folder
     while current != '/sys/fs/cgroup':
-        text, _missing = _fxm1_level_read(reader, current + '/cpu.stat')
+        text = reader.read(current + '/cpu.stat')
+        level_exists = text is not None
         level = {'path': current[len('/sys/fs/cgroup'):],
                  'cpu_stat': _flat_keys(text) if text is not None else None,
-                 'cpu_max': _fxm1_limit(reader, current + '/cpu.max', cpu=True),
-                 'memory_max': _fxm1_limit(reader, current + '/memory.max'),
-                 'memory_high': _fxm1_limit(reader, current + '/memory.high')}
+                 'cpu_max': _fxm1_limit(reader, current + '/cpu.max', cpu=True, level_exists=level_exists),
+                 'memory_max': _fxm1_limit(reader, current + '/memory.max', level_exists=level_exists),
+                 'memory_high': _fxm1_limit(reader, current + '/memory.high', level_exists=level_exists)}
         levels.append(level)
         current = posixpath.dirname(current)
     result['levels'] = levels
@@ -1287,6 +1304,7 @@ def _disks(first, second, seconds, notes):
         old = before.get(row['mount'])
         item = {'device': row['device'], 'partition': row['partition'], 'mount': row['mount'],
                 'fs_type': row['fs_type'], 'mount_options': row['mount_options'], 'roles': row['roles'],
+                'reads': None, 'writes': None,
                 'reads_per_s': None, 'writes_per_s': None, 'read_kib_per_s': None, 'write_kib_per_s': None,
                 'read_await_ms': None, 'write_await_ms': None, 'util_pct': None, 'queue_depth': None}
         queue = row['queue']
@@ -1301,8 +1319,18 @@ def _disks(first, second, seconds, notes):
         item['total_inodes'] = vfs.get('total_inodes')
         item['filesystem_view'] = row.get('filesystem_view')
         s2, s1 = row.get('stats'), (old or {}).get('stats')
-        identity_changed = old is not None and old.get('identity') != row.get('identity')
-        if identity_changed:
+        oi, ni = (old or {}).get('identity'), row.get('identity')
+        oi, ni = (oi if isinstance(oi, dict) else {}), (ni if isinstance(ni, dict) else {})
+        # A delta needs the same device known in both samples; a failed read in one sample
+        # (no name) is not a device change, and samples without identity give no delta.
+        same_device = (oi.get('major_minor') is not None and oi.get('major_minor') == ni.get('major_minor')
+                       and oi.get('name') is not None and oi.get('name') == ni.get('name'))
+        device_changed = old is not None and (
+            (oi.get('major_minor') is not None and ni.get('major_minor') is not None
+             and oi['major_minor'] != ni['major_minor'])
+            or (oi.get('name') is not None and ni.get('name') is not None and oi['name'] != ni['name']))
+        identity_changed = not same_device
+        if device_changed:
             notes.append('The device at mount %s changed between samples, so its disk rates and latency are unknown.'
                          % row['mount'])
         if s2 and len(s2) >= 9:
@@ -1310,20 +1338,23 @@ def _disks(first, second, seconds, notes):
         else:
             item['in_flight'] = None
         disk_seconds = _fxm2_elapsed(first, second, '/proc/diskstats', seconds)
-        if not identity_changed and old is not None and s2 and s1 and len(s1) >= 11 and len(s2) >= 11 and disk_seconds:
+        if not identity_changed and old is not None and s2 and s1 and len(s1) >= 11 and len(s2) >= 11:
             ios_r, ios_w = _delta(s1[0], s2[0]), _delta(s1[4], s2[4])
-            item['reads_per_s'] = _rate(s1[0], s2[0], disk_seconds)
-            item['writes_per_s'] = _rate(s1[4], s2[4], disk_seconds)
-            item['read_kib_per_s'] = _rate(s1[2], s2[2], disk_seconds, SECTOR_BYTES / 1024.0)
-            item['write_kib_per_s'] = _rate(s1[6], s2[6], disk_seconds, SECTOR_BYTES / 1024.0)
+            item['reads'], item['writes'] = ios_r, ios_w
             ms_r, ms_w = _delta(s1[3], s2[3]), _delta(s1[7], s2[7])
             # Await is defined only when at least one request completed in the window.
             item['read_await_ms'] = None if not ios_r or ms_r is None else round(ms_r / float(ios_r), 2)
             item['write_await_ms'] = None if not ios_w or ms_w is None else round(ms_w / float(ios_w), 2)
-            busy = _delta(s1[9], s2[9])
-            item['util_pct'] = None if busy is None else round(min(100.0, busy / (disk_seconds * 1000.0) * 100.0), 1)
-            weighted = _delta(s1[10], s2[10])
-            item['queue_depth'] = None if weighted is None else round(weighted / (disk_seconds * 1000.0), 2)
+            if disk_seconds:
+                item['reads_per_s'] = _rate(s1[0], s2[0], disk_seconds)
+                item['writes_per_s'] = _rate(s1[4], s2[4], disk_seconds)
+                item['read_kib_per_s'] = _rate(s1[2], s2[2], disk_seconds, SECTOR_BYTES / 1024.0)
+                item['write_kib_per_s'] = _rate(s1[6], s2[6], disk_seconds, SECTOR_BYTES / 1024.0)
+                busy = _delta(s1[9], s2[9])
+                item['util_pct'] = (None if busy is None else
+                                    round(min(100.0, busy / (disk_seconds * 1000.0) * 100.0), 1))
+                weighted = _delta(s1[10], s2[10])
+                item['queue_depth'] = None if weighted is None else round(weighted / (disk_seconds * 1000.0), 2)
         elif s2 and len(s2) < 11:
             notes.append('The kernel gave only a short counter line for %s, so its latency and utilization are empty.'
                          % row['name'])

@@ -9,7 +9,8 @@ def disk(mount, roles, **extra):
     result = {"mount": mount, "device": "sda", "roles": roles, "filesystem_view": "same",
               "free_bytes": 50, "total_bytes": 100, "free_inodes": 10, "total_inodes": 100,
               "fs_type": "ext4", "read_await_ms": 1, "write_await_ms": 2,
-              "reads_per_s": 1, "writes_per_s": 1, "in_flight": 0, "util_pct": 25}
+              "reads": 1, "writes": 1, "reads_per_s": 1, "writes_per_s": 1,
+              "in_flight": 0, "util_pct": 25}
     result.update(extra)
     return result
 
@@ -68,7 +69,8 @@ class HostRulesFXB(unittest.TestCase):
     def test_a9_no_completions_and_fsync(self):
         h = host()
         d = h["disks"][0]
-        d.update(read_await_ms=None, write_await_ms=None, reads_per_s=0, writes_per_s=0, in_flight=2)
+        d.update(read_await_ms=None, write_await_ms=None, reads=0, writes=0,
+                 reads_per_s=0, writes_per_s=0, in_flight=2)
         self.assertEqual(rules._check_disk_latency(h)["status"], "watch")
         self.assertEqual(rules._check_fsyncs_vs_device_latency(h, sql())["status"], "unknown")
         d["in_flight"] = 0
@@ -76,6 +78,7 @@ class HostRulesFXB(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertIn("no I/O completed", result["verdict"])
         d["reads_per_s"] = None
+        d["reads"] = None
         self.assertEqual(rules._check_disk_latency(h)["status"], "unknown")
         h["disks"][0]["roles"] = ["datadir"]
         h["disks"].append(disk("/redo", ["redo"], write_await_ms=4))
@@ -113,7 +116,8 @@ class HostRulesFXB(unittest.TestCase):
                 del broken["variables"][key]
                 self.assertEqual(rules._check_tmp_disk_tables_vs_tmpdir(h, broken)["status"], "unknown")
             s["variables"]["innodb_temp_data_file_path"] = "/tmp/ibtmp1:12M:autoextend"
-            self.assertEqual(rules._check_tmp_disk_tables_vs_tmpdir(h, s)["status"], "unknown")
+            # MySQL appends even a leading slash to innodb_data_home_dir.
+            self.assertEqual(rules._check_tmp_disk_tables_vs_tmpdir(h, s)["status"], "ok")
         s = sql("8.0.13")
         s["variables"]["internal_tmp_disk_storage_engine"] = "INNODB"
         self.assertEqual(rules._check_tmp_disk_tables_vs_tmpdir(h, s)["status"], "ok")
