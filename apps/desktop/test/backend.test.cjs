@@ -277,14 +277,42 @@ test('the bundled client is added only for a packaged app with an absolute resou
     assert.ok(!env.PATH.includes('Resources'));
     assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, undefined);
   }
-  // Linux is not a packaged target: its PATH stays exactly as inherited.
-  const linux = backendEnvironment('/desktop', { PATH: '/custom' }, 'linux', fs, '/opt/myflames/resources');
-  assert.equal(linux.PATH, '/custom');
-  assert.equal(linux.MYFLAMES_BUNDLED_CLIENT_DIR, undefined);
   // A folder name holding the PATH separator cannot go on PATH; the backend still gets it by name.
   const colon = backendEnvironment('/desktop', { PATH: '/usr/bin' }, 'darwin', fs, '/Users/jane/a:b/myflames.app/Contents/Resources');
   assert.ok(!colon.PATH.includes('a:b'));
   assert.equal(colon.MYFLAMES_BUNDLED_CLIENT_DIR, '/Users/jane/a:b/myflames.app/Contents/Resources/mysql-client/bin');
+});
+test('Linux: the bundled MySQL client is searched last, after PATH, with POSIX paths and no duplicate aliases', () => {
+  for (const resources of ['/opt/myflames/resources', '/tmp/.mount_myflames/usr/lib/myflames/resources', '/home/jane/My Apps/resources']) {
+    const bundled = resources + '/mysql-client/bin';
+    for (const alias of [bundled, bundled + '/', bundled + '//', resources + '/mysql-client/./bin']) {
+      const inherited = { PATH: '/custom/bin:' + alias + ':/usr/bin:/custom/bin:' };
+      const env = backendEnvironment('/desktop', inherited, 'linux', fs, resources);
+      assert.equal(env.PATH, '/custom/bin:/usr/bin:' + bundled);
+      assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, bundled);
+      assert.equal(inherited.PATH, '/custom/bin:' + alias + ':/usr/bin:/custom/bin:', 'inherited environment is not mutated');
+    }
+  }
+});
+test('Linux: a packaged client gets a system PATH fallback without inherited PATH', () => {
+  for (const inherited of [{}, { PATH: '' }]) {
+    const env = backendEnvironment('/desktop', inherited, 'linux', fs, '/opt/myflames/resources');
+    assert.equal(env.PATH, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/myflames/resources/mysql-client/bin');
+  }
+});
+test('Linux: development and invalid resources keep PATH unchanged', () => {
+  for (const resources of [undefined, null, '', 'relative/resources', 'C:\\myflames\\resources', 42]) {
+    const env = backendEnvironment('/desktop', { PATH: '/custom' }, 'linux', fs, resources);
+    assert.equal(env.PATH, '/custom');
+    assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, undefined);
+  }
+  assert.equal(backendEnvironment('/desktop', {}, 'linux').PATH, undefined);
+});
+test('Linux: resources containing a colon are discoverable without injecting PATH entries', () => {
+  const resources = '/home/jane/My:Apps/resources';
+  const env = backendEnvironment('/desktop', { PATH: '/usr/bin:/bin' }, 'linux', fs, resources);
+  assert.equal(env.PATH, '/usr/bin:/bin');
+  assert.equal(env.MYFLAMES_BUNDLED_CLIENT_DIR, resources + '/mysql-client/bin');
 });
 test('Windows: the bundled MySQL client is searched last, after PATH, the installer folders and Workbench', () => {
   const files = new Set(['c:\\program files\\mysql\\mysql workbench 8.0 ce\\mysql.exe']);
@@ -862,6 +890,38 @@ test('main prepares private tools without blocking startup on an unusable folder
     assert.match(main, /env\.MYFLAMES_TOOLS_DIR = toolsDirectory;/);
     assert.match(main, /process\.platform === 'win32' && process\.env\.MYFLAMES_DESKTOP_DATA/);
     assert.match(main, /env\.MYFLAMES_DESKTOP_DATA = dataDirectory;/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('main never chmods a shared existing tools or updates folder into apparent trust', { skip: process.platform === 'win32' }, () => {
+  const vm = require('node:vm'), os = require('node:os');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const tools = main.slice(main.indexOf('function prepareToolsDirectory('), main.indexOf('const toolsDirectory ='));
+  const updates = main.slice(main.indexOf('const updatesDirectory ='), main.indexOf('// Managed tools are optional'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'myflames-shared-'));
+  try {
+    const prepareTools = vm.runInNewContext(tools + '\nprepareToolsDirectory', { fs, path, process });
+    const prepareUpdates = (machineDirectory) => {
+      vm.runInNewContext(updates, { fs, path, process, machineDirectory });
+      return path.join(machineDirectory, 'updates');
+    };
+    for (const [mode, expected] of [[0o777, 0o777], [0o775, 0o775], [0o757, 0o757], [0o755, 0o700], [0o750, 0o700], [0o700, 0o700]]) {
+      for (const [name, prepare, leaf] of [['tools', prepareTools, 'tools'], ['updates', prepareUpdates, 'updates']]) {
+        const data = fs.mkdtempSync(path.join(root, name + '-'));
+        const folder = path.join(data, leaf);
+        fs.mkdirSync(folder, { mode: 0o700 });
+        fs.chmodSync(folder, mode);
+        assert.equal(prepare(data), folder);
+        assert.equal(fs.statSync(folder).mode & 0o777, expected, `${name} ${mode.toString(8)}`);
+      }
+    }
+    // The updater and the backend refuse what main left shared.
+    const shared = fs.mkdtempSync(path.join(root, 'shared-'));
+    const folder = prepareUpdates(shared);
+    assert.equal(fs.statSync(folder).mode & 0o777, 0o700, 'a new updates folder is created 0700');
+    fs.chmodSync(folder, 0o775);
+    prepareUpdates(shared);
+    assert.throws(() => require('../updater.cjs').checkFolder(folder), /not private to this user/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

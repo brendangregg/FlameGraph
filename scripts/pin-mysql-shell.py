@@ -64,7 +64,7 @@ def archive_roots(version):
         raise ValueError('Use a version with three numbers, such as 9.7.0.')
     return {key: 'mysql-shell-%s-%s' % (version, suffix) for key, suffix in (
         ('darwin-arm64', 'macos15-arm64'), ('darwin-x64', 'macos15-x86-64bit'),
-        ('win32-x64', 'windows-x86-64bit'))}
+        ('linux-x64', 'linux-glibc2.28-x86-64bit'), ('win32-x64', 'windows-x86-64bit'))}
 
 
 def _length(response, maximum):

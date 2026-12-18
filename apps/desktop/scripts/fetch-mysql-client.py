@@ -8,16 +8,18 @@ LICENSE and README, into apps/desktop/build/mysql-client/:
 
     bin/mysql, bin/mysqldump            macOS: the libraries go in lib/, where
     lib/libssl.3.dylib, ...             @loader_path/../lib finds them
+    bin/mysql, bin/mysqldump            Linux: the libraries go in lib/private/,
+    lib/private/libssl.so.3, ...        where $ORIGIN/../lib/private finds them
     bin/mysql.exe, bin/mysqldump.exe    Windows: the DLLs sit beside the
     bin/libssl-3-x64.dll, ...           programs, the first place Windows looks
     LICENSE, README, manifest.json
 
-The dependencies are read from the files themselves (Mach-O load commands, PE
-import and delay-import tables), never from a list, and anything unexpected is
-refused: a library outside the archive and the operating system, an @rpath
-reference, a symlink, a fat or foreign-architecture binary. On Windows the
-programs also load the Visual C++ runtime, which the archive does not include;
-its DLLs are copied from the Visual Studio redistributable folder
+The dependencies are read from the files themselves (Mach-O load commands, ELF
+dynamic entries, PE import and delay-import tables), never from a list, and
+anything unexpected is refused: a library outside the archive and the operating
+system, an @rpath reference, a symlink, a fat or foreign-architecture binary. On
+Windows the programs also load the Visual C++ runtime, which the archive does
+not include; its DLLs are copied from the Visual Studio redistributable folder
 (VC/Redist/MSVC/<version>/x64/Microsoft.VC*.CRT, found with vswhere, or
 --vc-runtime), each checked first for a Valid Authenticode signature whose
 signer is Microsoft Corporation, so the client runs on a PC without the
@@ -25,7 +27,7 @@ runtime installed.
 
 Standard library only. Usage (from anywhere):
 
-    python3 apps/desktop/scripts/fetch-mysql-client.py [--platform darwin-arm64|win32-x64]
+    python3 apps/desktop/scripts/fetch-mysql-client.py [--platform darwin-arm64|linux-x64|win32-x64]
         [--cache DIR] [--out DIR] [--vc-runtime DIR] [--no-check]
 """
 import argparse
@@ -55,7 +57,7 @@ DESKTOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(DESKTOP, 'mysql-client.lock.json')
 CACHE = os.path.join(DESKTOP, 'build', 'mysql-client-cache')
 OUT = os.path.join(DESKTOP, 'build', 'mysql-client')
-PLATFORMS = ('darwin-arm64', 'win32-x64')
+PLATFORMS = ('darwin-arm64', 'linux-x64', 'win32-x64')
 DOWNLOAD_HOST = 'https://cdn.mysql.com/'
 CHUNK = 1 << 20
 DOWNLOAD_BACKOFF = (10, 30, 90)
@@ -63,6 +65,15 @@ DOWNLOAD_ATTEMPTS = 3
 
 # Libraries every supported macOS has; anything else must come from the archive.
 MACOS_SYSTEM_PREFIXES = ('/usr/lib/', '/System/Library/')
+# System libraries present on supported glibc 2.28+ x86_64 Linux distributions;
+# anything else must come from the archive.
+LINUX_SYSTEM_LIBS = frozenset((
+    'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1',
+    'libresolv.so.2', 'ld-linux-x86-64.so.2', 'libgcc_s.so.1', 'libstdc++.so.6',
+    'libncurses.so.6', 'libtinfo.so.6',
+))
+LINUX_INTERPRETER = '/lib64/ld-linux-x86-64.so.2'
+PLAIN_SO = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]*\.so(?:\.[A-Za-z0-9._+-]+)?$')
 # DLLs Windows 10 and 11 always provide. The Universal CRT is part of the OS
 # there (api-ms-win-crt-*); the Visual C++ runtime is not and ships app-local.
 WINDOWS_SYSTEM_DLLS = frozenset(name.lower() for name in (
@@ -112,6 +123,8 @@ def host_platform():
     machine = (os.environ.get('PROCESSOR_ARCHITECTURE') if os.name == 'nt' else os.uname().machine) or ''
     if sys.platform == 'darwin' and machine == 'arm64':
         return 'darwin-arm64'
+    if sys.platform.startswith('linux') and machine.lower() in ('x86_64', 'amd64'):
+        return 'linux-x64'
     if os.name == 'nt' and machine.upper() in ('AMD64', 'X86_64'):
         return 'win32-x64'
     return None
@@ -250,11 +263,11 @@ def cached_archive(entry, cache):
 
 
 class Archive(object):
-    """Read regular files by exact name from a verified tar.gz or zip archive."""
+    """Read regular files by exact name from a verified tar.gz, tar.xz or zip archive."""
 
-    def __init__(self, fileobj, is_zip):
+    def __init__(self, fileobj, is_zip=False, tar_mode='r:gz'):
         self.zip, self.file = is_zip, fileobj
-        self.handle = zipfile.ZipFile(fileobj) if is_zip else tarfile.open(fileobj=fileobj, mode='r:gz')
+        self.handle = zipfile.ZipFile(fileobj) if is_zip else tarfile.open(fileobj=fileobj, mode=tar_mode)
         if self.zip:
             self.members = {info.filename: info for info in self.handle.infolist()}
         else:
@@ -496,6 +509,194 @@ def plan_macos(archive, root):
     return files
 
 
+# ELF: 64-bit little-endian x86_64 headers and dynamic tags.
+ELF_MAGIC = b'\x7fELF'
+ELFCLASS64 = 2
+ELFDATA2LSB = 1
+EV_CURRENT = 1
+ET_EXEC = 2
+ET_DYN = 3
+EM_X86_64 = 0x3e
+PT_LOAD = 1
+PT_DYNAMIC = 2
+PT_INTERP = 3
+DT_NULL = 0
+DT_NEEDED = 1
+DT_STRTAB = 5
+DT_STRSZ = 10
+DT_RPATH = 15
+DT_RUNPATH = 29
+
+
+def elf_imports(data, name):
+    """Return (needed, rpaths) for an x86_64 little-endian ELF64 file."""
+    if len(data) < 64 or data[:4] != ELF_MAGIC:
+        raise Refused('%s is not an ELF file' % name)
+    ei_class, ei_data, ei_version = data[4], data[5], data[6]
+    if ei_class != ELFCLASS64 or ei_data != ELFDATA2LSB or ei_version != EV_CURRENT:
+        raise Refused('%s is not a 64-bit little-endian ELF file' % name)
+    e_type, e_machine, e_version, _, e_phoff, _, _, _, e_phentsize, e_phnum, _, _, _ = struct.unpack_from(
+        '<HHIQQQIHHHHHH', data, 16)
+    if e_version != EV_CURRENT or e_type not in (ET_EXEC, ET_DYN):
+        raise Refused('%s is not an ELF executable or shared library' % name)
+    if e_machine != EM_X86_64:
+        raise Refused('%s is not built for x86_64 (machine %#x)' % (name, e_machine))
+    if e_phnum and (e_phentsize < 56 or e_phoff + e_phnum * e_phentsize > len(data)):
+        raise Refused('%s has a truncated program header table' % name)
+    loads, dyn = [], None
+    for i in range(e_phnum):
+        offset = e_phoff + i * e_phentsize
+        p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, _ = struct.unpack_from('<IIQQQQQQ', data, offset)
+        if p_offset + p_filesz > len(data):
+            raise Refused('%s has a truncated program segment' % name)
+        if p_type == PT_LOAD:
+            loads.append((p_vaddr, p_filesz, p_offset, p_memsz))
+        elif p_type == PT_DYNAMIC:
+            if dyn is not None:
+                raise Refused('%s has multiple PT_DYNAMIC segments' % name)
+            dyn = (p_offset, p_vaddr, p_filesz)
+        elif p_type == PT_INTERP:
+            interp = data[p_offset:p_offset + p_filesz].split(b'\0', 1)[0].decode('utf-8', 'replace')
+            if interp != LINUX_INTERPRETER:
+                raise Refused('%s uses an unexpected ELF interpreter (%s)' % (name, interp))
+    load_ranges = []
+    for va, fsz, _, memsz in loads:
+        span = max(fsz, memsz)
+        if va + span > (1 << 64):
+            raise Refused('%s has an out-of-range PT_LOAD segment' % name)
+        if span > 0:
+            load_ranges.append((va, va + span))
+    load_ranges.sort()
+    for index in range(1, len(load_ranges)):
+        if load_ranges[index][0] < load_ranges[index - 1][1]:
+            raise Refused('%s has overlapping PT_LOAD segments' % name)
+    if dyn is None:
+        return [], []
+    dyn_off, dyn_va, dyn_size = dyn
+    if dyn_size == 0 or dyn_size % 16:
+        raise Refused('%s has a malformed PT_DYNAMIC segment' % name)
+    dyn_mapped = False
+    for va, fsz, off, _ in loads:
+        if (fsz > 0 and off <= dyn_off and dyn_off + dyn_size <= off + fsz
+                and va <= dyn_va and dyn_va + dyn_size <= va + fsz
+                and dyn_off - dyn_va == off - va):
+            dyn_mapped = True
+            break
+    if not dyn_mapped:
+        raise Refused('%s has PT_DYNAMIC outside or inconsistent with its load segments' % name)
+    needed_offsets, rpath_offsets, strtab_va, strsz = [], [], None, None
+    seen_rpath, seen_runpath = False, False
+    terminated = False
+    for pos in range(dyn_off, dyn_off + dyn_size, 16):
+        d_tag, d_val = struct.unpack_from('<qQ', data, pos)
+        if d_tag == DT_NULL:
+            terminated = True
+            break
+        if d_tag == DT_NEEDED:
+            needed_offsets.append(d_val)
+        elif d_tag == DT_RPATH:
+            if seen_rpath:
+                raise Refused('%s has multiple DT_RPATH entries' % name)
+            seen_rpath = True
+            rpath_offsets.append((d_tag, d_val))
+        elif d_tag == DT_RUNPATH:
+            if seen_runpath:
+                raise Refused('%s has multiple DT_RUNPATH entries' % name)
+            seen_runpath = True
+            rpath_offsets.append((d_tag, d_val))
+        elif d_tag == DT_STRTAB:
+            if strtab_va is not None:
+                raise Refused('%s has multiple DT_STRTAB entries' % name)
+            strtab_va = d_val
+        elif d_tag == DT_STRSZ:
+            if strsz is not None:
+                raise Refused('%s has multiple DT_STRSZ entries' % name)
+            strsz = d_val
+    if not terminated:
+        raise Refused('%s has an unterminated PT_DYNAMIC segment' % name)
+    if not needed_offsets and not rpath_offsets and strtab_va is None and strsz is None:
+        return [], []
+    if strtab_va is None:
+        raise Refused('%s has dynamic entries without DT_STRTAB' % name)
+    if strsz is None:
+        raise Refused('%s has dynamic entries without DT_STRSZ' % name)
+    strtab_off, load_limit = None, None
+    for va, fsz, off, _ in loads:
+        if fsz > 0 and va <= strtab_va < va + fsz:
+            strtab_off = strtab_va - va + off
+            load_limit = off + fsz
+            break
+    if strtab_off is None:
+        raise Refused('%s has DT_STRTAB outside its load segments' % name)
+    if strtab_off + strsz > load_limit:
+        raise Refused('%s has a dynamic string table extending outside its load segment' % name)
+    strtab = data[strtab_off:strtab_off + strsz]
+
+    def read_str(offset):
+        if offset >= len(strtab):
+            raise Refused('%s has an out-of-bounds dynamic string offset' % name)
+        nul = strtab.find(b'\0', offset)
+        if nul < 0:
+            raise Refused('%s has an unterminated dynamic string' % name)
+        try:
+            return strtab[offset:nul].decode('utf-8')
+        except UnicodeDecodeError:
+            raise Refused('%s has a non-UTF-8 dynamic string' % name)
+
+    return [read_str(off) for off in needed_offsets], [(tag, read_str(off)) for tag, off in rpath_offsets]
+
+
+def plan_linux(archive, root):
+    """Map output paths to (archive member, data) for the programs and the shared libraries they load."""
+    available = set(archive.names())
+    files, queue = {}, ['bin/mysql', 'bin/mysqldump']
+    while queue:
+        relative = queue.pop(0)
+        if relative in files:
+            continue
+        origin = root + '/' + relative
+        data = archive.read(origin)
+        files[relative] = (origin, data)
+        needed, rpaths = elf_imports(data, relative)
+        rpath_dirs, runpath_dirs = [], []
+        has_runpath = False
+        origin_dir = posixpath.dirname(relative)
+        for tag, raw in rpaths:
+            tag_name = 'DT_RPATH' if tag == DT_RPATH else 'DT_RUNPATH'
+            if tag == DT_RUNPATH:
+                has_runpath = True
+            if not raw:
+                raise Refused('%s sets an empty %s' % (relative, tag_name))
+            target = runpath_dirs if tag == DT_RUNPATH else rpath_dirs
+            for entry in raw.split(':'):
+                if entry == '$ORIGIN':
+                    resolved = origin_dir
+                elif entry.startswith('$ORIGIN/'):
+                    resolved = posixpath.normpath(posixpath.join(origin_dir, entry[len('$ORIGIN/'):]))
+                else:
+                    raise Refused('%s sets an unsupported %s (%s); only $ORIGIN paths inside lib/ are accepted'
+                                  % (relative, tag_name, entry))
+                if resolved.startswith('../') or resolved.startswith('/') or (
+                        resolved != 'lib' and not resolved.startswith('lib/')):
+                    raise Refused('%s sets %s (%s) outside the archive\'s lib folder'
+                                  % (relative, tag_name, entry))
+                target.append(resolved)
+        # ld.so(8): DT_RPATH is ignored when DT_RUNPATH is present.
+        search_dirs = runpath_dirs if has_runpath else rpath_dirs
+        for soname in needed:
+            if '/' in soname or '\\' in soname or '..' in soname or not PLAIN_SO.match(soname):
+                raise Refused('%s loads %r, which is not a plain shared library name' % (relative, soname))
+            if soname in LINUX_SYSTEM_LIBS:
+                continue
+            matches = [folder + '/' + soname for folder in search_dirs
+                       if (root + '/' + folder + '/' + soname) in available]
+            if not matches:
+                raise Refused('%s loads %s, which is neither in the archive\'s lib folder nor a '
+                              'Linux system library; review it before bundling' % (relative, soname))
+            queue.append(matches[0])
+    return files
+
+
 def plan_windows(archive, root, vc_runtime, signature_check=None):
     """Map output paths to (origin, data) for the programs, their DLLs and the VC++ runtime.
 
@@ -639,11 +840,17 @@ def fetch(platform, lock_path=LOCK, cache=CACHE, out=OUT, vc_runtime=None, run_c
             signature_check = verify_vc_dll
         # On non-Windows hosts Get-AuthenticodeSignature cannot run, so the
         # DLLs are bundled unchecked there, exactly as before this check.
-    archive = Archive(cached_archive(entry, cache), entry['url'].endswith('.zip'))
+    url = entry['url']
+    tar_mode = 'r:xz' if url.endswith('.tar.xz') else 'r:gz'
+    archive = Archive(cached_archive(entry, cache), url.endswith('.zip'), tar_mode=tar_mode)
     try:
         root = entry['root']
-        files = plan_macos(archive, root) if platform == 'darwin-arm64' else \
-            plan_windows(archive, root, vc_runtime, signature_check)
+        if platform == 'darwin-arm64':
+            files = plan_macos(archive, root)
+        elif platform == 'linux-x64':
+            files = plan_linux(archive, root)
+        else:
+            files = plan_windows(archive, root, vc_runtime, signature_check)
         extra = {name: (root + '/' + name, archive.read(root + '/' + name)) for name in ('LICENSE', 'README')}
     finally:
         archive.close()
@@ -675,7 +882,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     platform = args.platform or host_platform()
     if platform is None:
-        die('the desktop app bundles a client for Apple Silicon macOS and Windows x64 only; pass --platform')
+        die('the desktop app bundles a client for Apple Silicon macOS, Linux x64 and Windows x64 only; pass --platform')
     try:
         fetch(platform, args.lock, args.cache, args.out, args.vc_runtime, not args.no_check)
     except Refused as exc:

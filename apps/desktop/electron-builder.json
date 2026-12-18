@@ -7,6 +7,7 @@
     "onlyLoadAppFromAsar": true, "enableEmbeddedAsarIntegrityValidation": true,
     "grantFileProtocolExtraPrivileges": false, "resetAdHocDarwinSignature": true
   },
+  "toolsets": { "appimage": "1.0.3" },
   "directories": { "output": "dist" },
   "files": ["main.cjs", "backend.cjs", "preload.cjs", "updater.cjs", "web-contents-guard.cjs", "smoke-timing.cjs", "package.json"],
   "extraResources": [
@@ -37,5 +38,33 @@
     "minVersion": "10.0.17763.0", "maxVersionTested": "10.0.26100.0",
     "artifactName": "${productName}-${version}-windows-${arch}-store.${ext}"
   },
-  "linux": { "target": ["dir"], "category": "Development" }
+  "linux": {
+    "target": [
+      { "target": "AppImage", "arch": ["x64"] },
+      { "target": "deb", "arch": ["x64"] },
+      { "target": "rpm", "arch": ["x64"] }
+    ],
+    "executableName": "myflames", "category": "Development",
+    "icon": "../../docs/brand/myflames-app-icon.png",
+    "maintainer": "Vinicius Grippa and the myflames contributors",
+    "files": ["install-kind.cjs"],
+    "extraFiles": [{ "from": "build/AppRun", "to": "AppRun" }],
+    "desktop": { "entry": {
+      "Name": "myflames",
+      "Comment": "MySQL and MariaDB performance workspace",
+      "StartupWMClass": "myflames"
+    } },
+    "description": "MySQL and MariaDB performance workspace"
+  },
+  "appImage": { "artifactName": "myflames-${version}-linux-x64.AppImage", "executableArgs": [] },
+  "deb": {
+    "packageName": "myflames",
+    "artifactName": "myflames-${version}-linux-x64.deb",
+    "recommends": ["libsecret-tools", "zenity"]
+  },
+  "rpm": {
+    "packageName": "myflames",
+    "artifactName": "myflames-${version}-linux-x64.rpm",
+    "fpm": ["--rpm-tag", "Recommends: libsecret, zenity", "--directories", "/opt/myflames"]
+  }
 }

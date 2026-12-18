@@ -627,6 +627,651 @@ SOURCE = ("mysql-8.4.13.tar.gz", "mysql-8.4.13.tar.gz.sha256")
 FULL = INSTALLERS + SOURCE
 
 
+class CheckLinuxReleaseAssetsTest(unittest.TestCase):
+    """The signed release must trace back to the packages CI installed."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.public_key = self.root / "apps/desktop/build-resources/linux/myflames-release-key.asc"
+        self.public_key.parent.mkdir(parents=True)
+        self.public_key.write_bytes(b"public key fixture, only used by the fake verifier")
+        self.signature = b"signature fixture"
+        self.verifier = mock.Mock(return_value="A" * 40)
+        self.build_release("3.7.3")
+
+    def build_release(self, version):
+        self.version = version
+        base = f"myflames-{version}-linux-x64"
+        self.packages = [base + ext for ext in (".AppImage", ".deb", ".rpm")]
+        self.linux_names = [name for package in self.packages for name in (package, package + ".sha256")] + [
+            base + ".AppImage.asc", base + "-SHA256SUMS", base + "-SHA256SUMS.asc",
+            "linux-install-evidence.json", "linux-signing-evidence.json", "linux-signing-evidence.json.asc",
+        ]
+        self.windows = evidence(installer=f"myflames-{version}-windows-x64-setup.exe")
+        self.install = {
+            "commit": TAG_COMMIT,
+            "packages": {name: hashlib.sha256(("unsigned " + name).encode()).hexdigest() for name in self.packages},
+            "steps": dict.fromkeys(("unpacked_smoke", "deb_install", "deb_verify", "deb_smoke", "deb_remove",
+                                    "appimage_smoke", "rpm_verify"), "pass"),
+        }
+        self.signing = {
+            "commit": TAG_COMMIT, "key_fingerprint": "A" * 40,
+            "signatures": {name: hashlib.sha256(b"signature fixture").hexdigest()
+                           for name in (base + ".AppImage.asc", base + "-SHA256SUMS.asc")},
+            "packages": {name: {"unsigned_sha256": self.install["packages"][name],
+                                "signed_sha256": (self.install["packages"][name] if name.endswith(".AppImage")
+                                                  else hashlib.sha256(("signed " + name).encode()).hexdigest())}
+                         for name in self.packages},
+            "steps": dict.fromkeys(("unsigned_verify", "key_import", "rpm_sign", "deb_sign", "appimage_sign",
+                                    "checksums", "public_keyring", "appimage_verify", "checksums_verify",
+                                    "rpm_verify", "deb_verify"), "pass"),
+        }
+        self.payload = release(*[name.replace("3.4.0", version) for name in INSTALLERS], *self.linux_names)
+        self.by_name = {item["name"]: item for item in self.payload["assets"]}
+        for name in self.linux_names:
+            self.set_digest(name, b"signature fixture")
+        lines = []
+        for name in self.packages:
+            digest = self.signing["packages"][name]["signed_sha256"]
+            self.by_name[name]["digest"] = "sha256:" + digest
+            line = f"{digest}  {name}\n".encode()
+            self.set_digest(name + ".sha256", line)
+            lines.append(line)
+        self.set_digest(base + "-SHA256SUMS", b"".join(lines))
+        self.signing["install_evidence_sha256"] = hashlib.sha256(json.dumps(self.install).encode()).hexdigest()
+        self.refresh_evidence()
+
+    def set_digest(self, name, data):
+        self.by_name[name]["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+
+    def refresh_evidence(self):
+        self.set_digest("linux-install-evidence.json", json.dumps(self.install).encode())
+        self.set_digest("linux-signing-evidence.json", json.dumps(self.signing).encode())
+
+    def check(self, **overrides):
+        kwargs = {"root": self.root, "evidence": self.windows, "commit": TAG_COMMIT,
+                  "linux_evidence": json.dumps(self.install).encode(),
+                  "linux_signing_evidence": json.dumps(self.signing).encode(),
+                  "linux_signing_evidence_sig": self.signature, "verify_linux_signature": self.verifier}
+        kwargs.update(overrides)
+        return assets.check(self.payload, self.version, **kwargs)
+
+    def test_forged_package_and_consistent_evidence_need_a_valid_signature(self):
+        # All attacker-controlled hashes agree. Only the public-key check stops it.
+        name = self.packages[1]
+        digest = hashlib.sha256(b"substituted package").hexdigest()
+        self.signing["packages"][name]["signed_sha256"] = digest
+        self.by_name[name]["digest"] = "sha256:" + digest
+        self.set_digest(name + ".sha256", assets.checksum_line(name, digest))
+        self.set_digest(f"myflames-{self.version}-linux-x64-SHA256SUMS", b"".join(
+            assets.checksum_line(package, self.signing["packages"][package]["signed_sha256"])
+            for package in sorted(self.packages)))
+        self.refresh_evidence()
+        self.verifier.return_value = False
+        self.assertEqual(self.check(), ["linux-signing-evidence.json.asc signature does not verify with the committed public key."])
+        self.verifier.assert_called_once_with(self.public_key, json.dumps(self.signing).encode(), self.signature)
+
+    def test_fingerprint_must_be_uppercase_and_match_the_committed_key(self):
+        for fingerprint in ("B" * 40, "a" * 40, "invalid"):
+            with self.subTest(fingerprint=fingerprint):
+                self.signing["key_fingerprint"] = fingerprint
+                self.refresh_evidence()
+                self.assertTrue(any("key_fingerprint" in p for p in self.check()))
+        self.signing["key_fingerprint"] = "a" * 40
+        self.verifier.return_value = "a" * 40
+        self.refresh_evidence()
+        self.assertIn("linux-signing-evidence.json has no valid primary key_fingerprint.", self.check())
+
+    def test_committed_key_must_exist_even_with_a_passing_verifier(self):
+        self.public_key.rename(self.public_key.with_suffix(".absent"))
+        self.assertTrue(any("committed Linux release public key is missing" in p for p in self.check()))
+        self.verifier.assert_not_called()
+
+    def test_install_evidence_digest_is_bound_by_signed_evidence(self):
+        self.signing["install_evidence_sha256"] = "0" * 64
+        self.refresh_evidence()
+        self.assertEqual(self.check(), ["linux-signing-evidence.json install_evidence_sha256 does not match the downloaded install evidence."])
+
+    def test_detached_appimage_signature_must_not_change_package_bytes(self):
+        name = self.packages[0]
+        # Keep attached package, checksums and signed digest internally consistent.
+        self.install["packages"][name] = "0" * 64
+        self.signing["packages"][name]["unsigned_sha256"] = "0" * 64
+        self.signing["install_evidence_sha256"] = hashlib.sha256(json.dumps(self.install).encode()).hexdigest()
+        self.refresh_evidence()
+        self.assertEqual(self.check(), [f"{name} signed_sha256 must equal unsigned_sha256: its signature is detached."])
+
+    def test_duplicate_names_are_refused_before_asset_selection_for_every_version(self):
+        for version in ("3.4.0", "3.7.3"):
+            self.build_release(version)
+            name = self.packages[0]
+            self.payload["assets"].insert(0, dict(self.by_name[name], digest="sha256:" + "0" * 64))
+            self.assertEqual(self.check(), [f"Duplicate release asset name {name}"])
+
+    def test_prerelease_and_build_suffixes_require_linux_and_windows_evidence(self):
+        for version in ("3.7.3-rc.1", "3.7.3+build1"):
+            with self.subTest(version=version):
+                self.build_release(version)
+                self.assertTrue(assets.needs_evidence(version))
+                self.assertTrue(assets.needs_linux(version))
+                self.assertEqual(self.check(), [])
+                self.payload["assets"] = [a for a in self.payload["assets"] if a["name"] not in self.linux_names]
+                for name in self.linux_names:
+                    self.assertIn(f"Missing release file {name}.", self.check())
+
+    def test_gnupg_missing_fails_closed(self):
+        for missing in ("gpg", "gpgv"):
+            with self.subTest(missing=missing), mock.patch.object(assets.shutil, "which", side_effect=
+                    lambda name: None if name == missing else "/unused/" + name):
+                self.assertIn("GnuPG (gpg and gpgv) is needed to check the Linux signing evidence",
+                              self.check(verify_linux_signature=None))
+
+    def test_evidence_signature_bytes_must_match_asset_digest(self):
+        self.assertIn("linux-signing-evidence.json.asc bytes do not match the attached evidence asset digest.",
+                      self.check(linux_signing_evidence_sig=self.signature + b"x"))
+        self.assertTrue(any("--linux-signing-evidence-sig" in p
+                            for p in self.check(linux_signing_evidence_sig=None)))
+
+    def gpg_homedir(self):
+        """Create a short GnuPG home directory under /tmp on POSIX hosts."""
+        parent = "/tmp" if os.name == "posix" and os.path.isdir("/tmp") else None
+        home = Path(tempfile.mkdtemp(prefix="mfg-", dir=parent))
+        self.addCleanup(shutil.rmtree, str(home), True)
+        self.addCleanup(subprocess.run, ["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"],
+                        check=True, capture_output=True, timeout=10)
+        return home
+
+    def sign_with_test_key(self):
+        """Generate only inside a short GnuPG directory and stop the temporary agent."""
+        home = self.gpg_homedir()
+        self.gpg_home = home
+        command = ["gpg", "--homedir", str(home), "--batch", "--no-options"]
+        generated = subprocess.run(command + ["--pinentry-mode", "loopback", "--passphrase", "",
+                                              "--quick-generate-key", "Release test <release@example.invalid>",
+                                              "ed25519", "sign", "0"], capture_output=True, timeout=30)
+        self.assertEqual(generated.returncode, 0, generated.stderr.decode())
+        self.public_key.write_bytes(subprocess.run(command + ["--armor", "--export"], check=True,
+                                                  capture_output=True, timeout=10).stdout)
+        records = subprocess.run(command + ["--with-colons", "--list-keys"], check=True,
+                                 capture_output=True, text=True, timeout=10).stdout.splitlines()
+        self.signing["key_fingerprint"] = next(row.split(":")[9] for row in records if row.startswith("fpr:"))
+        raw = json.dumps(self.signing).encode()
+        self.signature = subprocess.run(command + ["--armor", "--detach-sign"], input=raw,
+                                        check=True, capture_output=True, timeout=10).stdout
+        self.set_digest("linux-signing-evidence.json.asc", self.signature)
+        self.refresh_evidence()
+
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "needs gpg and gpgv")
+    def test_real_signature_round_trip_refuses_one_changed_byte(self):
+        self.sign_with_test_key()
+        self.assertEqual(self.check(verify_linux_signature=None), [])
+        changed = json.dumps(self.signing).encode() + b" "
+        # Updating the GitHub digest cannot authenticate changed evidence.
+        self.set_digest("linux-signing-evidence.json", changed)
+        self.assertEqual(self.check(linux_signing_evidence=changed, verify_linux_signature=None),
+                         ["linux-signing-evidence.json.asc signature does not verify with the committed public key."])
+
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "needs gpg and gpgv")
+    def test_real_signature_refuses_revoked_committed_key(self):
+        self.sign_with_test_key()
+        self.assertEqual(self.check(verify_linux_signature=None), [])
+        revocs = list((self.gpg_home / "openpgp-revocs.d").glob("*.rev"))
+        self.assertEqual(len(revocs), 1)
+        revocation = re.sub(r"^:(-----BEGIN )", r"\1", revocs[0].read_text(encoding="utf-8"), flags=re.M)
+        command = ["gpg", "--homedir", str(self.gpg_home), "--batch", "--no-options"]
+        subprocess.run(command + ["--import"], input=revocation.encode("utf-8"),
+                       check=True, capture_output=True, timeout=10)
+        self.public_key.write_bytes(subprocess.run(command + ["--armor", "--export"], check=True,
+                                                  capture_output=True, timeout=10).stdout)
+        self.assertEqual(self.check(verify_linux_signature=None),
+                         ["linux-signing-evidence.json.asc signature does not verify with the committed public key."])
+
+    def test_verify_linux_signature_uses_short_homedir_and_checks_status_and_keys(self):
+        primary_fpr = "A" * 40
+        sub_fpr = "B" * 40
+        other_fpr = "C" * 40
+
+        def colon_row(kind, validity="u", expiry="", caps="sc", fpr=primary_fpr):
+            fields = [kind, validity, "255", "22", "keyid", "1", expiry, "", "", "", "", caps, ""]
+            return ":".join(fields) + f"\nfpr:::::::::{fpr}:\n"
+
+        valid_colons = colon_row("pub", caps="cSC") + colon_row("sub", caps="s", fpr=sub_fpr)
+        valid_status = f"[GNUPG:] NEWSIG\n[GNUPG:] VALIDSIG {sub_fpr} 2026-12-18 1000 0 4 0 22 10 00 {primary_fpr}\n"
+
+        def run_with(colons_text, status_text, returncode=0, now=500):
+            calls = []
+            created = []
+            real_mkdtemp = tempfile.mkdtemp
+
+            def spy_mkdtemp(*args, **kwargs):
+                path = real_mkdtemp(*args, **kwargs)
+                created.append((kwargs, path))
+                return path
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if "--with-colons" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=colons_text.encode("utf-8"), stderr=b"")
+                if cmd[0] == "gpgv":
+                    return subprocess.CompletedProcess(cmd, returncode, stdout=status_text.encode("utf-8"), stderr=b"")
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"keyring", stderr=b"")
+
+            with mock.patch.object(assets.shutil, "which", return_value="/usr/bin/gpg"), \
+                    mock.patch.object(assets.tempfile, "mkdtemp", side_effect=spy_mkdtemp), \
+                    mock.patch.object(assets.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(assets.time, "time", return_value=now):
+                result = assets.verify_linux_evidence_signature(self.public_key, b"evidence", b"sig")
+            return result, calls, created
+
+        result, calls, created = run_with(valid_colons, valid_status)
+        self.assertEqual(result, primary_fpr)
+        self.assertEqual(len(created), 1)
+        kwargs, homedir = created[0]
+        self.assertEqual(kwargs.get("prefix"), "mfg-")
+        if os.name == "posix" and os.path.isdir("/tmp"):
+            self.assertEqual(kwargs.get("dir"), "/tmp")
+        self.assertFalse(os.path.exists(homedir))
+        gpgv_cmd = next(cmd for cmd in calls if cmd[0] == "gpgv")
+        self.assertIn("--weak-digest", gpgv_cmd)
+        self.assertEqual(gpgv_cmd[gpgv_cmd.index("--weak-digest") + 1], "SHA1")
+        self.assertIn("--status-fd", gpgv_cmd)
+        self.assertEqual(gpgv_cmd[gpgv_cmd.index("--status-fd") + 1], "1")
+
+        # Direct primary signature and a signing subkey still valid now verify.
+        primary_status = f"[GNUPG:] VALIDSIG {primary_fpr} 2026-12-18 1000 0 4 0 22 10 00 {primary_fpr}\n"
+        self.assertEqual(run_with(colon_row("pub", caps="sc"), primary_status)[0], primary_fpr)
+        current_colons = colon_row("pub", caps="cSC") + colon_row("sub", expiry="3000", caps="s", fpr=sub_fpr)
+        self.assertEqual(run_with(current_colons, valid_status, now=2000)[0], primary_fpr)
+        # A signature timestamp after the primary key expires is refused, even in the future.
+        future_status = f"[GNUPG:] VALIDSIG {sub_fpr} 2030-01-01 3000 0 4 0 22 10 00 {primary_fpr}\n"
+        expired_primary = (colon_row("pub", expiry="2500", caps="cSC")
+                           + colon_row("sub", caps="s", fpr=sub_fpr))
+        self.assertIs(run_with(expired_primary, future_status, now=2000)[0], False)
+        # A signature dated before the subkey expired is refused once it has expired: the
+        # creation time is chosen by the signer, so a backdated signature proves nothing.
+        for validity in ("e", ""):
+            with self.subTest(expired_subkey_validity=validity):
+                expired_colons = (colon_row("pub", caps="cSC")
+                                  + colon_row("sub", validity=validity, expiry="1500", caps="s", fpr=sub_fpr))
+                self.assertIs(run_with(expired_colons, valid_status, now=2000)[0], False)
+
+        for keyword in ("BADSIG", "ERRSIG", "EXPKEYSIG", "REVKEYSIG", "EXPSIG"):
+            with self.subTest(keyword=keyword):
+                self.assertIs(run_with(valid_colons, valid_status + f"[GNUPG:] {keyword} keyid\n")[0], False)
+                self.assertIs(run_with(valid_colons, f"[GNUPG:] {keyword} keyid\n" + valid_status)[0], False)
+
+        for bad_status in ("", valid_status + valid_status,
+                           f"[GNUPG:] VALIDSIG {sub_fpr} 2026-12-18 1000 0 4 0 22 10 00 {other_fpr}\n"):
+            with self.subTest(bad_status=bad_status):
+                self.assertIs(run_with(valid_colons, bad_status)[0], False)
+
+        for bad_primary in (
+                colon_row("pub", validity="r", caps="cSC"),
+                colon_row("pub", validity="i", caps="cSC"),
+                colon_row("pub", validity="d", caps="cSC"),
+                colon_row("pub", validity="e", caps="cSC"),
+                colon_row("pub", caps="cSCD"),
+                colon_row("pub", expiry="500", caps="cSC"),
+        ):
+            with self.subTest(bad_primary=bad_primary):
+                self.assertIs(run_with(bad_primary + colon_row("sub", caps="s", fpr=sub_fpr), valid_status, now=500)[0], False)
+
+        for bad_signer_colons in (
+                colon_row("pub", caps="cSC"),
+                colon_row("pub", caps="cSC") + colon_row("sub", validity="r", caps="s", fpr=sub_fpr),
+                colon_row("pub", caps="cSC") + colon_row("sub", validity="i", caps="s", fpr=sub_fpr),
+                colon_row("pub", caps="cSC") + colon_row("sub", validity="d", caps="s", fpr=sub_fpr),
+                colon_row("pub", caps="cSC") + colon_row("sub", caps="e", fpr=sub_fpr),
+                colon_row("pub", caps="cSC") + colon_row("sub", expiry="1000", caps="s", fpr=sub_fpr),
+        ):
+            with self.subTest(bad_signer=bad_signer_colons):
+                self.assertIs(run_with(bad_signer_colons, valid_status)[0], False)
+
+    def test_complete_signed_linux_release(self):
+        self.assertEqual(assets.LINUX_SINCE, (3, 7, 3))
+        self.assertEqual(set(assets.LINUX_INSTALL_STEPS), set(self.install["steps"]))
+        self.assertEqual(set(assets.LINUX_SIGNING_STEPS), set(self.signing["steps"]))
+        self.assertEqual(self.check(), [])
+        self.build_release("4.0.0")
+        self.assertEqual(self.check(), [])
+
+    def test_each_linux_asset_is_required_and_must_be_uploaded(self):
+        original = list(self.payload["assets"])
+        for name in self.linux_names:
+            with self.subTest(name=name):
+                self.payload["assets"] = [item for item in original if item["name"] != name]
+                self.assertIn(f"Missing release file {name}.", self.check())
+                self.payload["assets"] = original
+                self.by_name[name]["state"] = "starter"
+                self.assertTrue(any(name + " is not fully uploaded" in p for p in self.check()))
+                self.by_name[name]["state"] = "uploaded"
+
+    def test_every_linux_asset_needs_a_github_digest(self):
+        for name in self.linux_names:
+            with self.subTest(name=name):
+                saved = self.by_name[name].pop("digest")
+                self.assertIn(f"The release JSON carries no sha256 digest for {name}.", self.check())
+                self.by_name[name]["digest"] = saved
+
+    def test_pre_373_release_needs_no_linux_assets_or_evidence(self):
+        for version in ("3.7.0", "3.7.2"):
+            with self.subTest(version=version):
+                self.build_release(version)
+                self.payload["assets"] = [item for item in self.payload["assets"] if item["name"] not in self.linux_names]
+                self.assertEqual(self.check(linux_evidence=None, linux_signing_evidence=None), [])
+
+    def test_signed_digest_mismatch_for_each_package(self):
+        for name in self.packages:
+            with self.subTest(name=name):
+                saved = self.by_name[name]["digest"]
+                self.by_name[name]["digest"] = "sha256:" + "0" * 64
+                self.assertIn(f"{name} attached digest does not match signed_sha256.", self.check())
+                self.by_name[name]["digest"] = saved
+
+    def test_unsigned_digest_must_match_install_evidence(self):
+        for name in self.packages:
+            with self.subTest(name=name):
+                saved = self.signing["packages"][name]["unsigned_sha256"]
+                self.signing["packages"][name]["unsigned_sha256"] = "0" * 64
+                self.refresh_evidence()
+                expected = [f"{name} unsigned_sha256 does not match the install evidence digest."]
+                if name.endswith(".AppImage"):
+                    expected.insert(0, f"{name} signed_sha256 must equal unsigned_sha256: its signature is detached.")
+                self.assertEqual(self.check(), expected)
+                self.signing["packages"][name]["unsigned_sha256"] = saved
+
+    def test_both_evidence_commits_must_match_the_tag(self):
+        for name, document in (("linux-install-evidence.json", self.install), ("linux-signing-evidence.json", self.signing)):
+            with self.subTest(name=name):
+                document["commit"] = "c" * 40
+                self.refresh_evidence()
+                self.assertTrue(any(name in p and "not the tag commit" in p for p in self.check()))
+                document["commit"] = TAG_COMMIT
+
+    def test_failed_missing_or_empty_steps_fail_closed(self):
+        for document in (self.install, self.signing):
+            original = document["steps"].copy()
+            for step in original:
+                for outcome in ("fail", "skipped", None, True):
+                    with self.subTest(step=step, outcome=outcome):
+                        document["steps"] = dict(original, **{step: outcome})
+                        self.refresh_evidence()
+                        self.assertTrue(any(step in p and "did not pass" in p for p in self.check()))
+                document["steps"] = {key: value for key, value in original.items() if key != step}
+                self.refresh_evidence()
+                self.assertTrue(any("missing step " + step in p for p in self.check()))
+            document["steps"] = {}
+            self.refresh_evidence()
+            self.assertTrue(any("missing step" in p for p in self.check()))
+            document["steps"] = original
+
+    def test_checksum_asset_digests_match_signed_bytes(self):
+        for name in [package + ".sha256" for package in self.packages] + [f"myflames-{self.version}-linux-x64-SHA256SUMS"]:
+            with self.subTest(name=name):
+                saved = self.by_name[name]["digest"]
+                self.set_digest(name, b"wrong checksum line\n")
+                self.assertTrue(any(name + " digest does not match" in p for p in self.check()))
+                self.by_name[name]["digest"] = saved
+
+    def test_signature_assets_are_bound_to_signing_evidence(self):
+        base = f"myflames-{self.version}-linux-x64"
+        for name in (base + ".AppImage.asc", base + "-SHA256SUMS.asc"):
+            with self.subTest(name=name):
+                saved = self.by_name[name]["digest"]
+                self.set_digest(name, b"another signature\n")
+                self.assertEqual(self.check(), [f"{name} attached digest does not match the signing evidence."])
+                self.by_name[name]["digest"] = saved
+                recorded = self.signing["signatures"].pop(name)
+                self.refresh_evidence()
+                self.assertIn(f"{name} has no valid sha256 in the signing evidence signatures.", self.check())
+                self.signing["signatures"][name] = recorded
+                self.refresh_evidence()
+        saved = self.signing["signatures"]
+        for value in (None, [], "x"):
+            self.signing["signatures"] = value
+            self.refresh_evidence()
+            self.assertIn("linux-signing-evidence.json signatures is not a JSON object.", self.check())
+        self.signing["signatures"] = saved
+        self.refresh_evidence()
+        self.assertEqual(self.check(), [])
+
+    def test_evidence_bytes_must_be_the_attached_files(self):
+        for option, document in (("linux_evidence", self.install), ("linux_signing_evidence", self.signing)):
+            with self.subTest(option=option):
+                # Even a whitespace-only local edit must be caught by the API digest.
+                self.assertTrue(any("bytes do not match" in p for p in self.check(**{option: json.dumps(document).encode() + b"\n"})))
+                self.assertTrue(any("was not checked" in p for p in self.check(**{option: None})))
+                for raw in (b"null", b"[]", b"{", b"\xff"):
+                    self.assertTrue(self.check(**{option: raw}))
+
+    def test_malformed_package_evidence_and_commit_are_rejected(self):
+        for document in (self.install, self.signing):
+            saved = document["packages"]
+            for value in (None, [], {}, {self.packages[0]: True}):
+                document["packages"] = value
+                self.refresh_evidence()
+                self.assertTrue(self.check())
+            document["packages"] = saved
+        for commit in (None, "1234", "G" * 40):
+            self.assertTrue(any("full 40-hex SHA" in p for p in self.check(commit=commit)))
+
+    def test_lists_independent_linux_problems_together(self):
+        self.payload["assets"] = [item for item in self.payload["assets"] if item["name"] not in self.linux_names]
+        problems = self.check(linux_evidence=None, linux_signing_evidence=None)
+        for name in self.linux_names:
+            self.assertIn(f"Missing release file {name}.", problems)
+
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "needs gpg and gpgv")
+    def test_cli_reads_exact_evidence_and_returns_failure_for_bad_chain(self):
+        self.sign_with_test_key()
+        (self.root / "signing.asc").write_bytes(self.signature)
+        files = {"release.json": self.payload, "windows.json": self.windows,
+                 "install.json": self.install, "signing.json": self.signing}
+        for name, document in files.items():
+            (self.root / name).write_text(json.dumps(document), encoding="utf-8")
+        args = (self.version, str(self.root / "release.json"), "--root", str(self.root),
+                "--evidence", str(self.root / "windows.json"), "--commit", TAG_COMMIT,
+                "--linux-evidence", str(self.root / "install.json"),
+                "--linux-signing-evidence", str(self.root / "signing.json"),
+                "--linux-signing-evidence-sig", str(self.root / "signing.asc"))
+        done = run("check_release_assets.py", *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Linux install and signing evidence match", done.stdout)
+        (self.root / "signing.json").write_text(json.dumps(self.signing) + "\n", encoding="utf-8")
+        failed = run("check_release_assets.py", *args)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("bytes do not match the attached evidence asset digest", failed.stderr)
+        missing = run("check_release_assets.py", *args[:-6])
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("--linux-evidence", missing.stderr)
+        self.assertIn("--linux-signing-evidence", missing.stderr)
+
+    def workflow_python(self, step):
+        script = workflow_step(REPO / ".github/workflows/linux-desktop.yml", step)
+        return re.findall(r"(?ms)^python3 [^\n]*<<'PY'[^\n]*\n(.*?)^PY$", script)
+
+    def test_gpg_import_does_not_pass_secrets_to_the_agent(self):
+        block = self.workflow_python("Import and match the release key")[0]
+        home = self.root / "import-home"
+        home.mkdir()
+        with mock.patch.dict(os.environ, {"GNUPGHOME": str(home), "LINUX_RELEASE_GPG_KEY": "test key",
+                                          "LINUX_RELEASE_GPG_PASSPHRASE": "test passphrase"}), \
+                mock.patch.object(subprocess, "run") as run_gpg:
+            exec(compile(block, "key-import", "exec"), {})
+        args, kwargs = run_gpg.call_args
+        self.assertEqual(args[0], ["gpg", "--batch", "--import"])
+        self.assertEqual(kwargs["input"], b"test key")
+        self.assertNotIn("LINUX_RELEASE_GPG_KEY", kwargs["env"])
+        self.assertNotIn("LINUX_RELEASE_GPG_PASSPHRASE", kwargs["env"])
+        self.assertEqual(kwargs["env"]["GNUPGHOME"], str(home))
+        script = workflow_step(REPO / ".github/workflows/linux-desktop.yml", "Import and match the release key")
+        self.assertLess(script.index("unset LINUX_RELEASE_GPG_KEY LINUX_RELEASE_GPG_PASSPHRASE"),
+                        script.index("gpg --with-colons"))
+
+    def test_key_import_refuses_secret_public_file_extra_primaries_and_unusable_keys(self):
+        block = self.workflow_python("Import and match the release key")[1]
+        home = self.root / "validation-home"
+        home.mkdir()
+
+        def key(kind, validity="u", expiry="", capabilities="sc", fpr="A" * 40, stub=""):
+            fields = [kind, validity, "255", "22", "keyid", "1", expiry, "", "", "", "", capabilities, "", "", stub]
+            return ":".join(fields) + f"\nfpr:::::::::{fpr}:\n"
+
+        good_public, good_secret = key("pub"), key("sec")
+        cert_public, cert_secret = key("pub", capabilities="cSC"), key("sec", capabilities="cSC")
+        old_pub = key("sub", "e", "1", "s", fpr="C" * 40)
+        old_sec = key("ssb", "e", "1", "s", fpr="C" * 40)
+        new_pub = key("sub", "u", "", "s", fpr="D" * 40)
+        new_sec = key("ssb", "u", "", "s", fpr="D" * 40)
+        cases = [("secret in public file", good_public + key("ssb"), good_secret),
+                 ("secret primary in public file", key("sec"), good_secret),
+                 ("extra public primary", good_public + good_public, good_secret),
+                 ("extra secret primary", good_public, good_secret + good_secret),
+                 ("disabled capability on public primary", key("pub", capabilities="scD"), good_secret),
+                 ("disabled capability on secret primary", good_public, key("sec", capabilities="scD")),
+                 ("no signing key in public", cert_public + key("sub", "u", "", "e", fpr="C" * 40), good_secret),
+                 ("no signing key in secret", good_public, cert_secret + key("ssb", "u", "", "e", fpr="C" * 40)),
+                 ("secret primary is a stub without usable subkey", good_public, key("sec", stub="#")),
+                 ("only secret signing subkey is a stub", cert_public + new_pub,
+                  cert_secret + key("ssb", "u", "", "s", fpr="D" * 40, stub="#"))]
+        for validity, expiry in (("r", ""), ("i", ""), ("d", ""), ("e", ""), ("u", "1")):
+            cases.extend([
+                ("public primary", key("pub", validity, expiry), good_secret),
+                ("secret primary", good_public, key("sec", validity, expiry)),
+                ("public primary even with valid subkey", key("pub", validity, expiry, "cSC") + new_pub,
+                 cert_secret + new_sec),
+                ("secret primary even with valid subkey", cert_public + new_pub,
+                 key("sec", validity, expiry, "cSC") + new_sec),
+                ("only public signing subkey unusable", cert_public + key("sub", validity, expiry, "s", fpr="C" * 40),
+                 cert_secret + new_sec),
+                ("only secret signing subkey unusable", cert_public + new_pub,
+                 cert_secret + key("ssb", validity, expiry, "s", fpr="C" * 40)),
+            ])
+
+        def execute(public, secret):
+            (home / "public.colons").write_text(public)
+            (home / "secret.colons").write_text(secret)
+            with mock.patch.dict(os.environ, {"GNUPGHOME": str(home), "GITHUB_ENV": str(home / "env")}):
+                exec(compile(block, "key-validation", "exec"), {})
+
+        execute(good_public, good_secret)
+        self.assertIn("LINUX_RELEASE_FPR=" + "A" * 40, (home / "env").read_text())
+        # An unusable encryption-only subkey cannot be chosen for signing.
+        execute(good_public + key("sub", "e", "1", "e", fpr="C" * 40), good_secret)
+        # Rotated signing subkey: expired/revoked old subkeys and old stubs are ignored when a usable one exists.
+        (home / "env").write_text("")
+        execute(cert_public + old_pub + key("sub", "r", "", "s", fpr="E" * 40) + new_pub,
+                cert_secret + old_sec + key("ssb", "r", "", "s", fpr="E" * 40, stub="#") + new_sec)
+        self.assertEqual((home / "env").read_text(), "LINUX_RELEASE_FPR=" + "A" * 40 + "\n")
+        for label, public, secret in cases:
+            with self.subTest(case=label, public=public, secret=secret), self.assertRaises(SystemExit):
+                execute(public, secret)
+        with self.assertRaises(SystemExit):
+            execute(good_public, good_secret.replace("A" * 40, "B" * 40))
+
+    def test_deb_verifier_refuses_extra_duplicate_or_reordered_members(self):
+        block = self.workflow_python("Verify deb origin signature")[0]
+        good = ["debian-binary", "control.tar.xz", "data.tar.xz", "_gpgorigin"]
+        def execute(members):
+            with mock.patch.dict(os.environ, {"LINUX_VERIFY_HOME": str(self.root), "LINUX_RELEASE_BASE": "package"}), \
+                    mock.patch.object(subprocess, "check_output", return_value="\n".join(members)), \
+                    mock.patch.object(subprocess, "run") as run_tool:
+                exec(compile(block, "deb-verification", "exec"), {})
+                return run_tool
+        verified = execute(good)
+        self.assertEqual(verified.call_args.args[0][0], "gpgv")
+        execute(["debian-binary", "control.tar", "data.tar", "_gpgorigin"])
+        for members in (good + ["extra"], good + ["_gpgorigin"], good + ["data.tar"],
+                        [good[0], good[2], good[1], good[3]], good[1:],
+                        [*good[:3], "_gpgbuilder"], [good[0], "control.tarBAD", *good[2:]]):
+            with self.subTest(members=members), self.assertRaises(SystemExit):
+                execute(members)
+
+    def test_rpm_verifier_refuses_unknown_non_ok_status_and_missing_checks(self):
+        block = self.workflow_python("Verify rpm signature")[0]
+        good = "package.rpm:\n    Header V4 RSA/SHA256 Signature, key ID 1234: OK\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n"
+        def execute(output):
+            (self.root / "rpm-check.txt").write_text(output)
+            with mock.patch.dict(os.environ, {"LINUX_VERIFY_HOME": str(self.root)}):
+                exec(compile(block, "rpm-verification", "exec"), {})
+        execute(good)
+        for output in (good + "    Future digest: UNRECOGNIZED\n", good.replace("Payload SHA256 digest: OK", "Payload SHA256 digest: UNKNOWN"),
+                       good.replace("    Payload SHA256 digest: OK\n", ""),
+                       good.replace("    Header V4 RSA/SHA256 Signature, key ID 1234: OK\n", ""),
+                       good.replace(": OK", ": NOT OK")):
+            with self.subTest(output=output), self.assertRaises(SystemExit):
+                execute(output)
+
+    def test_sign_job_evidence_precedes_key_removal_and_installs_use_another_job(self):
+        workflow = (REPO / ".github/workflows/linux-desktop.yml").read_text()
+        packages = workflow.split("\n  sign:\n", 1)[0].split("\n  packages:\n", 1)[1]
+        sign = workflow.split("\n  sign:\n", 1)[1].split("\n  verify-signed:\n", 1)[0]
+        verify = workflow.split("\n  verify-signed:\n", 1)[1]
+        self.assertLess(sign.index("id: unsigned-verify"), sign.index("id: key-import"))
+        evidence_step = sign.split("      - name: Write signing evidence\n", 1)[1].split("      - name:", 1)[0]
+        self.assertNotIn("if: always()", evidence_step)
+        self.assertIn("--armor --detach-sign linux-signing-evidence.json", evidence_step)
+        self.assertIn('linux-signing-evidence.json.asc linux-signing-evidence.json', evidence_step)
+        self.assertLess(sign.index('linux-signing-evidence.json.asc linux-signing-evidence.json'), sign.index('id: private-keyring'))
+        self.assertIn('echo "GNUPGHOME=" >> "$GITHUB_ENV"', sign)
+        public_keyring = sign.split("      - name: Prepare public-only verification keyrings\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("--no-autostart --import", public_keyring)
+        self.assertIn("--no-autostart --export", public_keyring)
+        self.assertIn("name: myflames-linux-x64-signed-unverified", sign)
+        self.assertIn("retention-days: 1", sign)
+        self.assertNotIn("name: myflames-linux-x64-signed\n", sign)
+        self.assertNotIn("id: deb-install", sign)
+        self.assertNotIn("id: rpm-query", sign)
+        self.assertNotIn("environment:", verify)
+        self.assertNotIn("secrets", verify)
+        self.assertIn("needs: sign", verify)
+        self.assertIn("    permissions:\n      contents: read", verify)
+        self.assertIn("name: myflames-linux-x64-signed-unverified", verify)
+        self.assertLess(verify.index("sha256sum --check --strict"), verify.index("sudo dpkg -i"))
+        self.assertLess(verify.index("id: deb-install"), verify.index("name: myflames-linux-x64-signed\n"))
+        self.assertLess(verify.index("id: rpm-query"), verify.index("name: myflames-linux-x64-signed\n"))
+        verify_upload = verify.split("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", 1)[1]
+        self.assertIn("name: myflames-linux-x64-signed\n", verify_upload)
+        self.assertIn("if-no-files-found: error", verify_upload)
+        for job in (packages, sign, verify):
+            for action in re.findall(r"uses: (\S+)", job):
+                self.assertRegex(action, r"@[0-9a-f]{40}$")
+        for command in re.findall(r"(?m)^ +(?:(?:/opt/python/bin/)?python3) (-(?!m\b)[^\n]*)", packages):
+            self.assertTrue(command.startswith("-I "), command)
+        for job in (sign, verify):
+            self.assertIn("if: github.repository == 'vgrippa/myflames' &&", job)
+            for command in re.findall(r"(?m)^ +python3 ([^\n]+)", job):
+                self.assertTrue(command.startswith("-I "), command)
+        # The evidence must enumerate all explicit step IDs before its writer.
+        ids = re.findall(r"(?m)^        id: ([\w-]+)$", sign.split("      - name: Write signing evidence", 1)[0])
+        self.assertEqual({name.replace("-", "_") for name in ids}, set(assets.LINUX_SIGNING_STEPS))
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_linux_workflow_script_syntax_and_missing_key_failure(self):
+        path = REPO / ".github/workflows/linux-desktop.yml"
+        workflow = path.read_text(encoding="utf-8")
+        python_blocks = 0
+        for block in workflow_scan.run_blocks(workflow):
+            script = textwrap.dedent(block)
+            script = re.sub(r"\$\{\{[\s\S]*?\}\}", "test-value", script)
+            result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for match in re.finditer(r"(?ms)^\s*python3 [^\n]*<<'PY'[^\n]*\n(.*?)^PY$", script):
+                compile(match[1], str(path), "exec")
+                python_blocks += 1
+        self.assertEqual(python_blocks, 9)
+        refusal = workflow_step(path, "Require the committed release public key")
+        missing_root = self.root / "without-public-key"
+        missing_root.mkdir()
+        result = subprocess.run(["bash", "-e", "-c", refusal], cwd=missing_root,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("The myflames release public key is not committed yet "
+                      "(apps/desktop/build-resources/linux/myflames-release-key.asc)", result.stdout)
+
+
 class CheckReleaseAssetsTest(unittest.TestCase):
     def setUp(self):
         # The fixtures are a 3.4.0 release; require the evidence from 3.4.0 so
@@ -1113,6 +1758,75 @@ class DocsSyncWorkflowTest(unittest.TestCase):
         self.assertIn('--evidence "$RUNNER_TEMP/evidence/windows-install-evidence.json"', step)
         self.assertIn('--commit "$commit"', step)
 
+    def test_linux_release_branch_downloads_and_checks_all_evidence(self):
+        step = workflow_step(REPO / ".github/workflows/docs-sync.yml", "Release files and upload order")
+        branch = step.split("elif python3", 1)[0]
+        self.assertIn("v >= (3, 7, 3)", branch)
+        for name, option in (("linux-install-evidence.json", "--linux-evidence"),
+                             ("linux-signing-evidence.json", "--linux-signing-evidence"),
+                             ("linux-signing-evidence.json.asc", "--linux-signing-evidence-sig")):
+            self.assertIn("--pattern " + name, branch)
+            self.assertIn(f'{option} "$RUNNER_TEMP/evidence/{name}"', branch)
+        code = re.search(r"if python3 -I -c '([^']+)'", branch)[1]
+        for version in ("3.7.3", "3.7.3-rc.1", "3.7.3+build1", "4.0.0"):
+            result = subprocess.run([sys.executable, "-c", code, version], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run([sys.executable, "-c", code, "3.7.2"], capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_release_version_branches_handle_prereleases_and_docs_sync_pins_actions(self):
+        workflow_path = REPO / ".github/workflows/docs-sync.yml"
+        workflow = workflow_path.read_text(encoding="utf-8")
+        for action in re.findall(r"uses: (\S+)", workflow):
+            self.assertRegex(action, r"@[0-9a-f]{40}$")
+        release_job = workflow.split("\njobs:\n", 1)[1].split("\n  release:\n", 1)[1].split("\n  store:\n", 1)[0]
+        for command in re.findall(r"python3 (-(?:I )?(?:c|-)[^\n]*)", release_job):
+            self.assertTrue(command.startswith("-I "), command)
+
+        step = workflow_step(workflow_path, "Release files and upload order")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            (scripts_dir / "check_release_assets.py").write_text(
+                "import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+            fake_gh = root / "gh"
+            fake_gh.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+            fake_gh.chmod(0o755)
+            runner_temp = root / "runner_temp"
+            runner_temp.mkdir()
+            cases = {
+                "3.7.3-rc.1": "linux",
+                "3.7.0-rc.1": "windows",
+                "3.7.2-rc.1": "windows",
+                "3.7.2+build1": "windows",
+                "3.6.9-rc.1": "legacy",
+            }
+            for version, expected_branch in cases.items():
+                with self.subTest(version=version):
+                    env = {
+                        "PATH": f"{root}:/usr/bin:/bin",
+                        "GITHUB_REPOSITORY": "vgrippa/myflames",
+                        "TAG": f"v{version}",
+                        "VERSION": version,
+                        "RUNNER_TEMP": str(runner_temp),
+                    }
+                    done = subprocess.run(["bash", "-e", "-c", step], cwd=tmp, env=env,
+                                          capture_output=True, text=True, timeout=10)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(done.stderr, "")
+                    argv = json.loads(done.stdout.splitlines()[-1])
+                    self.assertEqual(argv[0], version)
+                    if expected_branch == "linux":
+                        self.assertIn("--linux-evidence", argv)
+                        self.assertIn("--evidence", argv)
+                    elif expected_branch == "windows":
+                        self.assertIn("--evidence", argv)
+                        self.assertNotIn("--linux-evidence", argv)
+                    else:
+                        self.assertNotIn("--evidence", argv)
+                        self.assertNotIn("--linux-evidence", argv)
+
     def test_release_checks_out_the_workflow_commit_without_credentials(self):
         workflow = (REPO / ".github/workflows/docs-sync.yml").read_text(encoding="utf-8")
         jobs = workflow.split("\njobs:\n", 1)[1]
@@ -1165,10 +1879,14 @@ class DocsSyncWorkflowTest(unittest.TestCase):
     WORKFLOW_NAMES = {
         "docs-sync.yml", "fixtures-drift.yml", "impact.yml", "integration.yml",
         "macos-desktop.yml", "macos-retry.yml", "release-source-archive.yml",
-        "store-submit.yml", "test.yml", "windows-desktop.yml", "workspace.yml",
+        "linux-desktop.yml", "store-submit.yml", "test.yml", "windows-desktop.yml",
+        "workspace.yml",
     }
     STORE_JOB_SHA256 = "28a82b0a54712d6b7c62f323360c768b994d6e871a8cd78625dbdcaa2c886432"
     WORKFLOW_HEADER_SHA256 = "77d50414aa52fac83918236d18bbfdfa8d168ab2591f5a3f21085992aace1fd9"
+    # Pin the whole Linux workflow, including the manual-only header and master
+    # gate, so the signing exception cannot admit secrets in any other job.
+    LINUX_WORKFLOW_SHA256 = "e24cae5f4c5fc8444892cca190900176107b21f487c03ab2a831e8123c23791a"
 
     # Whole source lines that legitimately contain "environment" outside
     # store-submit.yml. They are removed before any normalization, so a
@@ -1182,10 +1900,13 @@ class DocsSyncWorkflowTest(unittest.TestCase):
     ALLOWED_USES = frozenset({
         "./.github/actions/selection",
         "actions/cache@v6",
+        "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
         "actions/checkout@v6",
         "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
         "actions/download-artifact@v7",
+        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
         "actions/setup-node@v7",
+        "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
         "actions/setup-python@v6",
         "actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1",
         "actions/upload-artifact@v7",
@@ -1290,7 +2011,7 @@ class DocsSyncWorkflowTest(unittest.TestCase):
         """The decoded view, for the existing store-job spelling check."""
         return cls._tripwire_views(raw)[-1]
 
-    def test_only_store_submit_names_an_environment_or_reads_a_secret(self):
+    def test_only_protected_release_jobs_name_environments_or_read_secrets(self):
         directory = REPO / ".github" / "workflows"
         paths = sorted(path for path in directory.rglob("*") if path.is_file())
         # Relative paths expose new extensions, hidden files and nested workflows.
@@ -1303,6 +2024,11 @@ class DocsSyncWorkflowTest(unittest.TestCase):
                 self.assertNotIn("pull_request_target", text, name + " uses pull_request_target")
             if path.name == "store-submit.yml":
                 # Its complete bytes are pinned in StoreSubmitWorkflowInvariantsTest.
+                continue
+            if path.name == "linux-desktop.yml":
+                self.assertEqual(hashlib.sha256(raw.encode("utf-8")).hexdigest(), self.LINUX_WORKFLOW_SHA256,
+                                 "Linux signing workflow changed: review its secrets, environment and dispatch gate "
+                                 "before updating LINUX_WORKFLOW_SHA256")
                 continue
             for text in views:
                 for word in ("secrets", "myflames_store_", "microsoft-store"):
@@ -1476,7 +2202,7 @@ class DocsSyncWorkflowTest(unittest.TestCase):
             path = REPO / ".github/workflows" / name
             original = path.read_bytes() if path.exists() else b""
             self._assert_workflow_mutant_refused(name, original + addition.encode("utf-8"),
-                                               self.test_only_store_submit_names_an_environment_or_reads_a_secret,
+                                               self.test_only_protected_release_jobs_name_environments_or_read_secrets,
                                                label)
 
     def _assert_workflow_mutant_refused(self, name, data, check, label):
@@ -1491,6 +2217,20 @@ class DocsSyncWorkflowTest(unittest.TestCase):
             path.write_bytes(data)
             with mock.patch(__name__ + ".REPO", root), self.assertRaises(AssertionError, msg=label):
                 check()
+
+    def test_linux_signing_exception_refuses_gate_or_secret_mutations(self):
+        original = (REPO / ".github/workflows/linux-desktop.yml").read_bytes()
+        mutants = {
+            "removed master gate": original.replace(b" && github.ref == 'refs/heads/master'", b""),
+            "automatic signing": original.replace(b"default: false", b"default: true"),
+            "unprotected environment": original.replace(b"environment: linux-release", b"environment: unprotected"),
+            "secret in packages": original.replace(b"  packages:\n", b"  packages:\n    env:\n      KEY: ${{ secrets.LINUX_RELEASE_GPG_KEY }}\n"),
+            "different secret": original.replace(b"secrets.LINUX_RELEASE_GPG_KEY", b"secrets.OTHER"),
+        }
+        for label, data in mutants.items():
+            self._assert_workflow_mutant_refused(
+                "linux-desktop.yml", data,
+                self.test_only_protected_release_jobs_name_environments_or_read_secrets, label)
 
     def test_tripwire_refuses_escape_prefix_mutants(self):
         # The raw view catches an escape consuming the 'e' after joining;
@@ -1510,7 +2250,7 @@ class DocsSyncWorkflowTest(unittest.TestCase):
                             # Insert in the existing test job, before its steps.
                             data = original.replace(b"    steps:\n", setting.encode("utf-8") + b"    steps:\n", 1)
                         self._assert_workflow_mutant_refused(
-                            name, data, self.test_only_store_submit_names_an_environment_or_reads_a_secret,
+                            name, data, self.test_only_protected_release_jobs_name_environments_or_read_secrets,
                             "%s: %r before %r over %r" % (name, prefix, key, ending))
 
     def test_tripwire_refuses_case_and_continuation_mutants(self):
@@ -1550,35 +2290,37 @@ class DocsSyncWorkflowTest(unittest.TestCase):
             original = (REPO / ".github/workflows/impact.yml").read_bytes()
             self._assert_workflow_mutant_refused(
                 "impact.yml", original + addition.encode("utf-8"),
-                self.test_only_store_submit_names_an_environment_or_reads_a_secret, label)
+                self.test_only_protected_release_jobs_name_environments_or_read_secrets, label)
 
     def test_checkout_shape_refuses_decoy_mutants(self):
         # Decoy text in a block scalar, a bare '-' step, a duplicate with: or
         # a comment-separated duplicate passed an earlier step-block search.
         # Each must fail the exact-shape check.
         original = (REPO / ".github/workflows/docs-sync.yml").read_bytes()
-        step = (b"      - uses: actions/checkout@v6\n        with:\n"
+        checkout = b"      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n"
+        uses_line = b"        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n"
+        step = (checkout + b"        with:\n"
                 b"          # Read the generator and page from this run's commit, so a manual\n"
                 b"          # sync of an older tag uses the selected branch's current notes.\n"
                 b"          ref: ${{ github.sha }}\n          persist-credentials: false\n")
         self.assertEqual(original.count(step), 1)
         decoy = b"            with:\n              persist-credentials: false\n"
         replacements = {
-            "decoy in an env block scalar": (b"      - uses: actions/checkout@v6\n        with:\n"
+            "decoy in an env block scalar": (checkout + b"        with:\n"
                                              b"          ref: ${{ github.sha }}\n        env:\n          FAKE: |\n" + decoy),
-            "decoy in a name block scalar": (b"      - name: |\n" + decoy + b"        uses: actions/checkout@v6\n"),
+            "decoy in a name block scalar": (b"      - name: |\n" + decoy + uses_line),
             "decoy in a quoted name": (b"      - name: \"checkout\n          with:\n            persist-credentials: false\n          \"\n"
-                                       b"        uses: actions/checkout@v6\n"),
-            "bare dash step": (b"      - name: decoy\n        run: |\n" + decoy + b"      -\n        uses: actions/checkout@v6\n"),
-            "duplicate with": (b"      - uses: actions/checkout@v6\n        with:\n          persist-credentials: false\n"
+                                       + uses_line),
+            "bare dash step": (b"      - name: decoy\n        run: |\n" + decoy + b"      -\n" + uses_line),
+            "duplicate with": (checkout + b"        with:\n          persist-credentials: false\n"
                                b"        with:\n          fetch-depth: 0\n"),
-            "comment-separated duplicate": (b"      - uses: actions/checkout@v6\n        with:\n          persist-credentials: false\n"
+            "comment-separated duplicate": (checkout + b"        with:\n          persist-credentials: false\n"
                                             b"      # ends nothing\n          persist-credentials: true\n"),
-            "quoted value": (b"      - uses: actions/checkout@v6\n        with:\n          persist-credentials: \"false\"\n"),
-            "only an env: mapping": (b"      - uses: actions/checkout@v6\n        env:\n          persist-credentials: false\n"),
-            "duplicate input, last false": (b"      - uses: actions/checkout@v6\n        with:\n"
+            "quoted value": (checkout + b"        with:\n          persist-credentials: \"false\"\n"),
+            "only an env: mapping": (checkout + b"        env:\n          persist-credentials: false\n"),
+            "duplicate input, last false": (checkout + b"        with:\n"
                                             b"          persist-credentials: true\n          persist-credentials: false\n"),
-            "nested value": (b"      - uses: actions/checkout@v6\n        with:\n          persist-credentials: false\n"
+            "nested value": (checkout + b"        with:\n          persist-credentials: false\n"
                              b"          ref:\n            x: y\n"),
         }
         for label, replacement in replacements.items():
@@ -1656,7 +2398,7 @@ class DocsSyncWorkflowTest(unittest.TestCase):
                              "        uses: actions/cache@v6\n"
                              "        with:\n          path: x\n")
             with mock.patch(__name__ + ".REPO", root):
-                self.test_only_store_submit_names_an_environment_or_reads_a_secret()
+                self.test_only_protected_release_jobs_name_environments_or_read_secrets()
                 self.test_checkout_steps_never_persist_credentials()
 
     def test_docs_sync_has_one_store_job_in_any_quoting(self):

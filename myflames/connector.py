@@ -591,7 +591,126 @@ def logical_path(path, nt=None):
     return path
 
 
-def _check_client_trust(path, _lstat=None):
+def _private_group(gid, _read=None):
+    """Return whether gid is the current user's Linux user-private group."""
+    limit = 4 * 1024 * 1024
+    try:
+        egid = os.getegid()
+        euid = os.geteuid()
+        if not isinstance(gid, int) or isinstance(gid, bool) or gid != egid:
+            return False
+        import pwd
+        username = pwd.getpwuid(euid).pw_name
+    except (ImportError, KeyError, OSError, AttributeError, OverflowError, TypeError, ValueError):
+        return False
+    if not isinstance(username, str) or not username:
+        return False
+
+    def read_bounded(path):
+        with open(path, 'rb') as handle:
+            raw = handle.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError('System user or group file exceeds 4 MiB.')
+        return raw.decode('utf-8')
+
+    def load(path):
+        data = (_read or read_bounded)(path)
+        if isinstance(data, bytes):
+            if len(data) > limit:
+                raise ValueError('System user or group file exceeds 4 MiB.')
+            text = data.decode('utf-8')
+        elif isinstance(data, str):
+            if len(data) > limit or len(data.encode('utf-8')) > limit:
+                raise ValueError('System user or group file exceeds 4 MiB.')
+            text = data
+        else:
+            raise TypeError('System user or group reader must return str or bytes.')
+        if '\0' in text:
+            raise ValueError('System user or group file contains a NUL byte.')
+        return text
+
+    try:
+        group_text = load('/etc/group')
+        passwd_text = load('/etc/passwd')
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return False
+
+    found_group = False
+    for line in group_text.split('\n'):
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith(('+', '-')):
+            return False
+        fields = line.split(':')
+        if len(fields) != 4:
+            return False
+        group_name, _pw, gid_text, members_text = fields
+        if not re.fullmatch(r'[0-9]{1,10}', gid_text):
+            return False
+        if int(gid_text) != gid:
+            continue
+        if not group_name or group_name != username:
+            return False
+        if members_text not in ('', username):
+            return False
+        found_group = True
+    if not found_group:
+        return False
+
+    found_user = False
+    for line in passwd_text.split('\n'):
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith(('+', '-')):
+            return False
+        fields = line.split(':')
+        if len(fields) != 7:
+            return False
+        pw_name, _pw_pass, uid_text, gid_text, _gecos, _home, _shell = fields
+        if not (re.fullmatch(r'[0-9]{1,10}', uid_text) and re.fullmatch(r'[0-9]{1,10}', gid_text)):
+            return False
+        if int(gid_text) != gid:
+            continue
+        if found_user or not pw_name or pw_name != username or int(uid_text) != euid:
+            return False
+        found_user = True
+    return found_user
+
+
+_MAX_SYMLINK_HOPS = 40
+_NO_ACL_ERRNOS = frozenset(
+    code for code in (
+        getattr(errno, 'ENODATA', None),
+        getattr(errno, 'ENOTSUP', None),
+        getattr(errno, 'EOPNOTSUPP', None),
+    ) if code is not None
+)
+
+
+def _has_no_acl(path, getxattr):
+    """Return whether a Linux element carries no POSIX or NFSv4 ACL."""
+    if getxattr is None:
+        return False
+    for attr in ('system.posix_acl_access', 'system.nfs4_acl'):
+        try:
+            getxattr(path, attr, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno not in _NO_ACL_ERRNOS:
+                return False
+        else:
+            return False
+    return True
+
+
+def _split_posix_components(value):
+    """Split a POSIX path into components, preserving trailing directory checks."""
+    parts = value.split('/')
+    if value != '/' and value.endswith('/'):
+        parts.append('.')
+    return parts
+
+
+def _check_client_trust(path, _lstat=None, _read=None, _readlink=None, _getxattr=None):
     """Refuse chosen clients whose file or containing folders are untrusted."""
     message = "The database client or a folder above it can be changed by other users."
     if os.name == 'nt':
@@ -628,31 +747,92 @@ def _check_client_trust(path, _lstat=None):
                 continue  # Different drive letters cannot share a root.
         raise ValueError("Choose a database client in Program Files or your user profile.")
 
-    seen = set()
-    if not os.path.lexists(path):
+    if isinstance(path, os.PathLike):
+        path = os.fspath(path)
+    if not isinstance(path, str) or not path:
         raise ValueError("The database client must be an existing regular file.")
-    try:
-        for current in (path, os.path.realpath(path)):
-            while current and current not in seen:
-                seen.add(current)
-                info = (_lstat or os.lstat)(current)
-                if info.st_uid not in (0, os.geteuid()):
+
+    euid = os.geteuid()
+    lstat = _lstat or os.lstat
+    readlink = _readlink or os.readlink
+    checked = {}
+    private_groups = {}
+    hops = 0
+
+    def check_element(element):
+        if element in checked:
+            return checked[element]
+        info = lstat(element)
+        if info.st_uid not in (0, euid):
+            raise ValueError(message)
+        # Symlink modes do not govern replacement; their owner and parent do.
+        if not stat.S_ISLNK(info.st_mode) and info.st_mode & 0o022:
+            # macOS: the admin group (gid 80) can already act as root, and
+            # Homebrew (/opt/homebrew/bin) and /Applications give it write
+            # access; any write for others is still refused.
+            admin_only = (sys.platform == 'darwin' and info.st_gid == _MACOS_ADMIN_GID and
+                          not info.st_mode & 0o002)
+            root_sticky = (stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
+                           info.st_mode & stat.S_ISVTX)
+            if not admin_only and not root_sticky:
+                private_only = False
+                if sys.platform.startswith('linux') and not info.st_mode & 0o002:
+                    gid = info.st_gid
+                    if gid not in private_groups:
+                        private_groups[gid] = (_private_group(gid) if _read is None
+                                               else _private_group(gid, _read=_read))
+                    if private_groups[gid]:
+                        getxattr = _getxattr if _getxattr is not None else getattr(os, 'getxattr', None)
+                        private_only = _has_no_acl(element, getxattr)
+                if not private_only:
                     raise ValueError(message)
-                # Symlink modes do not govern replacement; their owner and
-                # parent do. Check the resolved file and its parents as well.
-                if not stat.S_ISLNK(info.st_mode) and info.st_mode & 0o022:
-                    # macOS: the admin group (gid 80) can already act as root,
-                    # and Homebrew (/opt/homebrew/bin) and /Applications give it
-                    # write access; any write for others is still refused.
-                    admin_only = (sys.platform == 'darwin' and info.st_gid == _MACOS_ADMIN_GID and
-                                  not info.st_mode & 0o002)
-                    if not admin_only and not (stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
-                                               info.st_mode & stat.S_ISVTX):
-                        raise ValueError(message)
-                parent = os.path.dirname(current)
-                if parent == current:
-                    break
-                current = parent
+        if not stat.S_ISLNK(info.st_mode):
+            checked[element] = info
+        return info
+
+    try:
+        pending = collections.deque()
+        if not path.startswith('/'):
+            pending.extend(os.getcwd().split('/'))
+        pending.extend(_split_posix_components(path))
+
+        current = '/'
+        current_info = check_element(current)
+
+        while pending:
+            part = pending.popleft()
+            if not part or part == '.':
+                if part == '.' and not stat.S_ISDIR(current_info.st_mode):
+                    raise ValueError("The database client must be an existing regular file."
+                                     if hops == 0 else message)
+                continue
+            if not stat.S_ISDIR(current_info.st_mode):
+                raise ValueError("The database client must be an existing regular file."
+                                 if hops == 0 else message)
+            if part == '..':
+                current = current.rsplit('/', 1)[0] or '/'
+                current_info = check_element(current)
+                continue
+            candidate = ('/' + part) if current == '/' else (current + '/' + part)
+            info = check_element(candidate)
+            if stat.S_ISLNK(info.st_mode):
+                hops += 1
+                if hops > _MAX_SYMLINK_HOPS:
+                    raise ValueError(message)
+                target = readlink(candidate)
+                if not isinstance(target, str) or not target or '\0' in target:
+                    raise ValueError(message)
+                if target.startswith('/'):
+                    current = '/'
+                    current_info = check_element(current)
+                pending.extendleft(reversed(_split_posix_components(target)))
+            else:
+                current = candidate
+                current_info = info
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if hops == 0:
+            raise ValueError("The database client must be an existing regular file.") from exc
+        raise ValueError(message) from exc
     except OSError as exc:
         raise ValueError(message) from exc
 

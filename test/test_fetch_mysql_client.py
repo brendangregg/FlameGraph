@@ -1,6 +1,6 @@
 """apps/desktop/scripts/fetch-mysql-client.py: the bundled MySQL client.
 
-Synthetic Mach-O and PE files in synthetic archives stand in for Oracle's
+Synthetic Mach-O, ELF and PE files in synthetic archives stand in for Oracle's
 archives, so these tests need no network: the archive is placed in the cache
 under the name and digest a test lock pins.
 """
@@ -89,12 +89,17 @@ class Lab(object):
         base = self.tmp.name
         self.cache, self.out = os.path.join(base, 'cache'), os.path.join(base, 'build', 'mysql-client')
         os.makedirs(self.cache)
-        self.root = 'mysql-8.4.99-' + ('macos15-arm64' if platform == 'darwin-arm64' else 'winx64')
-        name = self.root + ('.tar.gz' if platform == 'darwin-arm64' else '.zip')
+        if platform == 'darwin-arm64':
+            self.root, suffix, tar_mode = 'mysql-8.4.99-macos15-arm64', '.tar.gz', 'w:gz'
+        elif platform == 'linux-x64':
+            self.root, suffix, tar_mode = 'mysql-8.4.99-linux-glibc2.28-x86_64-minimal', '.tar.xz', 'w:xz'
+        else:
+            self.root, suffix, tar_mode = 'mysql-8.4.99-winx64', '.zip', None
+        name = self.root + suffix
         self.archive = os.path.join(self.cache, name)
         buffer = io.BytesIO()
-        if platform == 'darwin-arm64':
-            with tarfile.open(fileobj=buffer, mode='w:gz') as tar:
+        if tar_mode is not None:
+            with tarfile.open(fileobj=buffer, mode=tar_mode) as tar:
                 for path, data in files.items():
                     info = tarfile.TarInfo(self.root + '/' + path)
                     info.size, info.mode = len(data), 0o755
@@ -335,12 +340,17 @@ class TestDigest(unittest.TestCase):
 class TestLock(unittest.TestCase):
     def test_the_shipped_lock_is_valid(self):
         lock = fetcher.load_lock(LOCK)
-        self.assertEqual(sorted(lock['archives']), ['darwin-arm64', 'win32-x64'])
+        self.assertEqual(sorted(lock['archives']), ['darwin-arm64', 'linux-x64', 'win32-x64'])
 
     def test_refuses_a_lock_that_is_not_strict(self):
-        good = json.load(open(LOCK))
+        with open(LOCK) as handle:
+            good = json.load(handle)
         for platform, field, value in (('darwin-arm64', 'url', 'http://cdn.mysql.com/Downloads/x.tar.gz'),
                                        ('darwin-arm64', 'url', 'https://example.com/x.tar.gz'),
+                                       ('linux-x64', 'url', 'https://example.com/x.tar.xz'),
+                                       ('linux-x64', 'sha256', 'short'),
+                                       ('linux-x64', 'size', 0),
+                                       ('linux-x64', 'root', '../evil'),
                                        ('win32-x64', 'sha256', 'ABC'),
                                        ('win32-x64', 'size', True),
                                        ('win32-x64', 'root', '../evil')):
@@ -351,6 +361,13 @@ class TestLock(unittest.TestCase):
             self.addCleanup(os.unlink, handle.name)
             with self.assertRaises(fetcher.Refused, msg=(field, value)):
                 fetcher.load_lock(handle.name)
+        unknown = json.loads(json.dumps(good))
+        unknown['archives']['linux-arm64'] = unknown['archives']['linux-x64']
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
+            json.dump(unknown, handle)
+        self.addCleanup(os.unlink, handle.name)
+        with self.assertRaisesRegex(fetcher.Refused, 'unknown platform'):
+            fetcher.load_lock(handle.name)
 
 
 class TestWindows(unittest.TestCase):
@@ -529,6 +546,453 @@ class TestVcRuntimeSignature(unittest.TestCase):
         with mock.patch.object(fetcher.subprocess, 'run', return_value=empty):
             with self.assertRaisesRegex(fetcher.Refused, 'no JSON'):
                 fetcher._authenticode_verdict('x.dll')
+
+
+def elf(needed=(), runpaths=(), machine=0x3e, e_class=2, e_data=1, e_type=2,
+        interp='/lib64/ld-linux-x86-64.so.2', dynamic=True):
+    """A minimal ELF64 file with PT_LOAD, optional PT_INTERP and PT_DYNAMIC."""
+    base_va = 0x400000
+    ph_count = 1 + (1 if interp is not None else 0) + (1 if dynamic else 0)
+    data = bytearray(64 + ph_count * 56)
+
+    def add_str(buf, text):
+        off = len(buf)
+        buf.extend(text.encode('utf-8') + b'\0')
+        return off
+
+    interp_off = interp_len = 0
+    if interp is not None:
+        interp_off = len(data)
+        raw_interp = interp.encode('utf-8') + b'\0'
+        interp_len = len(raw_interp)
+        data.extend(raw_interp)
+
+    dyn_off = dyn_len = 0
+    if dynamic:
+        strtab = bytearray(b'\0')
+        entries = []
+        for soname in needed:
+            entries.append((1, add_str(strtab, soname)))
+        for item in runpaths:
+            tag, value = item if isinstance(item, tuple) else (29, item)
+            entries.append((tag, add_str(strtab, value)))
+        strtab_off = len(data)
+        data.extend(strtab)
+        dyn_entries = [(5, base_va + strtab_off), (10, len(strtab))] + entries + [(0, 0)]
+        dyn_off = len(data)
+        for tag, val in dyn_entries:
+            data.extend(struct.pack('<qQ', tag, val))
+        dyn_len = len(data) - dyn_off
+
+    data[0:4] = b'\x7fELF'
+    data[4], data[5], data[6] = e_class, e_data, 1
+    struct.pack_into('<HHIQQQIHHHHHH', data, 16, e_type, machine, 1, 0, 64, 0, 0, 64, 56, ph_count, 0, 0, 0)
+    ph_at = 64
+    struct.pack_into('<IIQQQQQQ', data, ph_at, 1, 5, 0, base_va, base_va, len(data), len(data), 0x1000)
+    ph_at += 56
+    if interp is not None:
+        struct.pack_into('<IIQQQQQQ', data, ph_at, 3, 4, interp_off, base_va + interp_off, base_va + interp_off,
+                         interp_len, interp_len, 1)
+        ph_at += 56
+    if dynamic:
+        struct.pack_into('<IIQQQQQQ', data, ph_at, 2, 6, dyn_off, base_va + dyn_off, base_va + dyn_off,
+                         dyn_len, dyn_len, 8)
+    return bytes(data)
+
+
+LINUX_SYS = ['libpthread.so.0', 'libdl.so.2', 'libresolv.so.2', 'librt.so.1',
+             'libstdc++.so.6', 'libm.so.6', 'libgcc_s.so.1', 'libc.so.6']
+
+
+def linux_files(**override):
+    files = {
+        'bin/mysql': elf(['libssl.so.3', 'libcrypto.so.3', 'libncurses.so.6', 'libtinfo.so.6'] + LINUX_SYS,
+                         runpaths=['$ORIGIN/../lib/private']),
+        'bin/mysqldump': elf(['libssl.so.3', 'libcrypto.so.3'] + LINUX_SYS,
+                             runpaths=['$ORIGIN/../lib/private']),
+        'bin/mysqld': elf(LINUX_SYS),
+        'lib/libmysqlclient.a': b'archive',
+        'lib/plugin/authentication_kerberos_client.so': elf(LINUX_SYS, e_type=3, interp=None),
+        'lib/private/libssl.so.3': elf(['libcrypto.so.3'] + LINUX_SYS, runpaths=['$ORIGIN'], e_type=3, interp=None),
+        'lib/private/libcrypto.so.3': elf(LINUX_SYS, runpaths=['$ORIGIN'], e_type=3, interp=None),
+        'lib/private/libprotobuf.so.24.4.0': elf(LINUX_SYS, e_type=3, interp=None),
+        'LICENSE': b'GPLv2 with the Universal FOSS Exception',
+        'README': b'MySQL',
+    }
+    files.update(override)
+    return files
+
+
+class TestPlatformDetection(unittest.TestCase):
+    def test_host_platform_detection(self):
+        for name, platform_name, machine, expected in (
+                ('posix', 'darwin', 'arm64', 'darwin-arm64'),
+                ('posix', 'darwin', 'x86_64', None),
+                ('posix', 'linux', 'x86_64', 'linux-x64'),
+                ('posix', 'linux', 'amd64', 'linux-x64'),
+                ('posix', 'linux', 'aarch64', None),
+                ('nt', 'win32', 'AMD64', 'win32-x64'),
+                ('nt', 'win32', 'ARM64', None)):
+            with self.subTest(name=name, platform=platform_name, machine=machine):
+                uname = mock.Mock(machine=machine)
+                env = {'PROCESSOR_ARCHITECTURE': machine} if name == 'nt' else {}
+                with mock.patch.object(fetcher.os, 'name', name), \
+                        mock.patch.object(fetcher.sys, 'platform', platform_name), \
+                        mock.patch.object(fetcher.os, 'uname', return_value=uname, create=True), \
+                        mock.patch.dict(fetcher.os.environ, env, clear=True):
+                    self.assertEqual(fetcher.host_platform(), expected)
+
+
+def _raw_elf(phdrs, payload_chunks, e_type=2):
+    """Assemble a minimal 64-bit little-endian x86_64 ELF from (p_type, flags, off, va, fsz, memsz) tuples."""
+    ph_end = 64 + len(phdrs) * 56
+    size = max([ph_end] + [off + len(chunk) for off, chunk in payload_chunks])
+    data = bytearray(size)
+    data[0:4] = b'\x7fELF'
+    data[4], data[5], data[6] = 2, 1, 1
+    struct.pack_into('<HHIQQQIHHHHHH', data, 16, e_type, 0x3e, 1, 0, 64, 0, 0, 64, 56, len(phdrs), 0, 0, 0)
+    for index, (p_type, flags, off, va, fsz, memsz) in enumerate(phdrs):
+        align = 8 if p_type == 2 else (1 if p_type == 3 else 0x1000)
+        struct.pack_into('<IIQQQQQQ', data, 64 + index * 56, p_type, flags, off, va, va, fsz, memsz, align)
+    for off, chunk in payload_chunks:
+        data[off:off + len(chunk)] = chunk
+    return bytes(data)
+
+
+def _dyn_bytes(entries):
+    return b''.join(struct.pack('<qQ', tag, val) for tag, val in entries)
+
+
+class TestLinux(unittest.TestCase):
+    def test_extracts_the_programs_and_exactly_the_libraries_they_load(self):
+        lab = Lab(self, 'linux-x64', linux_files())
+        lab.fetch()
+        # mysqld, static libs, plugins and unused private libraries stay out.
+        self.assertEqual(lab.tree(), ['LICENSE', 'README', 'bin/mysql', 'bin/mysqldump',
+                                      'lib/private/libcrypto.so.3', 'lib/private/libssl.so.3', 'manifest.json'])
+        with open(os.path.join(lab.out, 'bin', 'mysql'), 'rb') as handle:
+            self.assertEqual(handle.read(), linux_files()['bin/mysql'])
+        if os.name != 'nt':
+            self.assertTrue(os.access(os.path.join(lab.out, 'bin', 'mysql'), os.X_OK))
+        with open(os.path.join(lab.out, 'manifest.json')) as handle:
+            manifest = json.load(handle)
+        self.assertEqual(manifest['platform'], 'linux-x64')
+        self.assertEqual(manifest['archive']['sha256'], hashlib.sha256(lab.data).hexdigest())
+        self.assertEqual({item['path']: item['from'] for item in manifest['files']}['lib/private/libssl.so.3'],
+                         lab.root + '/lib/private/libssl.so.3')
+
+    def test_refuses_unknown_libraries_bad_names_and_unsafe_runpaths(self):
+        bad_programs = (
+            elf(['libmysterious.so.1'] + LINUX_SYS, runpaths=['$ORIGIN/../lib/private']),
+            elf(['../../outside.so'] + LINUX_SYS, runpaths=['$ORIGIN/../lib/private']),
+            elf(['/tmp/evil.so'] + LINUX_SYS, runpaths=['$ORIGIN/../lib/private']),
+            elf(['sub/evil.so'] + LINUX_SYS, runpaths=['$ORIGIN/../lib/private']),
+            elf(LINUX_SYS, runpaths=['/opt/custom/lib']),
+            elf(LINUX_SYS, runpaths=[(15, '/opt/custom/lib')]),
+            elf(LINUX_SYS, runpaths=['']),
+            elf(LINUX_SYS, runpaths=['$ORIGIN/../../etc']),
+            elf(LINUX_SYS, runpaths=['$ORIGIN/../share']),
+            elf(LINUX_SYS, runpaths=['$ORIGIN/../lib/private:$ORIGIN/../../outside']),
+            elf(LINUX_SYS, runpaths=['$ORIGIN/../lib/private'], interp='/tmp/evil-ld.so'),
+        )
+        for bad in bad_programs:
+            lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': bad}))
+            with self.assertRaises(fetcher.Refused):
+                lab.fetch()
+            self.assertFalse(os.path.exists(lab.out))
+
+    def test_refuses_non_elf_and_foreign_architecture_files(self):
+        for bad in (elf(LINUX_SYS, machine=0xb7), elf(LINUX_SYS, machine=0x03),
+                    elf(LINUX_SYS, e_class=1), elf(LINUX_SYS, e_data=2), b'#!/bin/sh\n'):
+            lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysqldump': bad}))
+            with self.assertRaises(fetcher.Refused):
+                lab.fetch()
+
+    def test_refuses_a_symlink_where_a_program_or_library_should_be(self):
+        files = linux_files()
+        del files['lib/private/libcrypto.so.3']
+        lab = Lab(self, 'linux-x64', files, links=[('lib/private/libcrypto.so.3', '../../etc/passwd')])
+        with self.assertRaisesRegex(fetcher.Refused, 'not a regular file'):
+            lab.fetch()
+        files = linux_files()
+        del files['bin/mysql']
+        lab = Lab(self, 'linux-x64', files, links=[('bin/mysql', '../etc/passwd')])
+        with self.assertRaisesRegex(fetcher.Refused, 'not a regular file'):
+            lab.fetch()
+
+    def test_refuses_pt_dynamic_with_mismatched_file_and_virtual_mapping(self):
+        base_va = 0x400000
+        strtab = b'\0/tmp/evil\0'
+        strtab_off = 64 + 2 * 56
+        benign_off = strtab_off + len(strtab)
+        benign = _dyn_bytes([(0, 0)])
+        evil_off = benign_off + len(benign)
+        evil = _dyn_bytes([(5, base_va + strtab_off), (10, len(strtab)), (29, 1), (0, 0)])
+        total = evil_off + len(evil)
+        # PT_DYNAMIC file offset points to benign DT_NULL, while vaddr points to evil array.
+        bad = _raw_elf(
+            [(1, 5, 0, base_va, total, total),
+             (2, 6, benign_off, base_va + evil_off, len(benign), len(benign))],
+            [(strtab_off, strtab), (benign_off, benign), (evil_off, evil)],
+        )
+        with self.assertRaises(fetcher.Refused):
+            fetcher.elf_imports(bad, 'bin/mysql')
+        lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': bad}))
+        with self.assertRaises(fetcher.Refused):
+            lab.fetch()
+
+    def test_refuses_pt_dynamic_extending_outside_load_segment(self):
+        base_va = 0x400000
+        strtab = b'\0libc.so.6\0'
+        strtab_off = 64 + 2 * 56
+        dyn_off = strtab_off + len(strtab)
+        # Put DT_NULL inside PT_LOAD, then a second DT_NULL outside PT_LOAD so
+        # PT_DYNAMIC's declared extent spills past PT_LOAD's p_filesz.
+        dyn = _dyn_bytes([(5, base_va + strtab_off), (10, len(strtab)), (1, 1), (0, 0), (0, 0)])
+        total = dyn_off + len(dyn)
+        spill = _raw_elf(
+            [(1, 5, 0, base_va, total - 16, total),
+             (2, 6, dyn_off, base_va + dyn_off, len(dyn), len(dyn))],
+            [(strtab_off, strtab), (dyn_off, dyn)],
+        )
+        with self.assertRaises(fetcher.Refused):
+            fetcher.elf_imports(spill, 'bin/mysql')
+
+        # Also refuse PT_DYNAMIC placed in a .bss-like non-file-backed region.
+        bss_only = _raw_elf(
+            [(1, 5, 0, base_va, dyn_off, total),
+             (2, 6, dyn_off, base_va + dyn_off, len(dyn), len(dyn))],
+            [(strtab_off, strtab), (dyn_off, dyn)],
+        )
+        with self.assertRaises(fetcher.Refused):
+            fetcher.elf_imports(bss_only, 'bin/mysql')
+
+        # Also refuse PT_DYNAMIC spanning two adjacent PT_LOAD segments.
+        strtab_off3 = 64 + 3 * 56
+        dyn_off3 = strtab_off3 + len(strtab)
+        dyn3 = _dyn_bytes([(5, base_va + strtab_off3), (10, len(strtab)), (1, 1), (0, 0)])
+        total3 = dyn_off3 + len(dyn3)
+        seg1_end3 = dyn_off3 + 32
+        spanning = _raw_elf(
+            [(1, 5, 0, base_va, seg1_end3, seg1_end3),
+             (1, 5, seg1_end3, base_va + seg1_end3, total3 - seg1_end3, total3 - seg1_end3),
+             (2, 6, dyn_off3, base_va + dyn_off3, len(dyn3), len(dyn3))],
+            [(strtab_off3, strtab), (dyn_off3, dyn3)],
+        )
+        with self.assertRaises(fetcher.Refused):
+            fetcher.elf_imports(spanning, 'bin/mysql')
+
+    def test_refuses_multiple_pt_dynamic_segments(self):
+        base_va = 0x400000
+        strtab = b'\0/tmp/evil\0'
+        strtab_off = 64 + 3 * 56
+        dyn1_off = strtab_off + len(strtab)
+        dyn1 = _dyn_bytes([(5, base_va + strtab_off), (10, len(strtab)), (29, 1), (0, 0)])
+        dyn2_off = dyn1_off + len(dyn1)
+        dyn2 = _dyn_bytes([(0, 0)])
+        total = dyn2_off + len(dyn2)
+        bad = _raw_elf(
+            [(1, 5, 0, base_va, total, total),
+             (2, 6, dyn1_off, base_va + dyn1_off, len(dyn1), len(dyn1)),
+             (2, 6, dyn2_off, base_va + dyn2_off, len(dyn2), len(dyn2))],
+            [(strtab_off, strtab), (dyn1_off, dyn1), (dyn2_off, dyn2)],
+        )
+        with self.assertRaisesRegex(fetcher.Refused, 'multiple PT_DYNAMIC'):
+            fetcher.elf_imports(bad, 'bin/mysql')
+        lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': bad}))
+        with self.assertRaises(fetcher.Refused):
+            lab.fetch()
+
+    def test_refuses_overlapping_pt_load_segments(self):
+        base_va = 0x400000
+        strtab = b'\0/tmp/evil\0'
+        seg1_off = 64 + 3 * 56
+        benign = _dyn_bytes([(0, 0)])
+        seg1_len = 0x100
+        seg2_off = seg1_off + seg1_len
+        evil_off = seg2_off + len(strtab)
+        evil = _dyn_bytes([(5, base_va), (10, len(strtab)), (29, 1), (0, 0)])
+        seg2_len = len(strtab) + len(evil)
+        bad = _raw_elf(
+            [(1, 5, seg1_off, base_va, seg1_len, seg1_len),
+             (1, 5, seg2_off, base_va, seg2_len, seg2_len),
+             (2, 6, seg1_off, base_va, len(benign), len(benign))],
+            [(seg1_off, benign), (seg2_off, strtab), (evil_off, evil)],
+        )
+        with self.assertRaises(fetcher.Refused):
+            fetcher.elf_imports(bad, 'bin/mysql')
+
+    def test_refuses_unterminated_pt_dynamic_segment(self):
+        base_va = 0x400000
+        strtab = b'\0libc.so.6\0/tmp/evil\0'
+        strtab_off = 64 + 2 * 56
+        dyn_off = strtab_off + len(strtab)
+        # Put DT_RUNPATH('/tmp/evil') and DT_NULL immediately past PT_DYNAMIC's declared size.
+        dyn = _dyn_bytes([(5, base_va + strtab_off), (10, len(strtab)), (1, 1), (29, 11), (0, 0)])
+        total = dyn_off + len(dyn)
+        bad = _raw_elf(
+            [(1, 5, 0, base_va, total, total),
+             (2, 6, dyn_off, base_va + dyn_off, 3 * 16, 3 * 16)],
+            [(strtab_off, strtab), (dyn_off, dyn)],
+        )
+        with self.assertRaisesRegex(fetcher.Refused, 'unterminated'):
+            fetcher.elf_imports(bad, 'bin/mysql')
+        lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': bad}))
+        with self.assertRaises(fetcher.Refused):
+            lab.fetch()
+
+        # Empty PT_DYNAMIC (0 bytes, no DT_NULL) is also refused.
+        empty_dyn = _raw_elf(
+            [(1, 5, 0, base_va, total, total),
+             (2, 6, dyn_off, base_va + dyn_off, 0, 0)],
+            [(strtab_off, strtab), (dyn_off, dyn)],
+        )
+        with self.assertRaises(fetcher.Refused):
+            fetcher.elf_imports(empty_dyn, 'bin/mysql')
+
+    def test_refuses_missing_dt_strsz(self):
+        base_va = 0x400000
+        strtab = b'\0libc.so.6\0'
+        strtab_off = 64 + 2 * 56
+        dyn_off = strtab_off + len(strtab)
+        # Omit DT_STRSZ (tag 10).
+        dyn = _dyn_bytes([(5, base_va + strtab_off), (1, 1), (0, 0)])
+        total = dyn_off + len(dyn)
+        bad = _raw_elf(
+            [(1, 5, 0, base_va, total, total),
+             (2, 6, dyn_off, base_va + dyn_off, len(dyn), len(dyn))],
+            [(strtab_off, strtab), (dyn_off, dyn)],
+        )
+        with self.assertRaisesRegex(fetcher.Refused, 'DT_STRSZ'):
+            fetcher.elf_imports(bad, 'bin/mysql')
+        lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': bad}))
+        with self.assertRaises(fetcher.Refused):
+            lab.fetch()
+
+        # Missing DT_STRSZ with DT_STRTAB present and no DT_NEEDED is also refused.
+        dyn_empty = _dyn_bytes([(5, base_va + strtab_off), (0, 0)])
+        total2 = dyn_off + len(dyn_empty)
+        bad2 = _raw_elf(
+            [(1, 5, 0, base_va, total2, total2),
+             (2, 6, dyn_off, base_va + dyn_off, len(dyn_empty), len(dyn_empty))],
+            [(strtab_off, strtab), (dyn_off, dyn_empty)],
+        )
+        with self.assertRaisesRegex(fetcher.Refused, 'DT_STRSZ'):
+            fetcher.elf_imports(bad2, 'bin/mysql')
+
+    def test_refuses_dt_strtab_extending_outside_load_segment(self):
+        base_va = 0x400000
+        strtab = b'\0libc.so.6\0'
+        dyn_off = 64 + 2 * 56
+        dyn_len = 4 * 16
+        strtab_off = dyn_off + dyn_len
+        dyn = _dyn_bytes([(5, base_va + strtab_off), (10, len(strtab)), (1, 1), (0, 0)])
+        total = strtab_off + len(strtab)
+        # Only the first byte of strtab falls inside PT_LOAD; the string itself is beyond PT_LOAD.
+        load_limit = strtab_off + 1
+        bad = _raw_elf(
+            [(1, 5, 0, base_va, load_limit, load_limit),
+             (2, 6, dyn_off, base_va + dyn_off, dyn_len, dyn_len)],
+            [(dyn_off, dyn), (strtab_off, strtab)],
+        )
+        with self.assertRaises(fetcher.Refused):
+            fetcher.elf_imports(bad, 'bin/mysql')
+        lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': bad}))
+        with self.assertRaises(fetcher.Refused):
+            lab.fetch()
+
+        # Boundary: exact fit [DT_STRTAB, DT_STRTAB + DT_STRSZ) inside PT_LOAD is accepted
+        # even when trailing non-loaded bytes follow in the file.
+        exact = _raw_elf(
+            [(1, 5, 0, base_va, total, total),
+             (2, 6, dyn_off, base_va + dyn_off, dyn_len, dyn_len)],
+            [(dyn_off, dyn), (strtab_off, strtab), (total, b'trailing')],
+        )
+        self.assertEqual(fetcher.elf_imports(exact, 'bin/mysql'), (['libc.so.6'], []))
+
+    def test_linux_runpath_overrides_rpath_for_dependency_search(self):
+        # When both DT_RPATH and DT_RUNPATH are set, ld.so ignores DT_RPATH.
+        # Library exists only in the ignored DT_RPATH directory -> must be refused.
+        ignored_only = elf(['libssl.so.3'] + LINUX_SYS,
+                           runpaths=[(15, '$ORIGIN/../lib/private'), (29, '$ORIGIN/../lib/other')])
+        lab = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': ignored_only, 'lib/other/placeholder': b'x'}))
+        with self.assertRaisesRegex(fetcher.Refused, 'libssl\\.so\\.3'):
+            lab.fetch()
+
+        # Library exists in the active DT_RUNPATH directory -> succeeds even with DT_RPATH present.
+        active_runpath = elf(['libssl.so.3', 'libcrypto.so.3'] + LINUX_SYS,
+                             runpaths=[(15, '$ORIGIN/../lib/other'), (29, '$ORIGIN/../lib/private')])
+        lab2 = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': active_runpath, 'lib/other/placeholder': b'x'}))
+        lab2.fetch()
+        self.assertIn('lib/private/libssl.so.3', lab2.tree())
+
+        # DT_RPATH alone (no DT_RUNPATH) still searches DT_RPATH.
+        rpath_only = elf(['libssl.so.3', 'libcrypto.so.3'] + LINUX_SYS,
+                         runpaths=[(15, '$ORIGIN/../lib/private')])
+        lab3 = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': rpath_only}))
+        lab3.fetch()
+        self.assertIn('lib/private/libssl.so.3', lab3.tree())
+
+        # Confinement applies to both DT_RPATH and DT_RUNPATH even when both are present.
+        for bad_paths in (
+            [(15, '/opt/custom/lib'), (29, '$ORIGIN/../lib/private')],
+            [(15, '$ORIGIN/../lib/private'), (29, '$ORIGIN/../../outside')],
+            [(15, ''), (29, '$ORIGIN/../lib/private')],
+            [(29, '$ORIGIN/../lib/private'), (29, '$ORIGIN/../lib/other')],
+        ):
+            bad = elf(['libssl.so.3'] + LINUX_SYS, runpaths=bad_paths)
+            lab4 = Lab(self, 'linux-x64', linux_files(**{'bin/mysql': bad}))
+            with self.assertRaises(fetcher.Refused, msg=repr(bad_paths)):
+                lab4.fetch()
+
+    def test_accepts_multi_segment_et_dyn_layout(self):
+        def et_dyn(needed, runpath, interp=None):
+            ph_count = 3 + (1 if interp is not None else 0)
+            cursor = 64 + ph_count * 56
+            chunks = []
+            interp_ph = None
+            if interp is not None:
+                raw_interp = interp.encode('utf-8') + b'\0'
+                chunks.append((cursor, raw_interp))
+                interp_ph = (3, 4, cursor, cursor, len(raw_interp), len(raw_interp))
+                cursor += len(raw_interp)
+            strtab = bytearray(b'\0')
+            entries = []
+            for soname in needed:
+                off = len(strtab)
+                strtab.extend(soname.encode('utf-8') + b'\0')
+                entries.append((1, off))
+            if runpath is not None:
+                off = len(strtab)
+                strtab.extend(runpath.encode('utf-8') + b'\0')
+                entries.append((29, off))
+            strtab_off = cursor
+            chunks.append((strtab_off, bytes(strtab)))
+            ro_len = strtab_off + len(strtab)
+            # Align RW PT_LOAD at a different vaddr bias (p_offset - p_vaddr == -0x2000).
+            rw_off = ((ro_len + 15) // 16) * 16
+            rw_va = rw_off + 0x2000
+            dyn_bytes = _dyn_bytes([(5, strtab_off), (10, len(strtab))] + entries + [(0, 0)])
+            chunks.append((rw_off, dyn_bytes))
+            phdrs = [(1, 4, 0, 0, ro_len, ro_len),
+                     (1, 6, rw_off, rw_va, len(dyn_bytes), len(dyn_bytes))]
+            if interp_ph is not None:
+                phdrs.append(interp_ph)
+            phdrs.append((2, 6, rw_off, rw_va, len(dyn_bytes), len(dyn_bytes)))
+            return _raw_elf(phdrs, chunks, e_type=3)
+
+        files = linux_files(**{
+            'bin/mysql': et_dyn(['libssl.so.3', 'libcrypto.so.3'] + LINUX_SYS, '$ORIGIN/../lib/private',
+                                '/lib64/ld-linux-x86-64.so.2'),
+            'bin/mysqldump': et_dyn(['libssl.so.3', 'libcrypto.so.3'] + LINUX_SYS, '$ORIGIN/../lib/private',
+                                    '/lib64/ld-linux-x86-64.so.2'),
+            'lib/private/libssl.so.3': et_dyn(['libcrypto.so.3'] + LINUX_SYS, '$ORIGIN'),
+            'lib/private/libcrypto.so.3': et_dyn(LINUX_SYS, '$ORIGIN'),
+        })
+        lab = Lab(self, 'linux-x64', files)
+        lab.fetch()
+        self.assertEqual(lab.tree(), ['LICENSE', 'README', 'bin/mysql', 'bin/mysqldump',
+                                      'lib/private/libcrypto.so.3', 'lib/private/libssl.so.3', 'manifest.json'])
 
 
 if __name__ == '__main__':

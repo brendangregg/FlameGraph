@@ -21,8 +21,10 @@ Developer ID, notarized by Apple and attached to the GitHub release as
 [Microsoft Store](https://apps.microsoft.com/detail/9NS0NZGL63LF) (Store ID
 `9NS0NZGL63LF`, signed by Microsoft and updated by the Store), and an unsigned
 Windows x64 installer (`myflames-3.7.2-windows-x64-setup.exe`) ships beside
-it on GitHub for PCs without the Store.
-Both platforms bundle the official MySQL 8.4 LTS client (`mysql`, `mysqldump`) as the
+it on GitHub for PCs without the Store. Linux x86_64 packages (`.deb`, `.rpm`,
+and `AppImage`, glibc 2.34 or newer, with in-place updates for `AppImage` and
+release-page update notices for `.deb` and `.rpm`) are delivered in Unreleased.
+All three platforms bundle the official MySQL 8.4 LTS client (`mysql`, `mysqldump`) as the
 last place the app looks for one, so a computer with no client installed can
 connect; installed clients keep precedence.
 The browser launch and the Python command line are gone (removed in 3.7.0):
@@ -31,8 +33,8 @@ myflames is the desktop app, and new features land there only. The
 through the Microsoft Store (Store ID `9NS0NZGL63LF`), which signs the Store
 copy and delivers its updates (submitted for each release through the reviewed
 Store submission workflow); the installer on GitHub stays unsigned until a
-certificate exists. Windows supervision of maintenance tools, automatic
-updates and Linux remain release work.
+certificate exists. Windows supervision of maintenance tools remains release
+work.
 The app is Electron around the existing React/TypeScript workspace and Python
 engine. The
 working UI includes the new compact shell, command palette, full-width Server
@@ -443,13 +445,15 @@ Taken in 3.3.3:
 - Health refreshes itself while it is visible; Auto-refresh defaults to While
   visible instead of waiting to be turned on, waiting one full sampling
   interval after each completed read before starting the next one.
+- Linux x86_64 packages (`.deb`, `.rpm`, and `AppImage` with AppImage in-place
+  updates and release-page update notices for `.deb` and `.rpm`) are delivered
+  in Unreleased.
 
 Next, from the same comparison: Unix socket, TLS client certificate and init
 command connections; object editors for routines, triggers, events and views,
 and a table designer, every change through the ALTER review; design by diff
 against a saved schema version; table copy through MySQL Shell utilities with
-verification; XLSX and whole-table export; data compare; and a Linux build with
-auto-update.
+verification; XLSX and whole-table export; and data compare.
 
 Not taken: other engines and migration from other vendors (myflames is the
 MySQL family), notebooks, plugins and scripting, mock data, the

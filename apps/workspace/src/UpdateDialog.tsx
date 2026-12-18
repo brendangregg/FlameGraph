@@ -11,7 +11,7 @@ import { useFocusScope } from "./kit";
 import { ReleaseNotes } from "./releaseNotes";
 import { hasUnsavedWork } from "./unsavedWork";
 import {
-  checkAgainInDialog, checkForUpdates, desktopUpdate, installUpdate, readUpdateSupport, restartToUpdate, stagingPercent, useUpdateStatus,
+  checkAgainInDialog, checkForUpdates, desktopUpdate, installUpdate, readUpdateSupport, releasePageOnly, restartToUpdate, stagingPercent, useUpdateStatus,
 } from "./updateStatus";
 
 const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
@@ -63,7 +63,8 @@ export function UpdateDialog({
       // Opened without a fresh answer (after a reload): the download needs the asset a check finds.
       const info = updateInfo ?? await checkForUpdates();
       if (!info) { setError("Could not read the latest release. Try again."); return; }
-      const res = await downloadAppUpdate(info.asset_url, info.html_url);
+      // A .deb or .rpm copy gets the release page, never the AppImage.
+      const res = await downloadAppUpdate(pageOnly ? null : info.asset_url, info.html_url);
       setDownloadResult(res);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not download the update.");
@@ -99,6 +100,8 @@ export function UpdateDialog({
   const inPlace = desktopUpdate() ? (s.support ? s.support.supported : null) : false;
   // A Microsoft Store copy gets its updates from the Store: no download here.
   const storeCopy = !!desktopUpdate() && s.support?.store === true;
+  // A Linux .deb or .rpm copy, or a Linux copy of unknown kind: the release page.
+  const pageOnly = releasePageOnly(s.support);
   const percent = stagingPercent(s.staging);
   const downloadingNow = s.installing && s.staging?.state === "running";
 
@@ -177,7 +180,7 @@ export function UpdateDialog({
 
         {isNewer && !s.ready && inPlace === false && s.support?.reason && (
           <p className="hint update-in-place-hint">
-            {storeCopy ? s.support.reason : `${s.support.reason} Download update saves the installer in your Downloads folder instead.`}
+            {storeCopy || pageOnly ? s.support.reason : `${s.support.reason} Download update saves the installer in your Downloads folder instead.`}
           </p>
         )}
 
@@ -262,10 +265,10 @@ export function UpdateDialog({
             {downloading ? (
               <>
                 <span className="spinner" aria-hidden="true" />
-                <span>Downloading…</span>
+                <span>{pageOnly ? "Opening…" : "Downloading…"}</span>
               </>
             ) : (
-              <span>{inPlace === false ? "Download update" : "Download instead"}</span>
+              <span>{pageOnly ? "Open download page" : inPlace === false ? "Download update" : "Download instead"}</span>
             )}
           </button>
         )}

@@ -18,11 +18,23 @@ For PCs without the Store (such as Windows Server or PCs where the Store is bloc
 
 Both Windows copies are tested on Windows 11 x64, and SSH tunnels stop with the app. Read [Server diagnostics & operations](server.md) and the [desktop reference](../DESKTOP.md) before running maintenance jobs.
 
+### Linux x86_64
+
+Linux x86_64 builds require glibc 2.34 or newer (RHEL, Rocky Linux, or AlmaLinux 9+, Ubuntu 22.04+, Debian 12+, and current Fedora). Download the format for your distribution from [official downloads](https://github.com/vgrippa/myflames/releases/latest):
+
+- **Ubuntu and Debian (`.deb`)**: install with `sudo apt install ./myflames-<version>-linux-x64.deb` and remove with `sudo apt remove myflames`.
+- **Fedora and RHEL-family (`.rpm`)**: install with `sudo dnf install ./myflames-<version>-linux-x64.rpm` and remove with `sudo dnf remove myflames`.
+- **AppImage**: for other x86_64 distributions or installing without root. Make it executable and start it: `chmod +x myflames-<version>-linux-x64.AppImage && ./myflames-<version>-linux-x64.AppImage`.
+
+myflames runs only with the Chromium sandbox enabled and refuses to start with `--no-sandbox` or other sandbox-disabling switches. Where AppArmor is enabled and its parser accepts the profile (such as Ubuntu 24.04, which restricts unprivileged user namespaces by default), the `.deb` and `.rpm` install script adds an AppArmor profile during installation. If you use the AppImage on such a system, myflames prints the AppArmor profile commands only for an accepted path (plain characters, owned by you or root, with no folder above it that other users can write); otherwise it asks you to move or rename the AppImage to a private folder such as `~/Applications`.
+
+Saved connection passwords use the desktop Secret Service (GNOME Keyring or KWallet) through `secret-tool`, falling back to the local encrypted vault when unavailable. Native file dialogs use `zenity` (`kdialog` is also supported for Save as). The `.deb` package recommends `libsecret-tools` and `zenity`; the `.rpm` package recommends `libsecret` and `zenity`. Configuration and workspace data live under `$XDG_CONFIG_HOME/myflames-desktop` (default `~/.config/myflames-desktop`), unless `MYFLAMES_DESKTOP_DATA` overrides the data root; otherwise updates, downloaded tools and runtime files use a trusted absolute `$XDG_DATA_HOME/myflames-desktop`, then a trusted `~/.local/share/myflames-desktop`, and finally the app's data folder.
+
 ### Updates and news
 
 myflames checks GitHub for a newer release when it opens and once a day while **Settings** > **Updates and news** > **Check for updates automatically** is on (the default); on Windows, a Microsoft Store copy does not check GitHub automatically. Choose **Check for updates** in **Settings** > **Updates and news** (the version beside the myflames name at the top of the sidebar opens it) or in **Settings** > **About myflames** to check on demand.
 
-When a newer release is available, a badge beside the logo at the top of the sidebar (or **Update…** beside the update status, or **Update available…**, in **Settings** > **Updates and news**) opens **Software update**. Choose **Update** to download and verify the release against its published SHA-256, then **Restart to update**, or let it install the next time you quit. On macOS, keep `myflames.app` in Applications so it can update in place; otherwise **Download update** saves the installer to your Downloads folder. On Windows, a Microsoft Store copy is updated by the Store (it does not check GitHub automatically and the app's own updater is off); for a GitHub installer copy, the staged installer runs silently after the app quits.
+When a newer release is available, a badge beside the logo at the top of the sidebar (or **Update…** beside the update status, or **Update available…**, in **Settings** > **Updates and news**) opens **Software update**. Choose **Update** to download and verify the release against its published SHA-256, then **Restart to update**, or let it install the next time you quit. On macOS, keep `myflames.app` in Applications so it can update in place; otherwise **Download update** saves the installer to your Downloads folder. On Windows, a Microsoft Store copy is updated by the Store (it does not check GitHub automatically and the app's own updater is off); for a GitHub installer copy, the staged installer runs silently after the app quits. On Linux, an AppImage updates itself in place (keep it in a private writable folder such as `~/Applications`), while `.deb` and `.rpm` installs show an update notice that links to `https://github.com/vgrippa/myflames/releases/latest`.
 
 While **Home** is open, the **News** pane reads MySQL and MariaDB headlines from Planet MySQL and the MariaDB Foundation over HTTPS and caches them for six hours. Choose **Refresh news** to fetch them again, or turn off **Settings** > **Updates and news** > **Show MySQL and MariaDB news on Home** to stop news requests.
 
@@ -60,25 +72,25 @@ To share a plan, open **Export** in **Plans** and choose **HTML report** or **JS
 
 1. Open **Query editor** in the sidebar (or choose **Write SQL** on **Home**).
 2. Check the **Connection in use** pill in the top bar and pick a **Database** in the editor toolbar.
-3. Enter a `SELECT` statement and choose **Run** (`⌘Return` on macOS, `Ctrl+Enter` on Windows) to inspect the result rows below the editor.
-4. Choose **Explain** (`⌘E` on macOS, `Ctrl+E` on Windows) to run the server's `EXPLAIN` in **Table**, **Tree** (MySQL 8.0.16+) or **JSON** format, then choose **Explore** in the Explain result to open the visual plan in **Plans**.
-5. On MySQL 8.4+ and MariaDB 10.11+, choose **Run analysis** (`⇧⌘E` on macOS, `Ctrl+Shift+E` on Windows) to execute the `SELECT` inside a read-only transaction and capture measured operator timings.
+3. Enter a `SELECT` statement and choose **Run** (`⌘Return` on macOS, `Ctrl+Enter` on Windows and Linux) to inspect the result rows below the editor.
+4. Choose **Explain** (`⌘E` on macOS, `Ctrl+E` on Windows and Linux) to run the server's `EXPLAIN` in **Table**, **Tree** (MySQL 8.0.16+) or **JSON** format, then choose **Explore** in the Explain result to open the visual plan in **Plans**.
+5. On MySQL 8.4+ and MariaDB 10.11+, choose **Run analysis** (`⇧⌘E` on macOS, `Ctrl+Shift+E` on Windows and Linux) to execute the `SELECT` inside a read-only transaction and capture measured operator timings.
 
 ## Navigate the workspace
 
 ### Command palette
 
-Choose **Search…** in the top bar or press `⌘K` on macOS (`Ctrl+K` on Windows) to open the **Command palette** (`Search or jump to…`).
+Choose **Search…** in the top bar or press `⌘K` on macOS (`Ctrl+K` on Windows and Linux) to open the **Command palette** (`Search or jump to…`).
 
 - When the search field is empty, **Recent** lists the last places and views you visited.
 - Typing filters every sidebar place (**Places**, including **Topology · Cluster**), **Server** and **Workload** view, **Compare** (**Plans**), **Full analysis** (**Tuning**), **Theme:** option (**Appearance**), workspace action (**Import plan**, **Audit log**, **Account and privileges**, **New connection**, **Settings**), and **Query editor** tab action (**Rename query tab**, **Format SQL**, **Find**, **Find and replace**, **Go to line**, **Save query…**).
 - When a server is connected, typing two or more characters also searches databases, tables, views, sequences, procedures, functions, triggers and events on the connection in use. Choosing a database, table, view or sequence reveals it in the **Query editor**'s **Schemas** browser; choosing a routine, trigger or event opens its `SHOW CREATE` statement in a new **Query editor** tab without running it.
 
-Use **Back** and **Forward** (`⌘[` and `⌘]` on macOS, `Alt+Left` and `Alt+Right` on Windows) to step through visited places, **Server** and **Workload** views, **Topology** tabs, query tabs and open plans.
+Use **Back** and **Forward** (`⌘[` and `⌘]` on macOS, `Alt+Left` and `Alt+Right` on Windows and Linux) to step through visited places, **Server** and **Workload** views, **Topology** tabs, query tabs and open plans.
 
 ### Appearance
 
-Open **Settings** from the gear at the bottom of the sidebar (`⌘,` on macOS, `Ctrl+,` on Windows) and choose **Appearance**, or open **Search…** and type `Theme:`. Available themes are System, Light, Dark, Fire, Digital Rain, Neon Grid, Dracula, Nord, Solarized Light, Solarized Dark, Tokyo Night, Gruvbox Dark, Catppuccin Mocha, Catppuccin Latte, GitHub Light, GitHub Dark and One Dark. System follows your operating system's light or dark appearance, and your choice is saved on this computer across navigation, tables, dialogs, the **Query editor** and charts.
+Open **Settings** from the gear at the bottom of the sidebar (`⌘,` on macOS, `Ctrl+,` on Windows and Linux) and choose **Appearance**, or open **Search…** and type `Theme:`. Available themes are System, Light, Dark, Fire, Digital Rain, Neon Grid, Dracula, Nord, Solarized Light, Solarized Dark, Tokyo Night, Gruvbox Dark, Catppuccin Mocha, Catppuccin Latte, GitHub Light, GitHub Dark and One Dark. System follows your operating system's light or dark appearance, and your choice is saved on this computer across navigation, tables, dialogs, the **Query editor** and charts.
 
 Editor palettes keep readable text and selection contrast. Chart operator colors, status indicators, and **Production** (purple) and **Development** (teal) connection colors keep their meaning in every theme. Each theme card in **Settings** > **Appearance** names its palette credit; application license and inspiration credits appear in **Settings** > **About myflames** at the bottom of the **Settings** list, and full third-party notices ship in the `NOTICE` file in the repository and app bundle.
 

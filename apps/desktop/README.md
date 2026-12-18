@@ -1,18 +1,19 @@
 # myflames desktop development
 
 This launcher opens the existing React/TypeScript workspace in Electron and
-starts its own Python backend. The workspace ships only as this macOS app; there
+starts its own Python backend. The workspace ships only as this desktop app; there
 is no browser version. The launcher starts the backend (`myflames/backend.py`,
 its `ui` mode) itself.
 
-The implementation and verification target is macOS on Apple Silicon. The
+The primary macOS target is Apple Silicon. The
 `.app` bundles Electron, Python and the workspace, and opens directly from
 Finder. Releases are signed with a Developer ID and notarized; local builds are
 not. Windows x64 ships in the Microsoft Store (signed by Microsoft;
 [Build the Microsoft Store package](#build-the-microsoft-store-package)) and as
 an unsigned GitHub installer for PCs without the Store
-([Build the Windows installer](#build-the-windows-installer)); Linux is
-deferred.
+([Build the Windows installer](#build-the-windows-installer)). Linux x86_64 ships
+as `AppImage`, `.deb`, and `.rpm` packages
+([Build the Linux packages](#build-the-linux-packages)).
 The window opens at 1440 by 960 pixels and cannot be smaller than 720 by 520.
 
 Inspired by [Brendan Gregg's FlameGraph](https://github.com/brendangregg/FlameGraph)
@@ -142,7 +143,7 @@ selects tools per server as described below.
 
 A packaged app also bundles the official MySQL command-line client (`mysql` and
 `mysqldump` from the MySQL 8.4 LTS release pinned in `mysql-client.lock.json`)
-in `Contents/Resources/mysql-client` (Windows: `resources\mysql-client`), so a
+in `Contents/Resources/mysql-client` (Windows and Linux: `resources/mysql-client`), so a
 computer with no client installed can connect. `main.cjs` passes the resources
 folder to `backendEnvironment` only when packaged, which appends
 `mysql-client/bin` as the very last PATH entry and names it in
@@ -161,7 +162,8 @@ or `parsec` authentication need an installed MariaDB client.
 only) downloads the pinned archive from cdn.mysql.com into
 `build/mysql-client-cache`, refuses it unless its size and SHA-256 match the
 lock, and writes `build/mysql-client`: the two programs, exactly the shared
-libraries they load (read from their Mach-O load commands or PE import tables;
+libraries they load (read from their Mach-O load commands, ELF dynamic entries,
+or PE import tables;
 anything outside the archive and the operating system is refused), the
 archive's `LICENSE` and `README`, and `manifest.json` with every file's size,
 SHA-256 and origin. On Windows it also copies the Visual C++ runtime DLLs the
@@ -170,7 +172,7 @@ from Visual Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC*.CRT` folder
 (found with `vswhere`; pass `--vc-runtime <folder>` otherwise), so the client
 runs without the Visual C++ Redistributable installed. It runs the bundled
 `mysql --version` with nothing else on PATH when the build machine can.
-`package:mac` and `package:mac:release` run it first; the Windows workflow runs
+`package:mac`, `package:mac:release`, and `package:linux` run it first; the Windows workflow runs
 it before `package:win`. electron-builder copies the folder to `mysql-client`
 and its license to `licenses/MySQL-Client-LICENSE`.
 
@@ -194,7 +196,8 @@ automatically** on (the default), the workspace checks at start and once a day;
 folder after checking it against the release's SHA-256, and **Restart to
 update** installs it (macOS: through Squirrel.Mac, in place only while the app
 sits in an Applications folder; Windows: the installer runs silently after the
-app quits).
+app quits; Linux: an AppImage replaces itself in place, while `.deb` and `.rpm`
+installs show an update notice linking to GitHub Releases).
 
 ## Build an unsigned macOS app
 
@@ -513,3 +516,64 @@ It picks the successful push run of `Windows desktop` on master for that
 commit, downloads its `myflames-windows-x64-store` artifact into the new
 folder and checks the package against its `.sha256`, the identity above and
 the commit's version; when any check fails it deletes the download.
+
+## Build the Linux packages
+
+The `Linux desktop` workflow (`.github/workflows/linux-desktop.yml`) builds
+`myflames-<version>-linux-x64.AppImage`, `myflames-<version>-linux-x64.deb`,
+and `myflames-<version>-linux-x64.rpm` on a GitHub-hosted Ubuntu 22.04 runner
+for each pull request and push to master that touches `apps/desktop`,
+`apps/workspace`, or `myflames`, and on demand (Actions > Linux desktop > Run
+workflow). It builds the workspace UI, compiles the Python 3.14 backend inside
+a Rocky Linux 9 container (`glibc 2.34` floor) with a pinned standalone CPython
+3.14 build and `--require-hashes`, runs `npm test`, fetches the `linux-x64`
+MySQL client (cached by its SHA-256), packages with `package:linux` using the
+static type 2 AppImage runtime (`toolsets.appimage=1.0.3`, which does not need
+host `libfuse2`), runs the unpacked smoke under `xvfb-run`, installs, verifies,
+smoke-tests, and removes the `.deb`, verifies the AppImage runtime, checks that
+neither `AppRun` nor the `.desktop` entry passes `--no-sandbox`, smoke-tests
+the extracted AppImage, validates `.rpm` metadata and `Recommends`, and uploads
+all three packages, their `.sha256` files, and `linux-install-evidence.json` as
+the `myflames-linux-x64` artifact.
+
+To build on a Linux x86_64 host instead (glibc 2.34+, Python 3.14, Node.js
+22.12 or newer, `rpm` and `xvfb` installed), run from the repository root:
+
+```sh
+python3 -m venv local/desktop-build-venv
+local/desktop-build-venv/bin/python -m pip install --require-hashes -r apps/desktop/requirements-build.txt
+npm --prefix apps/workspace ci
+npm --prefix apps/workspace run build
+local/desktop-build-venv/bin/python apps/desktop/scripts/build-backend.py
+cd apps/desktop
+npm ci
+npm run package:linux
+xvfb-run -a npm run smoke -- dist/linux-unpacked
+```
+
+`package:linux` fetches the pinned `linux-x64` MySQL 8.4 LTS client
+(`mysql-8.4.13-linux-glibc2.28-x86_64-minimal.tar.xz`), copies
+`build-resources/linux/AppRun` to `build/AppRun` (mode `0755`), and runs
+`electron-builder --linux --x64 --publish never` to produce all three formats
+in `apps/desktop/dist/`.
+
+Each package contains Electron, the PyInstaller Python 3.14 backend
+(`resources/backend/myflames-backend`), the built workspace assets, the bundled
+MySQL 8.4 client (`resources/mysql-client/bin` with shared libraries in
+`lib/private`), `install-kind.cjs` (runtime detection of `appimage` vs
+`package`), the `myflames.desktop` entry (`StartupWMClass=myflames`), and the
+license files under `resources/licenses`. The custom `AppRun` launcher is used
+by the AppImage (it never passes `--no-sandbox`, and when unprivileged user
+namespaces are restricted it prints the AppArmor profile commands only for an
+accepted path, otherwise asking the user to move or rename the AppImage to a
+private folder such as `~/Applications`); `.deb` and `.rpm` include `AppRun`
+root-owned, but their desktop entries do not use it.
+The `.deb` package recommends `libsecret-tools` and `zenity`; the `.rpm`
+package recommends `libsecret` and `zenity`. Both keep electron-builder's
+default `afterInstall` hook for sandbox setup, which adds an AppArmor profile
+only where AppArmor is enabled and its parser accepts the profile. Packaged
+configuration and workspace data live in `$XDG_CONFIG_HOME/myflames-desktop`
+(default `~/.config/myflames-desktop`), unless `MYFLAMES_DESKTOP_DATA` overrides
+the data root; otherwise updates, downloaded tools and runtime files use a
+trusted absolute `$XDG_DATA_HOME/myflames-desktop`, then a trusted
+`~/.local/share/myflames-desktop`, and finally the app's data folder.

@@ -34,8 +34,10 @@ export const UpdateDialogView = lazyComponent(loadUpdateDialog, reloadUpdateDial
 
 /** What the desktop app answers about updating this copy in place. */
 /** store: this copy came from the Microsoft Store, which updates it; the
- * GitHub installer would add a second copy, so Download update is not offered. */
-export type DesktopUpdateSupport = { ok: boolean; supported: boolean; reason: string | null; ready: string | null; store?: boolean };
+ * GitHub installer would add a second copy, so Download update is not offered.
+ * releasePage: a Linux .deb or .rpm copy: the dialog opens the release page
+ * instead of saving the AppImage. */
+export type DesktopUpdateSupport = { ok: boolean; supported: boolean; reason: string | null; ready: string | null; store?: boolean; releasePage?: boolean };
 type DesktopUpdateResult = { ok: boolean; reason?: string; version?: string };
 type DesktopUpdateBridge = {
   support(): Promise<DesktopUpdateSupport>;
@@ -47,6 +49,16 @@ type DesktopUpdateBridge = {
 export function desktopUpdate(): DesktopUpdateBridge | null {
   const bridge = (window as unknown as { myflamesDesktop?: { update?: DesktopUpdateBridge } }).myflamesDesktop?.update;
   return bridge && typeof bridge.prepare === "function" ? bridge : null;
+}
+
+/** This copy's update comes from the release page only, never as a saved
+ * file: a Linux .deb or .rpm copy (releasePage), or a Linux copy whose answer
+ * failed (ok false), whose install kind is then unknown and which must never
+ * be sent the AppImage. */
+export function releasePageOnly(support: DesktopUpdateSupport | null): boolean {
+  if (!support || !desktopUpdate()) return false;
+  if (support.releasePage === true) return true;
+  return support.ok === false && /linux/i.test(typeof navigator === "undefined" ? "" : navigator.platform || "");
 }
 
 export type UpdateState = {

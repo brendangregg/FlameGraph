@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "arch": "x86_64",
+  "note": "Pinned cloud images for the Linux test lab. Every image runs cloud-init and reads the NoCloud datasource (a seed ISO labelled cidata, or an SMBIOS/kernel-command-line seed). sha256 or sha512 values were copied from the checksum file named in checksum_url (the vendor value, never computed here); verify the download against them before use. Debian publishes SHA512SUMS only, so its sha256 is null and sha512 carries the value. Ubuntu and Debian images are pinned to a dated build directory: when the vendor prunes it, update url, checksum_url and the hash together.",
+  "images": [
+    {
+      "name": "ubuntu-24.04",
+      "url": "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img",
+      "format": "qcow2",
+      "sha256": "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
+      "sha512": null,
+      "checksum_url": "https://cloud-images.ubuntu.com/releases/noble/release-20261213/SHA256SUMS",
+      "kernel": "Ubuntu GA kernel 6.8 (linux-generic); HWE 6.14 is installable. Check uname -r on the guest."
+    },
+    {
+      "name": "ubuntu-22.04",
+      "url": "https://cloud-images.ubuntu.com/releases/jammy/release-20261213/ubuntu-22.04-server-cloudimg-amd64.img",
+      "format": "qcow2",
+      "sha256": "3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143",
+      "sha512": null,
+      "checksum_url": "https://cloud-images.ubuntu.com/releases/jammy/release-20261213/SHA256SUMS",
+      "kernel": "Ubuntu GA kernel 5.15 (linux-generic); HWE 6.8 is installable. Check uname -r on the guest."
+    },
+    {
+      "name": "debian-12",
+      "url": "https://cloud.debian.org/images/cloud/bookworm/20261217-2695/debian-12-generic-amd64-20261217-2695.qcow2",
+      "format": "qcow2",
+      "sha256": null,
+      "sha512": "f06282cbd7cff52406d93e1bf205ec41c0d841bbac9664fc32044b148bb96033fff736655b5dff045f887927c41973ba7a697198af8ed6a6bca4ff38872f9ef9",
+      "checksum_url": "https://cloud.debian.org/images/cloud/bookworm/20261217-2695/SHA512SUMS",
+      "kernel": "Debian 12 kernel 6.1 (generic flavour, includes the drivers a desktop hypervisor needs; genericcloud does not). Check uname -r on the guest."
+    },
+    {
+      "name": "rocky-9",
+      "url": "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2",
+      "format": "qcow2",
+      "sha256": "4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e",
+      "sha512": null,
+      "checksum_url": "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2.CHECKSUM",
+      "kernel": "RHEL 9 kernel 5.14 series with vendor backports. Check uname -r on the guest."
+    },
+    {
+      "name": "fedora-45",
+      "url": "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+      "format": "qcow2",
+      "sha256": "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
+      "sha512": null,
+      "checksum_url": "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-45-1.4-x86_64-CHECKSUM",
+      "kernel": "Fedora 45 ships a recent upstream 6.x kernel and moves with updates. Check uname -r on the guest."
+    }
+  ]
+}

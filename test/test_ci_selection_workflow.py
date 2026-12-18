@@ -707,7 +707,7 @@ class SelectionWorkflowInvariantsTest(unittest.TestCase):
         ("workspace_yml", "shard", "1c167d825401005454dd0ee2894c77779d01c3d80250b4b9cf62aa03441abe43"),
         ("workspace_yml", "suites", "016490daba0cc1b5ccfbf08d2007848632bf763d4f2462f19cfa3b9ac9a84361"),
         ("docs_sync_yml", "header", "7a8eca786e03e53491c6836c19c5ec25d11d7a1bde08d78dec30535562ad25c9"),
-        ("docs_sync_yml", "changelog", "12b76b6267739034c9c6538c68297f955efcb97a7d4aa47f142d4dee767c9071"),
+        ("docs_sync_yml", "changelog", "3dba7278d63696b5dc175b9c36032086d6c1800fc65e37a97e5747ee6ef974e9"),
         ("integration_yml", "header", "49443cd00cb5fda688d89af4e343a48d53d998749f5a749b873066480a4ae2b5"),
         ("integration_yml", "integration", "f9e5cae5060779f7af9d6ad4c639eec521bdc680c7409de40cf8b58a0a68c34b"),
     )

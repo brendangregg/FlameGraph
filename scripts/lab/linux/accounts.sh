@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# scripts/lab/linux/accounts.sh
+#
+# Lab accounts for a Linux guest, in the style of scripts/remote-lab.sh:
+#   ops      key-only SSH; passwordless sudo ONLY for `systemctl restart|start|stop
+#            <unit>` (and `start --no-block <unit>`) of the units given with --unit,
+#            and for the absolute path of bpftrace when it is installed
+#   nosudo   key-only SSH; no sudo at all
+#   tester   (only with --tester) desktop user for the auto-login session; key-only
+#            SSH, no sudo
+# All of them get the authorized key of the user "lab" (the cloud-init user).
+# Password logins stay off for every account. Rerun safe.
+#
+# Usage: accounts.sh [--unit NAME]... [--tester]
+set -euo pipefail
+
+# shellcheck source=lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+UNITS=()
+WITH_TESTER=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --unit) [ $# -ge 2 ] || die "--unit needs a value"; UNITS+=("$2"); shift 2 ;;
+    --tester) WITH_TESTER=1; shift ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+for u in ${UNITS[@]+"${UNITS[@]}"}; do
+  case "$u" in ''|*[!A-Za-z0-9_.@-]*) die "invalid unit name: $u" ;; esac
+done
+
+detect_os
+AUTH_KEYS="$(lab_authorized_keys)" || die "no authorized_keys for user ${LAB_KEY_USER:-lab}; boot the guest with cloud-init/user-data.tmpl first"
+
+ensure_user() {
+  local name="$1"
+  if ! id "$name" > /dev/null 2>&1; then
+    $SUDO useradd -m -s /bin/bash "$name"
+  fi
+  # "*" blocks password logins but, unlike "!", does not make sshd treat the account as locked.
+  $SUDO usermod -p '*' "$name"
+  # Neither account may sit in a group that grants sudo.
+  local g
+  for g in sudo wheel admin; do
+    if getent group "$g" > /dev/null 2>&1 && id -nG "$name" | tr ' ' '\n' | grep -Fxq "$g"; then
+      $SUDO gpasswd -d "$name" "$g" > /dev/null
+    fi
+  done
+  local home
+  home="$(getent passwd "$name" | cut -d: -f6)"
+  $SUDO install -d -m 0700 -o "$name" -g "$name" "$home/.ssh"
+  $SUDO install -m 0600 -o "$name" -g "$name" "$AUTH_KEYS" "$home/.ssh/authorized_keys"
+}
+
+ensure_ssh_key_only() {
+  local sshd_bin
+  sshd_bin="$(command -v sshd || true)"; [ -n "$sshd_bin" ] || sshd_bin=/usr/sbin/sshd
+  $SUDO install -d -m 0755 /etc/ssh/sshd_config.d
+  if ! $SUDO grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config; then
+    # Older images do not include the drop-in directory; put the include first so our values win.
+    $SUDO sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+  fi
+  printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' \
+    | write_root_file 0644 /etc/ssh/sshd_config.d/10-lab.conf
+  $SUDO "$sshd_bin" -t || die "sshd configuration is invalid after the lab drop-in"
+  $SUDO systemctl reload sshd 2>/dev/null || $SUDO systemctl reload ssh 2>/dev/null || log "warning: could not reload sshd"
+}
+
+install_sudoers() {
+  local file=/etc/sudoers.d/ops systemctl_bin bpf_bin rules="" u tmp
+  systemctl_bin="$(command -v systemctl)" || die "systemctl not found"
+  systemctl_bin="$(readlink -f "$systemctl_bin")"
+  for u in ${UNITS[@]+"${UNITS[@]}"}; do
+    rules+="${rules:+, }$systemctl_bin restart $u, $systemctl_bin start $u, $systemctl_bin stop $u, $systemctl_bin start --no-block $u"
+  done
+  if bpf_bin="$(command -v bpftrace 2>/dev/null)"; then
+    bpf_bin="$(readlink -f "$bpf_bin")"
+    rules+="${rules:+, }$bpf_bin"
+  else
+    log "warning: bpftrace is not installed, ops gets no bpftrace rule (run tools.sh first)"
+  fi
+  if [ -z "$rules" ]; then
+    $SUDO rm -f "$file"
+    log "ops has no sudo rules (no --unit and no bpftrace)"
+    return 0
+  fi
+  tmp="$(mktemp)"
+  printf 'ops ALL=(root) NOPASSWD: %s\n' "$rules" > "$tmp"
+  $SUDO visudo -cf "$tmp" > /dev/null || { rm -f "$tmp"; die "generated sudoers failed visudo"; }
+  $SUDO install -m 0440 -o root -g root "$tmp" "$file"
+  rm -f "$tmp"
+  $SUDO visudo -cf "$file" > /dev/null || die "$file failed visudo after install"
+}
+
+ensure_user ops
+ensure_user nosudo
+if [ "$WITH_TESTER" -eq 1 ]; then ensure_user tester; fi
+ensure_ssh_key_only
+install_sudoers
+
+# A nosudo account must stay unable to use sudo (it has no sudoers entry and no sudo group).
+if $SUDO su -s /bin/sh -c 'sudo -n true' nosudo < /dev/null > /dev/null 2>&1; then
+  die "nosudo unexpectedly has sudo access"
+fi
+log "accounts ready: ops (sudo for ${UNITS[*]:-no units} and bpftrace), nosudo (no sudo)$([ "$WITH_TESTER" -eq 1 ] && echo ', tester')"

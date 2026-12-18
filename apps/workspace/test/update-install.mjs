@@ -17,6 +17,7 @@ process.env.MYFLAMES_TEST_UPDATE = "99.0.0";
 let statusMock = null; // {status, body} or () => it, for /api/app/update/status
 let checkMock = null;  // {status, body} for /api/app/update/check
 let stageMock = null;  // {status, body} for /api/app/update/stage
+let downloadMock = null; // {status, body} for /api/app/update/download
 let saveFails = false; // session saves refused: the workspace then holds unsaved changes
 const h = await open("/api/unused-update-install-test", "update-install", {
   "/api/session/save": (body, request) => {
@@ -37,6 +38,11 @@ const h = await open("/api/unused-update-install-test", "update-install", {
   },
   "/api/app/update/stage": (body, request) => {
     if (stageMock) return stageMock;
+    request.continue();
+    return null;
+  },
+  "/api/app/update/download": (body, request) => {
+    if (downloadMock) return downloadMock;
     request.continue();
     return null;
   },
@@ -283,6 +289,9 @@ try {
       return origSetInterval(fn, ms, ...args);
     };
     window.__bridgeCalls = [];
+    // A Linux client, for the copies whose install kind decides the update path.
+    const platform = read("__navigatorPlatform", null);
+    if (platform) Object.defineProperty(Navigator.prototype, "platform", { get: () => platform, configurable: true });
     window.myflamesDesktop = {
       pathForFile: (file) => file,
       update: {
@@ -439,6 +448,71 @@ try {
   await page.screenshot({ path: path.join(shots, "update-install-dialog-unsupported-light-1440.png") });
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector("dialog.update-dialog"));
+
+  // C5b. A Linux .deb or .rpm copy: the new package comes from the release
+  // page. The dialog gives the reason only and its one action opens the
+  // release page: it never downloads the AppImage (asset_url is null).
+  const packageReason = "Installed from a .deb or .rpm package: download the new version from https://github.com/vgrippa/myflames/releases/latest";
+  await page.evaluate((reason) => {
+    localStorage.setItem("__bridgeSupport", JSON.stringify({ ok: true, supported: false, store: false, releasePage: true,
+      reason, ready: null }));
+  }, packageReason);
+  downloadMock = { status: 200, body: { status: "release_page", message: "Opened release page: https://github.com/vgrippa/myflames/releases",
+    html_url: "https://github.com/vgrippa/myflames/releases" } };
+  await page.reload({ waitUntil: "networkidle0" });
+  await page.waitForSelector(".sidebar .brand-group button.update-badge[data-phase=available]");
+  await page.click(".sidebar .brand-group .update-badge");
+  await page.waitForSelector("dialog.update-dialog[open]");
+  await page.waitForSelector("dialog.update-dialog p.update-in-place-hint");
+  assert.equal(await page.$eval("dialog.update-dialog p.update-in-place-hint", (e) => e.textContent), packageReason,
+    "no sentence about saving an installer for a package copy");
+  const packageButtons = await dialogButtons();
+  assert.ok(packageButtons.includes("Open download page"), `Open download page offered: ${packageButtons}`);
+  assert.ok(!packageButtons.includes("Download update") && !packageButtons.includes("Update"), `no download or Update: ${packageButtons}`);
+  const packageDownloadsBefore = countPath("/api/app/update/download");
+  await page.locator("dialog.update-dialog .dialog-actions button ::-p-text(Open download page)").click();
+  await waitFor(() => countPath("/api/app/update/download") === packageDownloadsBefore + 1, "the release page request");
+  const packageRequest = state.other.filter((r) => r.path === "/api/app/update/download").at(-1);
+  assert.equal(packageRequest.body.asset_url, null, "a package copy never asks for the AppImage");
+  assert.equal(packageRequest.body.release_url, "https://github.com/vgrippa/myflames/releases");
+  await page.waitForSelector("dialog.update-dialog .update-download-result");
+  await page.screenshot({ path: path.join(shots, "update-install-dialog-package-light-1440.png") });
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("dialog.update-dialog"));
+  downloadMock = null;
+  // Settings names the next step Details…, as for a Store copy.
+  await openSettings({ allowDisabled: true });
+  await page.waitForSelector(".settings-page .settings-update-status .update-check-download");
+  assert.equal(await page.$eval(".settings-page .settings-update-status .update-check-download", (e) => e.textContent.trim()), "Details…");
+  await closeSettings();
+  // C5c. A Linux copy whose support answer failed: its install kind is
+  // unknown, so it gets the release page too, never the AppImage.
+  await page.evaluate(() => {
+    localStorage.setItem("__navigatorPlatform", JSON.stringify("Linux x86_64"));
+    localStorage.setItem("__bridgeSupportMode", JSON.stringify("reject"));
+  });
+  downloadMock = { status: 200, body: { status: "release_page", message: "Opened release page: https://github.com/vgrippa/myflames/releases",
+    html_url: "https://github.com/vgrippa/myflames/releases" } };
+  await page.reload({ waitUntil: "networkidle0" });
+  await page.waitForSelector(".sidebar .brand-group button.update-badge[data-phase=available]");
+  await page.click(".sidebar .brand-group .update-badge");
+  await page.waitForSelector("dialog.update-dialog[open]");
+  await page.waitForFunction(() => [...document.querySelectorAll("dialog.update-dialog .dialog-actions button")]
+    .some((b) => b.textContent.trim() === "Open download page"));
+  const unknownLinuxButtons = await dialogButtons();
+  assert.ok(!unknownLinuxButtons.includes("Download update"), `no Download update: ${unknownLinuxButtons}`);
+  const unknownDownloadsBefore = countPath("/api/app/update/download");
+  await page.locator("dialog.update-dialog .dialog-actions button ::-p-text(Open download page)").click();
+  await waitFor(() => countPath("/api/app/update/download") === unknownDownloadsBefore + 1, "the release page request");
+  assert.equal(state.other.filter((r) => r.path === "/api/app/update/download").at(-1).body.asset_url, null,
+    "an unknown Linux copy never asks for the AppImage");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("dialog.update-dialog"));
+  downloadMock = null;
+  await page.evaluate(() => {
+    localStorage.removeItem("__navigatorPlatform");
+    localStorage.removeItem("__bridgeSupportMode");
+  });
 
   // C6. A Microsoft Store copy: the Store updates it, so the dialog gives the
   // reason only and offers neither Update nor Download update (the GitHub

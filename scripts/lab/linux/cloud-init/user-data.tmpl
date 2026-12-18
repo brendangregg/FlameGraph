@@ -1,0 +1,38 @@
+#cloud-config
+# NoCloud user-data for a myflames Linux lab guest. Render it by replacing
+# @@HOSTNAME@@ and @@SSH_PUBKEY@@ (one public key line, e.g. the contents of
+# id_ed25519.pub), then put the result in the seed as "user-data" next to a
+# "meta-data" file that holds "instance-id: <unique id>" and
+# "local-hostname: <same hostname>". The network is plain DHCP.
+hostname: @@HOSTNAME@@
+fqdn: @@HOSTNAME@@
+manage_etc_hosts: true
+
+users:
+  - name: lab
+    gecos: myflames lab
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - @@SSH_PUBKEY@@
+
+ssh_pwauth: false
+disable_root: true
+
+# No package work at first boot: provision.sh installs what each role needs.
+package_update: false
+package_upgrade: false
+package_reboot_if_required: false
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-lab.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+
+runcmd:
+  - [ sh, -c, "systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || true" ]

@@ -44,7 +44,7 @@ REQUEST_TIMEOUT = 15.0
 CHUNK = 65536
 SIGNING_KEY = 'BCA43417C3B485DD128EC6D4B7B3B788A8D3785C'
 DOWNLOAD_PREFIX = 'https://cdn.mysql.com/Downloads/MySQL-Shell/'
-PLATFORMS = ('darwin-arm64', 'darwin-x64', 'win32-x64')
+PLATFORMS = ('darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64')
 VC_RUNTIME = ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 _ACTIVE = ('downloading', 'verifying', 'installing')
 _LOCK = threading.RLock()
@@ -114,6 +114,7 @@ def validate_lock(lock):
             suffix = '.zip' if key == 'win32-x64' else '.tar.gz'
             ending = {'darwin-arm64': r'macos[0-9]+-arm64',
                       'darwin-x64': r'macos[0-9]+-x86-64bit',
+                      'linux-x64': r'linux-glibc[0-9]+(?:\.[0-9]+)*-x86-64bit',
                       'win32-x64': r'windows-x86-64bit'}[key]
             if (not re.fullmatch('mysql-shell-' + re.escape(version) + '-' + ending, entry['root'])
                     or entry['url'] != DOWNLOAD_PREFIX + entry['root'] + suffix):
@@ -136,6 +137,8 @@ def host_platform():
     if sys.platform == 'darwin':
         return {'arm64': 'darwin-arm64', 'aarch64': 'darwin-arm64',
                 'x86_64': 'darwin-x64', 'amd64': 'darwin-x64'}.get(machine)
+    if sys.platform.startswith('linux') and machine in ('x86_64', 'amd64'):
+        return 'linux-x64'
     if sys.platform == 'win32' and machine in ('amd64', 'x86_64', 'x64'):
         return 'win32-x64'
     return None
@@ -706,6 +709,15 @@ def _check_binary(binary, key):
                     raise Refused('The MySQL Shell archive contains an invalid Windows library.')
                 _check_pe(path)
         return
+    if key == 'linux-x64':
+        with open(connector.extended_path(binary), 'rb') as handle:
+            header = handle.read(64)
+        if len(header) < 64 or header[:4] != b'\x7fELF' or header[4:7] != b'\x02\x01\x01':
+            raise Refused('The MySQL Shell program does not match this computer’s processor.')
+        e_type, e_machine = struct.unpack_from('<HH', header, 16)
+        if e_type not in (2, 3) or e_machine != 0x3e:
+            raise Refused('The MySQL Shell program does not match this computer’s processor.')
+        return
     with open(connector.extended_path(binary), 'rb') as handle:
         header = handle.read(32)
     expected = 0x0100000c if key == 'darwin-arm64' else 0x01000007
@@ -1077,7 +1089,7 @@ def _installed_bin_dir(workspace_directory, cache=False):
 def status(workspace_directory=None):
     """Read-only status for a future authenticated endpoint; never starts a job."""
     key = host_platform()
-    reason = None if key else 'MySQL Shell downloads are available for macOS arm64, macOS x64 and Windows x64.'
+    reason = None if key else 'MySQL Shell downloads are available for macOS arm64, macOS x64, Linux x64 and Windows x64.'
     pinned = None
     try:
         lock = load_lock()

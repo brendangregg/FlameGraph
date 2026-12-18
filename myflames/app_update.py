@@ -50,9 +50,12 @@ _WORKER = None  # (thread, outcome, deadline) of the latest check's read
 _STAGING = None  # app-update-stage-1.0, protected by _LOCK
 _STAGE_WORKER = None
 _VERSION_REGEX = r'^(?:v)?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(.+))?$'
+# The release files an install replaces itself with: the macOS zip, the
+# Windows installer and the Linux AppImage (myflames-X.Y.Z-linux-x64.AppImage).
+# A .deb or .rpm install never updates in place (desktop/updater.cjs).
 _UPDATE_ASSET_REGEX = re.compile(
-    r'myflames-([0-9]+\.[0-9]+\.[0-9]+)-(macos|windows)-'
-    r'(arm64|x64|universal)(-setup)?\.(zip|exe)', re.IGNORECASE)
+    r'myflames-([0-9]+\.[0-9]+\.[0-9]+)-(macos|windows|linux)-'
+    r'(arm64|x64|universal)(-setup)?\.(zip|exe|AppImage)', re.IGNORECASE)
 
 
 def parse_version_tuple(version_str):
@@ -83,7 +86,7 @@ def match_asset_for_platform(assets, platform, machine):
         extensions = (".dmg", ".zip", ".tar.gz")
     elif platform.startswith("linux"):
         systems = ("linux",)
-        extensions = (".tar.gz", ".zip")
+        extensions = (".appimage", ".tar.gz", ".zip")
     elif platform in ("win32", "cygwin"):
         systems = ("win", "windows")
         extensions = (".exe", ".zip")
@@ -121,7 +124,10 @@ def _valid_update_name(name, version, platform):
     system, extension = match.group(2).lower(), match.group(5).lower()
     return ((platform == "darwin" and system == "macos" and extension == "zip")
             or (platform == "win32" and system == "windows" and extension == "exe"
-                and match.group(4) is not None))
+                and match.group(4) is not None)
+            # Linux: only the x64 AppImage replaces itself; .deb and .rpm never match.
+            or (platform == "linux" and system == "linux" and extension == "appimage"
+                and match.group(3).lower() == "x64" and match.group(4) is None))
 
 
 def _update_asset(assets, platform, machine, version, tag=None):
@@ -225,7 +231,8 @@ def check_for_updates(force=False):
     if test_override:
         plat, _ = detect_system_target()
         update_name = ("myflames-%s-macos-arm64.zip" % test_override if plat == "darwin" else
-                       "myflames-%s-windows-x64-setup.exe" % test_override if plat == "win32" else None)
+                       "myflames-%s-windows-x64-setup.exe" % test_override if plat == "win32" else
+                       "myflames-%s-linux-x64.AppImage" % test_override if plat == "linux" else None)
         update_url = (GITHUB_RELEASES_URL + "/download/v%s/%s" % (test_override, update_name)
                       if update_name else None)
         simulated = {
@@ -649,15 +656,23 @@ def _owned_update_file(name):
             or (name.startswith(".myflames-stage-") and name.endswith(".part")))
 
 
-def _open_regular(path):
-    """Open a regular file without following a symlink or blocking on a FIFO."""
+def _open_regular(path, owned=True):
+    """Open a regular file without following a symlink or blocking on a FIFO.
+
+    On macOS and Linux a file this app staged must belong to this user and have
+    no group or world write (the app writes it with mkstemp, mode 0600, under
+    any umask); `owned=False` skips that check for the test-only source file,
+    which the app did not write."""
     if not stat.S_ISREG(os.lstat(str(path)).st_mode):
         raise ValueError("Expected a regular update file.")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError("Expected a regular update file.")
+        if owned and hasattr(os, "geteuid") and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+            raise ValueError("The staged update file is not private to this user.")
         return os.fdopen(fd, "rb")
     except Exception:
         os.close(fd)
@@ -755,7 +770,7 @@ def _stage_into(result, directory, expected_size, test_file):
         if test_file:
             if not os.path.isabs(test_file):
                 raise _DownloadError("The test update must be an absolute regular file.")
-            source = _open_regular(test_file)
+            source = _open_regular(test_file, owned=False)
             expected_size = os.fstat(source.fileno()).st_size
             expected_digest = None
         else:
@@ -888,14 +903,16 @@ def _mark_downloaded_from_internet(path, source_url, platform=None, runner=None)
 
 
 def _desktop_shell_opens_links():
-    """True on Windows under the desktop app: the packaged (frozen) backend,
-    which ships only inside it, or a development backend the desktop started
-    (MYFLAMES_DESKTOP_PARENT, set by main.cjs for every launch). webbrowser.open
-    runs os.startfile in this process, so a browser it starts would inherit
-    the backend's isolated USERPROFILE; the update dialog shows html_url as a
-    link instead, which the desktop shell opens with the real environment.
-    This holds whatever the real profile is, a network share included."""
-    if sys.platform != "win32":
+    """True on Windows and Linux under the desktop app: the packaged (frozen)
+    backend, which ships only inside it, or a development backend the desktop
+    started (MYFLAMES_DESKTOP_PARENT, set by main.cjs for every launch).
+    webbrowser.open would start the browser from this process, so it would
+    inherit the backend's isolated USERPROFILE or HOME; on Linux the backend
+    also has no DISPLAY or WAYLAND_DISPLAY (backend.cjs), so nothing would
+    open. The update dialog shows html_url as a link instead, which the
+    desktop shell opens with the real environment. This holds whatever the
+    real profile is, a network share included."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return False
     # The marker alone is not enough: the packaged entry
     # (apps/desktop/scripts/backend-entry.py) pops it before main() runs.
@@ -944,7 +961,7 @@ def download_binary_update(asset_url=None, release_url=None):
     if not filename or len(filename) > 100 or any(c in filename for c in '\\/:*?"<>|'):
         filename = "myflames-update.zip"
 
-    temporary = None
+    temporary, held = None, None
     deadline = time.monotonic() + DOWNLOAD_DEADLINE
     watchdog = Watchdog(deadline)
     try:
@@ -970,6 +987,21 @@ def download_binary_update(asset_url=None, release_url=None):
                         raise ValueError("Update binary exceeded 200 MiB limit.")
                     out.write(chunk)
                     digest.update(chunk)
+                out.flush()
+                # An AppImage runs only when executable: a copy that matched its
+                # published checksum is saved for this user to start (owner
+                # only). The mode is set on the descriptor written, never
+                # through the path, which another user of a shared folder
+                # could replace with a link. A copy rejected below is removed.
+                if (os.name == "posix" and filename.endswith(".AppImage") and expected_digest is not None
+                        and digest.hexdigest() == expected_digest):
+                    os.fchmod(out.fileno(), 0o700)
+                written = os.fstat(out.fileno())
+                if os.name == "posix":
+                    # Held open until the published name is checked, so the
+                    # verified file's inode cannot be freed and reused by a
+                    # file another user puts in its place.
+                    held = os.dup(out.fileno())
             # A watchdog shutdown may look like a clean EOF without a
             # Content-Length. Never publish a response cut at the deadline.
             if watchdog.expired or time.monotonic() >= deadline:
@@ -993,17 +1025,36 @@ def download_binary_update(asset_url=None, release_url=None):
             raise socket.timeout("The update download took too long.")
         if filename.endswith(".tar.gz"):
             stem, extension = filename[:-7], ".tar.gz"
+        if os.name == "posix":
+            # Publish only the file written above: the temporary name must
+            # still be that plain file, not a link or another file put there.
+            current = os.lstat(temporary)
+            if (not stat.S_ISREG(current.st_mode) or current.st_ino != written.st_ino
+                    or current.st_dev != written.st_dev):
+                raise ValueError("The download changed while it was saved.")
         dest_file = downloads_dir / filename
         index = 0
         while True:
             try:
                 # A hard link publishes the completed file atomically and
                 # refuses existing files, including symlinks and racing writers.
-                os.link(temporary, str(dest_file))
+                # Never follow a link put in its place after the check above.
+                if os.link in os.supports_follow_symlinks:
+                    os.link(temporary, str(dest_file), follow_symlinks=False)
+                else:
+                    os.link(temporary, str(dest_file))
                 break
             except FileExistsError:
                 index += 1
                 dest_file = downloads_dir / ("%s (%d)%s" % (stem, index, extension))
+        if os.name == "posix":
+            # The published name must be the verified file itself: a swap
+            # between the check and the link is taken back, never shown.
+            published = os.lstat(str(dest_file))
+            if (not stat.S_ISREG(published.st_mode) or published.st_ino != written.st_ino
+                    or published.st_dev != written.st_dev):
+                os.unlink(str(dest_file))
+                raise ValueError("The download changed while it was saved.")
         _mark_downloaded_from_internet(str(dest_file), asset_url)
         return {
             "status": "downloaded",
@@ -1028,5 +1079,7 @@ def download_binary_update(asset_url=None, release_url=None):
         }
     finally:
         watchdog.stop()
+        if held is not None:
+            os.close(held)
         if temporary is not None:
             os.unlink(temporary)
