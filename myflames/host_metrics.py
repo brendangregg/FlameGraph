@@ -1417,8 +1417,8 @@ _BPFTRACE_VERSION_RE = re.compile(
 _SUDO_MATCHING_HDR = re.compile(r'^Matching Defaults entries for \S+ on \S+:\Z')
 _SUDO_CMD_DEFAULTS_HDR = re.compile(r'^Runas and Command-specific defaults for \S+(?: on \S+)?:\Z')
 _SUDO_USER_CMNDS_HDR = re.compile(r'^User \S+ may run the following commands on \S+:\Z')
-_SUDO_DEFAULTS_CMD_RE = re.compile(r'^Defaults!(\S+(?:,\s*\S+)*)\s+(.+)\Z')
-_SUDO_DEFAULTS_RUNAS_RE = re.compile(r'^Defaults>\S+(?:,\s*\S+)*\s+(.+)\Z')
+_SUDO_DEFAULTS_CMD_RE = re.compile(r'^Defaults!([^\s,]+(?:,\s*[^\s,]+)*)\s+(.+)\Z')
+_SUDO_DEFAULTS_RUNAS_RE = re.compile(r'^Defaults>[^\s,]+(?:,\s*[^\s,]+)*\s+(.+)\Z')
 _SUDO_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 
 
@@ -1514,7 +1514,7 @@ def _extract_env_keep_names(value, allowed_exact):
 
 
 def _parse_sudo_env_keep(output, path, required_names):
-    """Parse only the 'Runas and Command-specific defaults' section of `sudo -n -l`."""
+    """Conservatively parse applicable Defaults in a `sudo -n -l` listing."""
     from . import galera_host
     if not required_names:
         return 'not_needed'
@@ -1528,6 +1528,7 @@ def _parse_sudo_env_keep(output, path, required_names):
     saw_listing = False
     saw_cmd_defaults = False
     cmd_entries = []
+    matching_lines = []
 
     def enter_header(line):
         nonlocal section, saw_listing, saw_cmd_defaults
@@ -1560,7 +1561,9 @@ def _parse_sudo_env_keep(output, path, required_names):
                 return 'unknown'
             continue
         if line[0] in (' ', '\t'):
-            if section == 'cmd_defaults':
+            if section == 'matching':
+                matching_lines.append(line.strip())
+            elif section == 'cmd_defaults':
                 stripped = line.strip()
                 if not stripped:
                     continue
@@ -1576,6 +1579,15 @@ def _parse_sudo_env_keep(output, path, required_names):
 
     if not saw_listing:
         return 'unknown'
+    def unsafe_environment(settings):
+        return any((name == 'env_reset' and op == '!') or
+                   (name == 'env_delete' and op in ('=', '+='))
+                   for name, op, _ in settings)
+
+    if matching_lines:
+        settings = _parse_defaults_settings(' '.join(matching_lines))
+        if settings is None or unsafe_environment(settings):
+            return 'unknown'
     if not saw_cmd_defaults or not cmd_entries:
         return 'missing'
 
@@ -1589,7 +1601,7 @@ def _parse_sudo_env_keep(output, path, required_names):
             settings = _parse_defaults_settings(match.group(1))
             if settings is None:
                 return 'unknown'
-            if any(name == 'env_keep' and op in ('!', '=', '-=') for name, op, _ in settings):
+            if unsafe_environment(settings) or any(name == 'env_keep' and op in ('!', '=', '-=') for name, op, _ in settings):
                 ambiguous = True
             continue
         if not entry.startswith('Defaults!'):
@@ -1605,9 +1617,11 @@ def _parse_sudo_env_keep(output, path, required_names):
             not t.startswith('/') or t.endswith('/') or any(c in t for c in '*?[]!')
             for t in targets
         )
-        if has_alias and any(name in ('env_keep', 'env_reset') for name, _, _ in settings):
+        if has_alias and any(name in ('env_keep', 'env_reset', 'env_delete') for name, _, _ in settings):
             ambiguous = True
         if path in targets:
+            if unsafe_environment(settings):
+                ambiguous = True
             for name, op, value in settings:
                 if name != 'env_keep':
                     continue

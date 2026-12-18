@@ -323,16 +323,28 @@ def _readiness_dict(target, proof, ebpf, checked_at):
             'checked_at': checked_at}
 
 
+def _restore_bpftrace_facts(redacted, original):
+    """Restore only validated capability facts after redacting display text."""
+    from . import host_metrics
+    raw = original.get('bpftrace') or {}
+    view = redacted.get('bpftrace') or {}
+    version = raw.get('version')
+    path = raw.get('path')
+    if isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version):
+        view['version'] = version
+    if isinstance(path, str) and path in getattr(host_metrics, 'BPFTRACE_PATHS', ()):
+        view['path'] = path
+
+
 def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
     from . import host_metrics
     all_secrets = _secrets_tuple(extra_secrets) + _secrets_tuple(secret)
     proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret), hide=all_secrets),
                           all_secrets)
     _current(workspace, target)
-    ebpf = _redact_value(
-        host_metrics.readiness(remote, _runner(workspace, target, secret), user=target['ssh'].get('user')),
-        all_secrets,
-    )
+    raw_ebpf = host_metrics.readiness(remote, _runner(workspace, target, secret), user=target['ssh'].get('user'))
+    ebpf = _redact_value(raw_ebpf, all_secrets)
+    _restore_bpftrace_facts(ebpf, raw_ebpf)
     root = target['ssh'].get('user') == 'root'
     ebpf['root_login'] = root
     checked_at = _iso()
@@ -341,7 +353,9 @@ def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
             'proof': copy.deepcopy(proof), 'link_core': copy.deepcopy(target['link_core']),
             'trust': copy.deepcopy(target['trust']), 'identity': target['identity'],
             'ebpf': copy.deepcopy(ebpf), 'checked_at': checked_at}
-    return _redact_value(_readiness_dict(target, proof, ebpf, checked_at), all_secrets)
+    ready = _redact_value(_readiness_dict(target, proof, ebpf, checked_at), all_secrets)
+    _restore_bpftrace_facts(ready['ebpf'], raw_ebpf)
+    return ready
 
 
 def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
@@ -397,7 +411,11 @@ def readiness(payload, workspace):
                 known.append(secret)
             with _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
                 ready = _readiness(workspace, target, remote, conn, secret, known)
-            return _redact_value(ready, known)
+            shown = _redact_value(ready, known)
+            if isinstance(shown.get('ebpf'), dict) and isinstance(ready.get('ebpf'), dict):
+                # The version and path _readiness restored were validated there.
+                _restore_bpftrace_facts(shown['ebpf'], ready['ebpf'])
+            return shown
     except remote_actions.RemoteActionRefusal as exc:
         return {'state': exc.code, 'reason': _redact_text(str(exc), known), 'proof': None, 'ssh': None,
                 'ebpf': None, 'busy_until': None, 'catalog': []}
