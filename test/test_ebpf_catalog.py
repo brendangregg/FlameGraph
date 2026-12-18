@@ -243,41 +243,54 @@ class TestEbpfProgramGeneration(unittest.TestCase):
 
     def test_probe_spelling_and_syntax_per_version(self):
         # 0.14: kfunc:NAME / kretfunc:NAME, args->, delete(@m[k])
-        p_014 = ebpf_catalog.program("fsync_by_file", None, "0.14.0", 9001)
-        self.assertIn("kfunc:vfs_fsync_range", p_014)
-        self.assertIn("kretfunc:vfs_fsync_range", p_014)
+        p_014 = ebpf_catalog.program("slow_fs_ops", None, "0.14.0", 9001)
+        self.assertIn("kfunc:vfs_read", p_014)
+        self.assertIn("kretfunc:vfs_read", p_014)
         self.assertNotIn("vmlinux:", p_014)
         self.assertNotIn("fentry:", p_014)
-        self.assertIn("args->file->f_path.dentry->d_name.name", p_014)
-        self.assertIn("delete(@ts[tid]);", p_014)
+        self.assertIn("$file = args->file;", p_014)
+        self.assertIn("$d = $file->f_path.dentry;", p_014)
+        self.assertIn("delete(@ts_r[tid]);", p_014)
 
         # 0.17: kfunc:vmlinux:NAME / kretfunc:vmlinux:NAME, args->, delete(@m[k])
-        p_017 = ebpf_catalog.program("fsync_by_file", None, "0.17.0", 9001)
-        self.assertIn("kfunc:vmlinux:vfs_fsync_range", p_017)
-        self.assertIn("kretfunc:vmlinux:vfs_fsync_range", p_017)
-        self.assertIn("args->file->f_path.dentry->d_name.name", p_017)
-        self.assertIn("delete(@ts[tid]);", p_017)
+        p_017 = ebpf_catalog.program("slow_fs_ops", None, "0.17.0", 9001)
+        self.assertIn("kfunc:vmlinux:vfs_read", p_017)
+        self.assertIn("kretfunc:vmlinux:vfs_read", p_017)
+        self.assertIn("$file = args->file;", p_017)
+        self.assertIn("delete(@ts_r[tid]);", p_017)
 
         # 0.20: kfunc:vmlinux:NAME, args., delete(@m[k])
-        p_020 = ebpf_catalog.program("fsync_by_file", None, "0.20.2", 9001)
-        self.assertIn("kfunc:vmlinux:vfs_fsync_range", p_020)
-        self.assertIn("kretfunc:vmlinux:vfs_fsync_range", p_020)
-        self.assertIn("args.file->f_path.dentry->d_name.name", p_020)
-        self.assertIn("delete(@ts[tid]);", p_020)
+        p_020 = ebpf_catalog.program("slow_fs_ops", None, "0.20.2", 9001)
+        self.assertIn("kfunc:vmlinux:vfs_read", p_020)
+        self.assertIn("kretfunc:vmlinux:vfs_read", p_020)
+        self.assertIn("$file = args.file;", p_020)
+        self.assertIn("$d = $file->f_path.dentry;", p_020)
+        self.assertIn("delete(@ts_r[tid]);", p_020)
 
         # 0.26: fentry:vmlinux:NAME / fexit:vmlinux:NAME, args., '.', delete(@m, k)
-        p_026 = ebpf_catalog.program("fsync_by_file", None, "0.26.0", 9001)
-        self.assertIn("fentry:vmlinux:vfs_fsync_range", p_026)
-        self.assertIn("fexit:vmlinux:vfs_fsync_range", p_026)
+        p_026 = ebpf_catalog.program("slow_fs_ops", None, "0.26.0", 9001)
+        self.assertIn("fentry:vmlinux:vfs_read", p_026)
+        self.assertIn("fexit:vmlinux:vfs_read", p_026)
         self.assertNotIn("kfunc:", p_026)
-        self.assertIn("args.file.f_path.dentry.d_name.name", p_026)
-        self.assertIn("delete(@ts, tid);", p_026)
+        self.assertIn("$file = args.file;", p_026)
+        self.assertIn("$d = $file.f_path.dentry;", p_026)
+        self.assertIn("delete(@ts_r, tid);", p_026)
+
+        # fsync_by_file uses fsync/fdatasync syscall tracepoints and fd BTF walk.
+        f_014 = ebpf_catalog.program("fsync_by_file", None, "0.14.0", 9001)
+        self.assertIn("tracepoint:syscalls:sys_enter_fsync", f_014)
+        self.assertIn("tracepoint:syscalls:sys_enter_fdatasync", f_014)
+        self.assertIn("args->fd", f_014)
+        self.assertIn("delete(@ts[tid]);", f_014)
+        f_026 = ebpf_catalog.program("fsync_by_file", None, "0.26.0", 9001)
+        self.assertIn("args.fd", f_026)
+        self.assertIn("delete(@ts, tid);", f_026)
 
         # Multi-key delete on 0.26 wraps tuple key in parens.
         b_026 = ebpf_catalog.program("block_io_latency", None, "0.26.0", 9001)
-        self.assertIn("delete(@rq_ts, (args.dev, args.sector));", b_026)
+        self.assertIn("delete(@rq_ts, ($dev, $sec));", b_026)
         b_014 = ebpf_catalog.program("block_io_latency", None, "0.14.0", 9001)
-        self.assertIn("delete(@rq_ts[args->dev, args->sector]);", b_014)
+        self.assertIn("delete(@rq_ts[$dev, $sec]);", b_014)
 
         # slow_fs_ops embeds validated min_ms * 1000 and kfunc/fentry.
         s_026 = ebpf_catalog.program("slow_fs_ops", {"seconds": 20, "min_ms": 25}, "0.26.0", 77)
@@ -591,14 +604,14 @@ class TestEbpfParse(unittest.TestCase):
             {
                 "type": "printf",
                 "name": None,
-                "data": "oom_kill\t4000\t1234\t2048000\t1500000\t1024\t0\n",
+                "data": "oom_kill\t4000\t1234\n",
             },
             {"type": "map", "name": "@major_faults", "data": {"401,connection": 3}},
         ]
         with mock.patch.object(ebpf_catalog, "ebpf_output", _make_mock_output(oom_events)):
             res_oom = ebpf_catalog.parse("page_faults_oom", "dummy", "0.14.0")
         self.assertEqual(len(res_oom["events"]), 2)
-        self.assertEqual(res_oom["events"][0]["fields"]["event"], "oom_kill")
+        self.assertEqual(res_oom["events"][0]["fields"], {"event": "oom_kill", "victim_pid": 1234})
         self.assertEqual(res_oom["events"][1]["fields"]["count"], 3)
 
     def test_parse_retryable_stack_id_error_and_malformed_failures(self):

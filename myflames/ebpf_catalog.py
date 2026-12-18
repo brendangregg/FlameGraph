@@ -96,7 +96,10 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="fsync_by_file",
         title="fsync by file kind",
-        question="How long do redo, binary log, data, and doublewrite fsyncs take?",
+        question=(
+            "How long do redo, binary log, data, and doublewrite fsync and fdatasync calls take? "
+            "Calls whose file name cannot be read from the file descriptor are grouped under other."
+        ),
         kind="histogram",
         overhead="low",
         options={"seconds": (5, 120, 30)},
@@ -106,7 +109,11 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="slow_fs_ops",
         title="Slow filesystem ops",
-        question="Which file operations exceed N ms?",
+        question=(
+            "Which synchronous VFS read, write, and fsync calls exceed N ms? "
+            "Covers vfs_read, vfs_write, and vfs_fsync_range only; misses InnoDB native AIO "
+            "(io_submit), io_uring I/O, and kernels that inline vfs_fsync_range."
+        ),
         kind="events",
         overhead="medium",
         options={"seconds": (5, 120, 30), "min_ms": (1, 5000, 10)},
@@ -146,7 +153,7 @@ CATALOG: Tuple[Entry, ...] = (
     Entry(
         id="page_faults_oom",
         title="Page faults and OOM",
-        question="Is mysqld hitting major page faults or OOM kills?",
+        question="Is mysqld hitting major page faults (counted per thread) or OOM kills (victim PID)?",
         kind="events",
         overhead="low",
         options={"seconds": (5, 120, 30)},
@@ -1008,31 +1015,41 @@ def _prog_run_queue_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str
 def _prog_block_io_latency(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     seconds = opts["seconds"]
     a = syn.args
-    del_ts = syn.delete("@rq_ts", "%sdev" % a, "%ssector" % a)
-    del_tid = syn.delete("@rq_tid", "%sdev" % a, "%ssector" % a)
-    del_comm = syn.delete("@rq_comm", "%sdev" % a, "%ssector" % a)
+    del_ts = syn.delete("@rq_ts", "$dev", "$sec")
+    del_tid = syn.delete("@rq_tid", "$dev", "$sec")
+    del_comm = syn.delete("@rq_comm", "$dev", "$sec")
+    # Copy args.dev and args.sector (include/trace/events/block.h:125-126,197-198)
+    # into locals before branching or map lookups so LLVM on bpftrace 0.14-0.20
+    # does not hoist ctx+8/ctx+16 pointer arithmetic into a modified ctx deref.
     return "\n".join(
         [
             "tracepoint:block:block_rq_insert /pid == %d/ {" % pid,
-            "  @rq_ts[%sdev, %ssector] = nsecs;" % (a, a),
-            "  @rq_tid[%sdev, %ssector] = tid;" % (a, a),
-            "  @rq_comm[%sdev, %ssector] = comm;" % (a, a),
+            "  $dev = %sdev;" % a,
+            "  $sec = %ssector;" % a,
+            "  @rq_ts[$dev, $sec] = nsecs;",
+            "  @rq_tid[$dev, $sec] = tid;",
+            "  @rq_comm[$dev, $sec] = comm;",
             "}",
             "tracepoint:block:block_rq_issue {",
-            "  if (pid == %d || @rq_ts[%sdev, %ssector] > 0) {" % (pid, a, a),
-            "    @rq_ts[%sdev, %ssector] = nsecs;" % (a, a),
-            "    if (pid == %d && @rq_tid[%sdev, %ssector] == 0) {" % (pid, a, a),
-            "      @rq_tid[%sdev, %ssector] = tid;" % (a, a),
-            "      @rq_comm[%sdev, %ssector] = comm;" % (a, a),
+            "  $dev = %sdev;" % a,
+            "  $sec = %ssector;" % a,
+            "  if (pid == %d || @rq_ts[$dev, $sec] > 0) {" % pid,
+            "    @rq_ts[$dev, $sec] = nsecs;",
+            "    if (pid == %d && @rq_tid[$dev, $sec] == 0) {" % pid,
+            "      @rq_tid[$dev, $sec] = tid;",
+            "      @rq_comm[$dev, $sec] = comm;",
             "    }",
             "  }",
             "}",
             "tracepoint:block:block_rq_complete {",
-            "  $ts = @rq_ts[%sdev, %ssector];" % (a, a),
+            "  $dev = %sdev;" % a,
+            "  $sec = %ssector;" % a,
+            "  $ts = @rq_ts[$dev, $sec];",
             "  if ($ts > 0) {",
-            "    $us = (nsecs - $ts) / 1000;",
-            "    @io_us[%sdev >> 20, %sdev & 1048575, %srwbs, @rq_tid[%sdev, %ssector], @rq_comm[%sdev, %ssector]] = hist($us);"
-            % (a, a, a, a, a, a, a),
+            "    $now = nsecs;",
+            "    $us = $now > $ts ? (uint64)((int64)$now - (int64)$ts) / (uint64)1000 : (uint64)0;",
+            "    @io_us[$dev >> 20, $dev & 1048575, %srwbs, @rq_tid[$dev, $sec], @rq_comm[$dev, $sec]] = hist($us);"
+            % a,
             "    " + del_ts,
             "    " + del_tid,
             "    " + del_comm,
@@ -1053,30 +1070,80 @@ def _prog_fsync_by_file(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     a = syn.args
     p = syn.ptr
     del_ts = syn.delete("@ts", "tid")
-    del_fn = syn.delete("@fname", "tid")
-    del_dn = syn.delete("@dname", "tid")
-    return "\n".join(
+    del_fd = syn.delete("@fd", "tid")
+    # vfs_fsync_range is inlined by modern kernels (fs/sync.c:178-222), so probe
+    # the fsync and fdatasync syscall tracepoints instead (SYSCALL_DEFINE1 gives
+    # tracepoint:syscalls:sys_enter_{fsync,fdatasync} with field `fd`).
+    # Resolve the file name on syscall exit via the kernel BTF struct walk:
+    # struct task_struct.files -> struct files_struct.fdt -> struct fdtable.{max_fds,fd}
+    # -> struct file.f_path.dentry -> struct dentry.{d_parent,d_name.name}.
+    # Keep only integer maps (@ts, @fd) so no string scratch map can remain at exit.
+    exit_body = [
+        "  $ts = @ts[tid];",
+        "  $fd = @fd[tid];",
+        "  " + del_ts,
+        "  " + del_fd,
+        "  $now = nsecs;",
+        "  $us = $now > $ts ? (uint64)((int64)$now - (int64)$ts) / (uint64)1000 : (uint64)0;",
+        "  $recorded = 0;",
+        "  $task = kptr((struct task_struct *)curtask);",
+        "  $files = $task%sfiles;" % p,
+        "  if ($files != 0) {",
+        "    $fdt = $files%sfdt;" % p,
+        "    if ($fdt != 0) {",
+        "      if ($fd < (uint64)$fdt%smax_fds) {" % p,
+        "        $farr = (uint64)$fdt%sfd;" % p,
+        "        if ($farr != 0) {",
+        "          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));",
+        "          $faddr = *$fp;",
+        "          if ($faddr != 0) {",
+        "            $file = kptr((struct file *)$faddr);",
+        "            $d = $file%sf_path.dentry;" % p,
+        "            if ($d != 0) {",
+        "              $dp = $d%sd_parent;" % p,
+        "              if ($dp != 0) {",
+        "                @fsync_us[str($dp%sd_name.name, 64), str($d%sd_name.name, 64)] = hist($us);"
+        % (p, p),
+        "              } else {",
+        '                @fsync_us["", str($d%sd_name.name, 64)] = hist($us);' % p,
+        "              }",
+        "              $recorded = 1;",
+        "            }",
+        "          }",
+        "        }",
+        "      }",
+        "    }",
+        "  }",
+        "  if ($recorded == 0) {",
+        '    @fsync_us["", ""] = hist($us);',
+        "  }",
+    ]
+    lines = [
+        "tracepoint:syscalls:sys_enter_fsync /pid == %d/ {" % pid,
+        "  @ts[tid] = nsecs;",
+        "  @fd[tid] = (uint64)%sfd;" % a,
+        "}",
+        "tracepoint:syscalls:sys_enter_fdatasync /pid == %d/ {" % pid,
+        "  @ts[tid] = nsecs;",
+        "  @fd[tid] = (uint64)%sfd;" % a,
+        "}",
+        "tracepoint:syscalls:sys_exit_fsync /pid == %d && @ts[tid] > 0/ {" % pid,
+    ]
+    lines.extend(exit_body)
+    lines.append("}")
+    lines.append("tracepoint:syscalls:sys_exit_fdatasync /pid == %d && @ts[tid] > 0/ {" % pid)
+    lines.extend(exit_body)
+    lines.extend(
         [
-            "%s /pid == %d/ {" % (syn.probe_entry("vfs_fsync_range"), pid),
-            "  @ts[tid] = nsecs;",
-            "  @fname[tid] = str(%sfile%sf_path.dentry%sd_name.name);" % (a, p, p),
-            "  @dname[tid] = str(%sfile%sf_path.dentry%sd_parent%sd_name.name);" % (a, p, p, p),
-            "}",
-            "%s /pid == %d && @ts[tid] > 0/ {" % (syn.probe_exit("vfs_fsync_range"), pid),
-            "  $us = (nsecs - @ts[tid]) / 1000;",
-            "  @fsync_us[@dname[tid], @fname[tid]] = hist($us);",
-            "  " + del_ts,
-            "  " + del_fn,
-            "  " + del_dn,
             "}",
             "interval:s:%d {" % seconds,
             "  clear(@ts);",
-            "  clear(@fname);",
-            "  clear(@dname);",
+            "  clear(@fd);",
             "  exit();",
             "}",
         ]
     )
+    return "\n".join(lines)
 
 
 def _prog_slow_fs_ops(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
@@ -1085,36 +1152,50 @@ def _prog_slow_fs_ops(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     a = syn.args
     p = syn.ptr
     blocks: List[str] = []
+    # kretfunc/fexit retains entry args (args.file), so read dentry names only on
+    # slow completions and never allocate per-thread string scratch maps that could
+    # remain non-empty at exit. Delete @ts_<tag> unconditionally before the min_us
+    # branch so both slow and not-slow completions clean up immediately.
     for tag, fn_name, op_label in (
         ("r", "vfs_read", "read"),
         ("w", "vfs_write", "write"),
         ("f", "vfs_fsync_range", "fsync"),
     ):
         del_ts = syn.delete("@ts_" + tag, "tid")
-        del_fn = syn.delete("@fn_" + tag, "tid")
-        del_dn = syn.delete("@dn_" + tag, "tid")
         blocks.extend(
             [
                 "%s /pid == %d/ {" % (syn.probe_entry(fn_name), pid),
                 "  @ts_%s[tid] = nsecs;" % tag,
-                "  @fn_%s[tid] = str(%sfile%sf_path.dentry%sd_name.name);" % (tag, a, p, p),
-                "  @dn_%s[tid] = str(%sfile%sf_path.dentry%sd_parent%sd_name.name);"
-                % (tag, a, p, p, p),
                 "}",
                 "%s /pid == %d && @ts_%s[tid] > 0/ {" % (syn.probe_exit(fn_name), pid, tag),
-                "  $us = (nsecs - @ts_%s[tid]) / 1000;" % tag,
-                "  if ($us >= %d) {" % min_us,
-                '    printf("fs\\t%llu\\t%d\\t%s\\t%s\\t%llu\\t%s/%s\\n", elapsed / 1000000, tid, comm, "'
-                + op_label
-                + '", $us, @dn_'
-                + tag
-                + "[tid], @fn_"
-                + tag
-                + "[tid]);",
-                "  }",
+                "  $ts = @ts_%s[tid];" % tag,
                 "  " + del_ts,
-                "  " + del_fn,
-                "  " + del_dn,
+                "  $now = nsecs;",
+                "  $us = $now > $ts ? (uint64)((int64)$now - (int64)$ts) / (uint64)1000 : (uint64)0;",
+                "  if ($us >= %d) {" % min_us,
+                "    $file = %sfile;" % a,
+                "    if ($file != 0) {",
+                "      $d = $file%sf_path.dentry;" % p,
+                "      if ($d != 0) {",
+                "        $dp = $d%sd_parent;" % p,
+                "        if ($dp != 0) {",
+                '          printf("fs\\t%llu\\t%d\\t%s\\t%s\\t%llu\\t%s/%s\\n", elapsed / (uint64)1000000, tid, comm, "'
+                + op_label
+                + '", $us, str($dp'
+                + p
+                + "d_name.name, 64), str($d"
+                + p
+                + "d_name.name, 64));",
+                "        } else {",
+                '          printf("fs\\t%llu\\t%d\\t%s\\t%s\\t%llu\\t/%s\\n", elapsed / (uint64)1000000, tid, comm, "'
+                + op_label
+                + '", $us, str($d'
+                + p
+                + "d_name.name, 64));",
+                "        }",
+                "      }",
+                "    }",
+                "  }",
                 "}",
             ]
         )
@@ -1122,14 +1203,8 @@ def _prog_slow_fs_ops(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
         [
             "interval:s:%d {" % seconds,
             "  clear(@ts_r);",
-            "  clear(@fn_r);",
-            "  clear(@dn_r);",
             "  clear(@ts_w);",
-            "  clear(@fn_w);",
-            "  clear(@dn_w);",
             "  clear(@ts_f);",
-            "  clear(@fn_f);",
-            "  clear(@dn_f);",
             "  exit();",
             "}",
         ]
@@ -1260,17 +1335,19 @@ def _prog_syscalls(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
 def _prog_page_faults_oom(opts: Dict[str, Any], pid: int, syn: _Syntax) -> str:
     seconds = opts["seconds"]
     a = syn.args
-    # Avoid reading tracepoint:oom:mark_victim __data_loc comm field because
-    # __data_loc support had bugs fixed only in bpftrace 0.23 (#4238).
+    # tracepoint:oom:mark_victim had only __field(int, pid) prior to Linux 6.9
+    # (commit 72ba14deb40a added comm, total_vm, anon_rss, file_rss, oom_score_adj;
+    # RHEL 9 5.14 lacks them). Use only args.pid so the probe compiles on every
+    # supported kernel. Major faults are aggregated in @major_faults rather than
+    # printed per fault so output stays bounded during a fault storm.
     return "\n".join(
         [
             "software:major-faults:1 /pid == %d/ {" % pid,
             "  @major_faults[tid, comm] = count();",
-            '  printf("major_fault\\t%llu\\t%d\\t%s\\n", elapsed / 1000000, tid, comm);',
             "}",
             "tracepoint:oom:mark_victim /%spid == %d || pid == %d/ {" % (a, pid, pid),
-            '  printf("oom_kill\\t%%llu\\t%%d\\t%%lu\\t%%lu\\t%%lu\\t%%d\\n", elapsed / 1000000, %spid, %stotal_vm, %sanon_rss, %sfile_rss, %soom_score_adj);'
-            % (a, a, a, a, a),
+            '  printf("oom_kill\\t%%llu\\t%%d\\n", elapsed / (uint64)1000000, %spid);'
+            % a,
             "}",
             "interval:s:%d {" % seconds,
             "  exit();",
@@ -1478,7 +1555,12 @@ def _classify_mysql_file(dir_name: str, file_name: str) -> str:
             d_low = parent
         f_low = leaf
 
-    if d_low == "#innodb_redo" or f_low.startswith("#ib_redo") or f_low.startswith("ib_logfile"):
+    if (
+        d_low == "#innodb_redo"
+        or f_low == "#innodb_redo"
+        or f_low.startswith("#ib_redo")
+        or f_low.startswith("ib_logfile")
+    ):
         return "redo log"
     if "relay" in f_low:
         return "relay log"
@@ -2046,14 +2128,10 @@ def _parse_fault_oom_line(line: str, threads: Optional[Any]) -> Optional[Dict[st
                 "tid": tid,
             },
         }
-    if parts[0] == "oom_kill" and len(parts) >= 7:
+    if parts[0] == "oom_kill" and len(parts) >= 3:
         try:
             ms = int(parts[1])
             victim_pid = int(parts[2])
-            total_vm_kb = int(parts[3])
-            anon_rss_kb = int(parts[4])
-            file_rss_kb = int(parts[5])
-            oom_score_adj = int(parts[6])
         except ValueError:
             return None
         return {
@@ -2061,10 +2139,6 @@ def _parse_fault_oom_line(line: str, threads: Optional[Any]) -> Optional[Dict[st
             "fields": {
                 "event": "oom_kill",
                 "victim_pid": victim_pid,
-                "total_vm_kb": total_vm_kb,
-                "anon_rss_kb": anon_rss_kb,
-                "file_rss_kb": file_rss_kb,
-                "oom_score_adj": oom_score_adj,
             },
         }
     return None
