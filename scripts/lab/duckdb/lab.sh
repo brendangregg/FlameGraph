@@ -85,7 +85,7 @@ cmd_status() {
 }
 
 SCHEMA_SQL="
-DROP DATABASE IF EXISTS duck_lab; CREATE DATABASE duck_lab; USE duck_lab;
+DROP DATABASE IF EXISTS duck_lab; CREATE DATABASE duck_lab CHARACTER SET utf8mb4; USE duck_lab;
 CREATE TABLE customers (id INT PRIMARY KEY, name VARCHAR(60), country CHAR(2)) ENGINE=InnoDB;
 CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT, amount DECIMAL(12,2), created_at DATETIME, KEY(customer_id)) ENGINE=InnoDB;
 CREATE TABLE events (id INT PRIMARY KEY, customer_id INT, kind VARCHAR(16), ts DATETIME, value DOUBLE) ENGINE=@DUCK@;
