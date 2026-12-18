@@ -309,6 +309,19 @@ def _sql_still_proved(conn, proof):
             and _sql_identity(sql) == proof['sql_identity'])
 
 
+def _refresh_pid(conn, proof):
+    """The PID an automatic read (Refresh all, Health, the report) checks
+    against the proof: SQL's main PID from Performance Schema, or, for a proof
+    the click made from @@pid_file while Performance Schema answers nothing,
+    the proved PID while SQL still reports the proved identity
+    (_sql_still_proved). Never reads the pid file."""
+    pid = _sql_pid(conn)
+    if (pid is None and isinstance(proof, dict) and proof.get('pid_source') == 'pid_file'
+            and _sql_still_proved(conn, proof)):
+        pid = proof.get('pid')
+    return pid
+
+
 def _paths(conn):
     # SHOW filters safely omit variables absent on an engine/version.
     # mysql-server/sql/sys_vars.cc and mariadb-server/sql/sys_vars.cc define

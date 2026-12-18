@@ -1120,6 +1120,7 @@
         "test/test_sftp_read_head.py",
         "test/test_spawn_stamp_clock.py",
         "test/test_ui_host_api.py",
+        "test/test_ui_host_pidfile.py",
         "test/test_ui_host_secfix.py"
       ],
       "suites": [

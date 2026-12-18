@@ -3658,7 +3658,7 @@ def _host_attach(conn, connection, workspace):
                 or cached['proof'].get('pid') is None
                 or cached['proof'].get('start_time') is None):
             return None
-        pid = remote_trace._sql_pid(conn)
+        pid = remote_trace._refresh_pid(conn, cached['proof'])
         if pid is None or pid != cached['proof']['pid']:
             raise ValueError('The proved process changed. Read host again.')
         try:
@@ -3676,6 +3676,7 @@ def _host_attach(conn, connection, workspace):
 def _host_second_sample(conn, workspace, attached, profile_id):
     """The closing host sample under its own look-only lease, after rechecking
     that the same process still runs."""
+    import copy
     from . import host_metrics, remote_trace
     target, pid, paths, start_time = attached
     with host_metrics.session_for(workspace.store, profile_id) as remote:
@@ -3683,7 +3684,10 @@ def _host_second_sample(conn, workspace, attached, profile_id):
             raise ValueError('The SSH session closed. Read host to open it again.')
         sample = host_metrics.take_sample(remote, pid, paths=paths)
         remote_trace._current(workspace, target)
-        current_pid = remote_trace._sql_pid(conn)
+        with remote_trace._LOCK:
+            cached = copy.deepcopy(remote_trace._registry(workspace)['proofs'].get(profile_id))
+        proof = cached.get('proof') if isinstance(cached, dict) else None
+        current_pid = remote_trace._refresh_pid(conn, proof)
         if current_pid != pid or remote_trace._start_time(remote, pid) != start_time:
             raise ValueError('The database process changed between host samples.')
         return sample
