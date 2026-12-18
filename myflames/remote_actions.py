@@ -48,6 +48,7 @@ CLUSTER_OPERATION = 'remote_cluster_action'
 TRACE_OPERATION = 'remote_trace'
 HOST_CLAIM_OPERATIONS = (OPERATION, CLUSTER_OPERATION, cluster_recovery.OPERATION, TRACE_OPERATION)
 _MAX_TRACE_KILL_BUDGET_S = 600
+TRACE_PRE_SPAWN_TIMEOUT = 120
 
 ACTIONS = {
     'service_restart': {'verb': 'restart', 'label': 'Restart service', 'stopped': False},
@@ -364,6 +365,46 @@ def _host_claim_id(workspace, profile_id, ssh_id, unit):
     return cluster_recovery._hash([os.path.abspath(str(workspace.store.path)), profile_id, ssh_id, unit])
 
 
+def _host_key_claim_id(fingerprint):
+    """Opaque public-key identity, independent of credentials and audit redaction."""
+    if not isinstance(fingerprint, str) or not fingerprint:
+        return None
+    return cluster_recovery._hash(['remote_host_key', fingerprint])
+
+
+def _saved_host_key_claim(workspace, ssh_id, connection=None):
+    """Read local pinned trust only; never sign in or fetch a saved secret."""
+    if not ssh_id:
+        return None
+    try:
+        if connection is None:
+            ssh = ssh_connections.get(workspace.store, ssh_id)
+        else:
+            # Reuse the claim snapshot. Opening another store connection here
+            # can run migration/scrubbing writers against our own write lock.
+            row = connection.execute('SELECT payload FROM records WHERE id = ? AND kind = ?',
+                                     (ssh_id, ssh_connections.KIND)).fetchone()
+            if row is None:
+                return None
+            ssh = json.loads(row[0])
+            ssh['_known_hosts'] = os.path.join(os.path.dirname(os.path.abspath(str(workspace.store.path))),
+                                               'ssh_known_hosts')
+        return _host_key_claim_id(cluster_recovery._host_keys(ssh)['fingerprint'])
+    except (ValueError, OSError, KeyError):
+        # Older/incomplete links still participate by profile, SSH/unit and
+        # host_claim. Their existing service/recovery behavior is unchanged.
+        return None
+
+
+def _row_host_key_claim(workspace, target, connection=None):
+    claim = target.get('host_key_claim')
+    if isinstance(claim, str) and re.fullmatch(r'[0-9a-f]{64}', claim):
+        return claim
+    # Legacy rows lack the opaque id and may have a redacted fingerprint.
+    return (_saved_host_key_claim(workspace, target.get('ssh_id'), connection)
+            or _host_key_claim_id(target.get('host_key_fingerprint')))
+
+
 def _owner_key(connection, profile_id, group_name):
     if group_name:
         return ('group', group_name, dbops.identity_endpoint(dbops.connection_identity(connection)))
@@ -496,8 +537,10 @@ def _policy_decision(ctx):
 
 
 def _trace_claim_wait(row):
-    """Expiry window for a pending remote_trace claim: kill_budget_s + PENDING_MARGIN."""
+    """The bounded preparation lease, or runtime plus margin after SSH starts."""
     target = row.get('target') if isinstance(row.get('target'), dict) else {}
+    if target.get('spawned_at') is None:
+        return TRACE_PRE_SPAWN_TIMEOUT
     budget = target.get('kill_budget_s')
     if (type(budget) not in (int, float) or isinstance(budget, bool)
             or not math.isfinite(budget) or not 0 < budget <= _MAX_TRACE_KILL_BUDGET_S):
@@ -506,53 +549,62 @@ def _trace_claim_wait(row):
 
 
 def _trace_claim_expired(row, now=None):
-    """True once a pending remote_trace claim passes attempted_at + kill_budget_s + PENDING_MARGIN."""
-    if row.get('operation') != TRACE_OPERATION or row.get('status', 'pending') != 'pending':
+    """Recording claims expire automatically, including uncertain completed runs."""
+    if row.get('operation') != TRACE_OPERATION:
         return False
-    attempted_at = row.get('attempted_at')
-    if not isinstance(attempted_at, str) or not attempted_at:
-        return False
+    target = row.get('target') if isinstance(row.get('target'), dict) else {}
     if now is None:
         now = datetime.datetime.now(datetime.timezone.utc)
     try:
-        created = datetime.datetime.fromisoformat(attempted_at.replace('Z', '+00:00'))
-        if created.utcoffset() is None:
-            return False
-        return (now - created).total_seconds() > _trace_claim_wait(row)
-    except (TypeError, ValueError, AttributeError, OverflowError):
-        return False
+        created = datetime.datetime.fromisoformat(row['attempted_at'].replace('Z', '+00:00'))
+        spawned_at = target.get('spawned_at')
+        started = (created if spawned_at is None else
+                   datetime.datetime.fromisoformat(spawned_at.replace('Z', '+00:00')))
+        return (created.utcoffset() is not None and started.utcoffset() is not None
+                and created <= started and (now - started).total_seconds() >= _trace_claim_wait(row))
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False  # Malformed timestamps must not silently release a claim.
 
 
-def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
-                  galera_cluster_uuid=None, gr_group_name=None):
-    """Yield pending host-command audits matching this profile, SSH/unit pair, claim, gcomm UUID, cluster scope or topology members."""
-    placeholders = ','.join('?' for _ in HOST_CLAIM_OPERATIONS)
-    # A Recovery advisor command interrupted by a clean quit is recorded with
-    # status 'unknown' and blocks its node until someone confirms it there
-    # (cluster_recovery._is_unacknowledged_shutdown_unknown); a remote action
-    # on the same node or cluster waits for that confirmation too.
+def _host_claim_rows(workspace, connection=None, recovery_unknown=True):
+    """One lease predicate for all readers, inside and outside claim transactions."""
     if connection is None:
-        rows = [row for row in workspace.store.audit_records(status='pending')
-                if row.get('operation') in HOST_CLAIM_OPERATIONS]
-        rows += [row for row in workspace.store.audit_records(status='unknown')
-                 if row.get('operation') == cluster_recovery.OPERATION
-                 and cluster_recovery._is_unacknowledged_shutdown_unknown(row)]
+        rows = (list(workspace.store.audit_records(status='pending'))
+                + list(workspace.store.audit_records(status='unknown')))
     else:
+        placeholders = ','.join('?' for _ in HOST_CLAIM_OPERATIONS)
+        rows = []
         query = ('SELECT id, attempted_at, operation, target, status, after FROM audit '
                  "WHERE status IN ('pending', 'unknown') AND operation IN (%s)" % placeholders)
-        rows = []
         for key, attempted_at, operation, target, status, after in connection.execute(query, HOST_CLAIM_OPERATIONS):
             row = {'id': key, 'attempted_at': attempted_at, 'operation': operation,
                    'target': json.loads(target or '{}'), 'status': status}
-            if status == 'unknown':
+            if status == 'unknown' and operation == cluster_recovery.OPERATION:
                 try:
                     row['after'] = json.loads(after or '{}')
                 except ValueError:
                     continue
-                if (operation != cluster_recovery.OPERATION
-                        or not cluster_recovery._is_unacknowledged_shutdown_unknown(row)):
-                    continue
             rows.append(row)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for row in rows:
+        operation = row.get('operation')
+        if operation not in HOST_CLAIM_OPERATIONS:
+            continue
+        if operation == TRACE_OPERATION:
+            if not _trace_claim_expired(row, now=now):
+                yield row
+        elif row.get('status', 'pending') == 'pending':
+            yield row
+        elif (recovery_unknown and operation == cluster_recovery.OPERATION
+              and cluster_recovery._is_unacknowledged_shutdown_unknown(row)):
+            yield row
+
+
+def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
+                  galera_cluster_uuid=None, gr_group_name=None, host_key_claim=None, recording=False):
+    """Yield live claims matching a host, cluster scope or topology member."""
+    rows = _host_claim_rows(workspace, connection)
+    host_key_claim = host_key_claim or _saved_host_key_claim(workspace, ssh_id, connection)
     claim = _host_claim_id(workspace, profile_id, ssh_id, unit) if ssh_id and unit else None
     fixed_gcomm = galera_recovery._fixed_uuid(gcomm_uuid) if galera_recovery._uuid(gcomm_uuid) else None
     norm_galera_uuid = galera_recovery._uuid(galera_cluster_uuid)
@@ -560,12 +612,13 @@ def _pending_rows(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uu
     cluster_claim = _cluster_claim_id(
         workspace, galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
     )
-    now = datetime.datetime.now(datetime.timezone.utc)
     for row in rows:
-        if row.get('operation') == TRACE_OPERATION and _trace_claim_expired(row, now=now):
-            continue
         target = row.get('target') or {}
         if not isinstance(target, dict):
+            continue
+        if (host_key_claim and (recording or row.get('operation') == TRACE_OPERATION)
+                and _row_host_key_claim(workspace, target, connection) == host_key_claim):
+            yield row
             continue
         if profile_id and (target.get('profile_id') == profile_id or target.get('node') == profile_id):
             yield row
@@ -627,11 +680,18 @@ def _recovery_unknown_refusal(tail):
 
 
 def _check_no_pending(profile_id, ssh_id, unit, workspace, connection=None, gcomm_uuid=None,
-                      galera_cluster_uuid=None, gr_group_name=None):
+                      galera_cluster_uuid=None, gr_group_name=None, host_key_claim=None, recording=False):
     for row in _pending_rows(
         profile_id, ssh_id, unit, workspace, connection=connection, gcomm_uuid=gcomm_uuid,
         galera_cluster_uuid=galera_cluster_uuid, gr_group_name=gr_group_name,
+        host_key_claim=host_key_claim, recording=recording,
     ):
+        if row.get('operation') == TRACE_OPERATION:
+            raise RemoteActionRefusal(
+                'A recording still holds this host. Wait for its recording lease to end; nothing was run.',
+                code='busy' if recording else 'pending_audit',
+                fix='Wait for the recording lease to end. No acknowledgement is needed.',
+            )
         if row.get('status') == 'unknown':
             raise _recovery_unknown_refusal('before running another action. Nothing was run.')
         where = _pending_row_label(workspace, row)
@@ -673,7 +733,7 @@ def _pending_row_label(workspace, row):
 #: cluster_recovery._node_matches_audit_row), with the shape each must have.
 _CLAIM_ID_FIELDS = (
     ('profile_id', 'id'), ('node', 'id'), ('ssh_id', 'id'), ('unit', 'unit'),
-    ('member_uuid', 'uuid'), ('gcomm_uuid', 'uuid'),
+    ('member_uuid', 'uuid'), ('gcomm_uuid', 'uuid'), ('host_key_claim', 'hash'),
 )
 
 
@@ -695,6 +755,8 @@ def _restore_claim_ids(clean_target, target):
         value = target.get(field)
         if not isinstance(value, str) or not value:
             continue
+        if shape == 'hash' and re.fullmatch(r'[0-9a-f]{64}', value) is None:
+            continue
         if shape == 'uuid' and not galera_recovery._uuid(value, allow_nil=True):
             continue
         if shape == 'unit':
@@ -705,6 +767,11 @@ def _restore_claim_ids(clean_target, target):
         if shape == 'id' and (len(value) > 200 or terminal_text(value) != value):
             continue
         clean_target[field] = value
+    # Cluster claim writers also use this helper. Derive from the original
+    # public fingerprint, never from the redacted display field or a secret.
+    key_claim = _host_key_claim_id(target.get('host_key_fingerprint'))
+    if key_claim:
+        clean_target['host_key_claim'] = key_claim
     return clean_target
 
 
@@ -713,6 +780,11 @@ def _claim_attempt(audit, profile_id, ssh_id, unit, workspace, command, target, 
     """Write cross-process BEGIN IMMEDIATE pending host-command claim under SQLite write lock."""
     store = audit.store
     writer = copy.copy(store)
+    target = dict(target)
+    host_key_claim = (_host_key_claim_id(target.get('host_key_fingerprint'))
+                      or _saved_host_key_claim(workspace, ssh_id))
+    if host_key_claim:
+        target['host_key_claim'] = host_key_claim
     claim = _host_claim_id(workspace, profile_id, ssh_id, unit)
     norm_galera_uuid = galera_recovery._uuid(galera_cluster_uuid)
     norm_gr_group = galera_recovery._uuid(gr_group_name)
@@ -726,6 +798,7 @@ def _claim_attempt(audit, profile_id, ssh_id, unit, workspace, command, target, 
             _check_no_pending(
                 profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
                 galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
+                host_key_claim=host_key_claim, recording=audit.operation == TRACE_OPERATION,
             )
             return conn
         except BaseException:
@@ -753,6 +826,46 @@ def _claim_attempt(audit, profile_id, ssh_id, unit, workspace, command, target, 
         return audit.attempt([command], target=target, verified=verified)
     finally:
         audit.store = store
+
+
+def _trace_prepare_spawn(audit):
+    """Hold the claim lock from the final lease check through the SSH spawn.
+
+    This closes the expiry/reclaim gap between before_login and on_spawn.
+    No network read or context sampling belongs inside this transaction.
+    """
+    conn = audit.store._transaction()
+    try:
+        raw = conn.execute(
+            'SELECT attempted_at, target FROM audit WHERE id = ? AND status = ? AND operation = ?',
+            (audit.id, 'pending', TRACE_OPERATION),
+        ).fetchone()
+        row = ({'operation': TRACE_OPERATION, 'attempted_at': raw[0], 'target': json.loads(raw[1])}
+               if raw else None)
+        if row is None or _trace_claim_expired(row) or row['target'].get('spawned_at') is not None:
+            raise RemoteActionRefusal('The recording preparation lease expired. Review again; nothing was run.',
+                                      code='review')
+        return conn
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute('ROLLBACK')
+        conn.close()
+        raise
+
+
+def _trace_check_running_lease(audit):
+    """Do not deliver stdin after slow post-spawn preparation exhausts the lease."""
+    rows = audit.store.audit_records(record_id=audit.id)
+    if not rows or rows[0].get('status') != 'pending' or _trace_claim_expired(rows[0]):
+        raise RemoteActionRefusal('The recording lease expired before its program could be sent.', code='review')
+
+
+def _trace_record_spawn(audit, conn):
+    """Commit the actual spawn timestamp before any bpftrace stdin is sent."""
+    target = json.loads(conn.execute('SELECT target FROM audit WHERE id = ?', (audit.id,)).fetchone()[0])
+    target['spawned_at'] = _now_iso()
+    conn.execute('UPDATE audit SET target = ? WHERE id = ?', (json.dumps(target), audit.id))
+    conn.execute('COMMIT')
 
 
 def _run_quitting(keys):
@@ -3516,6 +3629,11 @@ def acknowledge(payload, workspace):
                     message += (' Its cluster could not be read, so claims on other members of its cluster '
                                 'were not checked: acknowledge such a claim from the member the refusal names.')
                 raise RemoteActionRefusal(message, code='no_pending')
+            if any(row.get('operation') == TRACE_OPERATION for row in rows):
+                raise RemoteActionRefusal(
+                    'A recording still holds this host. Wait for its lease to end; no acknowledgement is needed.',
+                    code='too_soon',
+                )
             if any(row.get('status') == 'unknown' for row in rows):
                 # H2: a Recovery advisor row a quit interrupted is confirmed only in the
                 # Recovery advisor; never report it acknowledged here.
@@ -3536,24 +3654,20 @@ def acknowledge(payload, workspace):
             for row in rows:
                 row_target = row.get('target') or {}
                 spawned_at = row_target.get('spawned_at') if isinstance(row_target, dict) else None
-                if row.get('operation') == TRACE_OPERATION:
-                    wait = _trace_claim_wait(row)
-                    spawned_at = None
-                else:
-                    wait = cluster_recovery.RUN_TIMEOUT + cluster_recovery.PENDING_MARGIN
-                    if row.get('operation') in (OPERATION, CLUSTER_OPERATION):
-                        action_name = row_target.get('action') if isinstance(row_target, dict) else None
-                        ckind = row_target.get('cluster_kind') if isinstance(row_target, dict) else None
-                        is_galera = (ckind == 'galera'
-                                     or (isinstance(action_name, str) and action_name.startswith('galera_')))
-                        verify_wait = VERIFY_GALERA_TIMEOUT_S if is_galera else VERIFY_TIMEOUT_S
-                        # The last poll can start just before the verification deadline and
-                        # then make every bounded call of a poll (SEC N6).
-                        verify_poll_grace = _verify_poll_bound_s()
-                        after_report_wait = SQL_TIMEOUT + 11 * remote_service.TIMEOUT
-                        wait += verify_wait + verify_poll_grace + after_report_wait
-                    if spawned_at is None:
-                        wait += cluster_recovery.PRE_SPAWN_TIMEOUT
+                wait = cluster_recovery.RUN_TIMEOUT + cluster_recovery.PENDING_MARGIN
+                if row.get('operation') in (OPERATION, CLUSTER_OPERATION):
+                    action_name = row_target.get('action') if isinstance(row_target, dict) else None
+                    ckind = row_target.get('cluster_kind') if isinstance(row_target, dict) else None
+                    is_galera = (ckind == 'galera'
+                                 or (isinstance(action_name, str) and action_name.startswith('galera_')))
+                    verify_wait = VERIFY_GALERA_TIMEOUT_S if is_galera else VERIFY_TIMEOUT_S
+                    # The last poll can start just before the verification deadline and
+                    # then make every bounded call of a poll (SEC N6).
+                    verify_poll_grace = _verify_poll_bound_s()
+                    after_report_wait = SQL_TIMEOUT + 11 * remote_service.TIMEOUT
+                    wait += verify_wait + verify_poll_grace + after_report_wait
+                if spawned_at is None:
+                    wait += cluster_recovery.PRE_SPAWN_TIMEOUT
                 try:
                     created = datetime.datetime.fromisoformat(row['attempted_at'].replace('Z', '+00:00'))
                     started = (created if spawned_at is None

@@ -1623,9 +1623,25 @@ def _remote_pending(node, workspace, connection=None):
     blocks a recovery run too: one host command at a time per node. Only the
     check is shared; Recovery advisor acknowledgement never clears these rows."""
     from . import remote_actions
+    ssh_id = node.get('ssh_id') or node.get('ssh_connection_id')
+    if not ssh_id:
+        link = (workspace.store.remote_access_get(node['node']) if connection is None else
+                workspace.store._remote_access_read(connection, node['node'])) or {}
+        ssh_id = link.get('ssh_connection_id')
+    if not ssh_id:
+        if connection is None:
+            saved_node = workspace.store.galera_node_effective(node['node']) or {}
+        else:
+            from .workspace_store import _galera_key
+            saved_node = workspace.store._galera_node_read(connection, _galera_key(node['node']), node['node']) or {}
+        ssh_id = saved_node.get('ssh_connection_id')
     for row in remote_actions._pending_rows(
-            node['node'], None, None, workspace, connection=connection,
+            node['node'], ssh_id, None, workspace, connection=connection,
             gcomm_uuid=node.get('last_proved_gcomm_uuid')):
+        if row.get('operation') == remote_actions.TRACE_OPERATION:
+            raise ValueError(
+                'A recording still holds this host. Wait for its recording lease to end; '
+                'no acknowledgement is needed. Nothing was run.')
         if (row.get('operation') in (remote_actions.OPERATION, remote_actions.CLUSTER_OPERATION)
                 and row.get('status', 'pending') == 'pending'):
             raise ValueError(

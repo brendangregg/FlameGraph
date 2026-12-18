@@ -217,22 +217,19 @@ def _is_pxc_node(galera_node):
 
 def _topology_pending_rows(workspace, group_name, member_specs=(), connection=None):
     """Yield pending host-command audits conflicting with this topology or any listed member."""
-    placeholders = ','.join('?' for _ in HOST_CLAIM_OPERATIONS)
-    if connection is None:
-        rows = [row for row in workspace.store.audit_records(status='pending')
-                if row.get('operation') in HOST_CLAIM_OPERATIONS]
-    else:
-        query = 'SELECT id, attempted_at, operation, target FROM audit WHERE status = ? AND operation IN (%s)' % placeholders
-        rows = [
-            {'id': key, 'attempted_at': attempted_at, 'operation': operation, 'target': json.loads(target or '{}')}
-            for key, attempted_at, operation, target in connection.execute(query, ('pending',) + HOST_CLAIM_OPERATIONS)
-        ]
+    # Preserve topology handling of Recovery advisor rows; share recording
+    # cooldown and expiry with the per-host reader, including BEGIN IMMEDIATE.
+    rows = remote_actions._host_claim_rows(workspace, connection, recovery_unknown=False)
     topo_claim = _topology_claim_id(workspace, group_name) if group_name else None
     member_pids = set()
     member_claims = set()
     member_ssh_units = set()
     member_fixed_gcomms = set()
+    member_host_keys = set()
     for pid, ssh_id, unit, gcomm_uuid in member_specs:
+        host_key = remote_actions._saved_host_key_claim(workspace, ssh_id, connection)
+        if host_key:
+            member_host_keys.add(host_key)
         if pid:
             member_pids.add(pid)
         if ssh_id and unit:
@@ -244,6 +241,10 @@ def _topology_pending_rows(workspace, group_name, member_specs=(), connection=No
     for row in rows:
         target = row.get('target') or {}
         if not isinstance(target, dict):
+            continue
+        if (row.get('operation') == remote_actions.TRACE_OPERATION
+                and remote_actions._row_host_key_claim(workspace, target, connection) in member_host_keys):
+            yield row
             continue
         if topo_claim is not None and target.get('topology_claim') == topo_claim:
             yield row

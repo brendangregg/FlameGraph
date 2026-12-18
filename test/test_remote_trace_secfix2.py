@@ -42,12 +42,16 @@ def _host_result(output, parse_text=None, outcome='ok', exit_code=0, truncated=F
 
 
 class RemoteTraceSecfix2Tests(TraceHarness):
-    def _age_audit_row(self, audit_id, age_seconds):
+    def _age_audit_row(self, audit_id, age_seconds, spawned=False):
         old_ts = (datetime.datetime.now(datetime.timezone.utc)
                   - datetime.timedelta(seconds=age_seconds)).isoformat()
         conn = self.store._transaction()
         try:
             conn.execute('UPDATE audit SET attempted_at = ? WHERE id = ?', (old_ts, audit_id))
+            if spawned:
+                target = json.loads(conn.execute('SELECT target FROM audit WHERE id = ?', (audit_id,)).fetchone()[0])
+                target['spawned_at'] = old_ts
+                conn.execute('UPDATE audit SET target = ? WHERE id = ?', (json.dumps(target), audit_id))
             conn.execute('COMMIT')
         finally:
             conn.close()
@@ -303,6 +307,10 @@ class RemoteTraceSecfix2Tests(TraceHarness):
         claim = remote_trace._BUSY[('db1.example', 22)]
         with mock.patch.object(remote_trace.time, 'monotonic', return_value=claim['until'] + 1):
             self.assertIsNone(remote_trace._busy_until(('10.0.0.10', 22), alias_fp))
+        # The durable spawned lease has its own runtime plus margin. A cleared
+        # in-memory cooldown alone must no longer permit another process to run.
+        audit_id = self.workspace.remote_traces['jobs'][started['recording_id']]['public']['audit_id']
+        self._age_audit_row(audit_id, 20 + cluster_recovery.PENDING_MARGIN + 1, spawned=True)
         self.trace_handler = None
         ok = self.finish(self.start(self.planned(connection=self._conn_dict(p2), options={'seconds': 5})))
         self.assertEqual(ok['state'], 'done', ok)
@@ -357,8 +365,8 @@ class RemoteTraceSecfix2Tests(TraceHarness):
         ))
         self.assertEqual([r['id'] for r in topo_rows], [audit.id])
 
-        # Just before attempted_at + kill_budget_s + PENDING_MARGIN (20 + 60 - 1 = 79 s): still blocks!
-        self._age_audit_row(audit.id, 20 + cluster_recovery.PENDING_MARGIN - 1)
+        # Before the bounded pre-spawn lease ends: still blocks!
+        self._age_audit_row(audit.id, remote_actions.TRACE_PRE_SPAWN_TIMEOUT - 1)
         with self.assertRaises(remote_actions.RemoteActionRefusal) as caught_before:
             remote_actions.plan(
                 {'connection': self._conn_dict(), 'profile_id': 'p1', 'action': 'service_restart', 'options': {}},
@@ -381,8 +389,8 @@ class RemoteTraceSecfix2Tests(TraceHarness):
             'action': 'service_restart', 'profile_id': 'p1', 'unit': 'mysql.service',
             'ssh_id': self.ssh['id'], 'spawned_at': None,
         }
-        # First clear the trace claim past expiry (20 + 60 + 1 = 81 s) so ws2 can run service action.
-        self._age_audit_row(audit.id, 20 + cluster_recovery.PENDING_MARGIN + 1)
+        # Expire the unspawned preparation lease so ws2 can run a service action.
+        self._age_audit_row(audit.id, remote_actions.TRACE_PRE_SPAWN_TIMEOUT + 1)
         planned_svc = remote_actions.plan(
             {'connection': self._conn_dict(), 'profile_id': 'p1', 'action': 'service_restart', 'options': {}},
             ws2,

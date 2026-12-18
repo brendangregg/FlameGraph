@@ -285,6 +285,17 @@ class TraceTests(TraceHarness):
                     remote_trace.save({'recording_id': ended['recording_id']}, self.workspace)
                 with remote_trace._LOCK:
                     remote_trace._BUSY.clear()
+                # Advance the durable spawned lease too before the next case.
+                row = self.store.audit_records(record_id=ended['audit_id'])[0]
+                conn = self.store._transaction()
+                try:
+                    target = row['target']
+                    target['spawned_at'] = '2000-01-01T00:00:00+00:00'
+                    conn.execute('UPDATE audit SET attempted_at = ?, target = ? WHERE id = ?',
+                                 (target['spawned_at'], json.dumps(target), ended['audit_id']))
+                    conn.execute('COMMIT')
+                finally:
+                    conn.close()
 
     def test_cancel_truth_and_host_stays_busy_after_local_exit(self):
         first, second = self.planned(), self.planned()
@@ -305,8 +316,20 @@ class TraceTests(TraceHarness):
         self.assertIn(host, remote_trace._BUSY)
         with mock.patch.object(remote_trace.time, 'monotonic', return_value=remote_trace._BUSY[host]['until'] + 1):
             self.assertIsNone(remote_trace._busy_until(host))
+        # Clearing process memory cannot bypass the durable cancellation lease.
+        with self.assertRaisesRegex(ValueError, 'recording still holds'):
+            self.start(second)
+        target = self.store.audit_records(record_id=result['audit_id'])[0]['target']
+        conn = self.store._transaction()
+        try:
+            target['spawned_at'] = '2000-01-01T00:00:00+00:00'
+            conn.execute('UPDATE audit SET attempted_at = ?, target = ? WHERE id = ?',
+                         (target['spawned_at'], json.dumps(target), result['audit_id']))
+            conn.execute('COMMIT')
+        finally:
+            conn.close()
         self.trace_handler = None
-        self.assertEqual(self.finish(self.start(second))['state'], 'done')
+        self.assertEqual(self.finish(self.start())['state'], 'done')
 
     def test_save_parsed_only_private_file_and_delete(self):
         result = self.finish(self.start())

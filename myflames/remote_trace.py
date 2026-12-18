@@ -641,15 +641,6 @@ def run(payload, workspace):
                 'fingerprint': target['trust']['fingerprint'],
             }
             registry['jobs'][key] = job
-        # Reject another process's non-expired recording on the same host-key
-        # fingerprint even under a distinct saved SSH connection name.
-        fingerprint = target['trust']['fingerprint']
-        for row in workspace.store.audit_records(status='pending'):
-            if (row.get('operation') == OPERATION
-                    and not remote_actions._trace_claim_expired(row)
-                    and isinstance(row.get('target'), dict)
-                    and row['target'].get('host_key_fingerprint') == fingerprint):
-                _refuse('A recording is already active on this host.', 'busy')
         # Use the existing remote-action audit claim, including pending-command
         # exclusion. An audit failure refuses before launching the worker.
         audit.password = remote_service._secret(target['ssh'])
@@ -732,6 +723,16 @@ def _execute(workspace, job, audit):
         known.append(session_pw)
     context_samples = {}
     confirmed_exit = False
+    spawn_claim = None
+
+    def release_spawn_claim():
+        nonlocal spawn_claim
+        if spawn_claim is not None:
+            if spawn_claim.in_transaction:
+                spawn_claim.execute('ROLLBACK')
+            spawn_claim.close()
+            spawn_claim = None
+
     try:
         _current(workspace, target)
         secret = remote_service._secret(target['ssh'])
@@ -757,6 +758,8 @@ def _execute(workspace, job, audit):
                 if hashlib.sha256(pre['program'].encode('utf-8')).hexdigest() != details['program_sha256']:
                     _refuse('The reviewed program changed; nothing was run.')
                 _current(workspace, target)
+                if job['spawned']:
+                    remote_actions._trace_check_running_lease(audit)
 
             check()
 
@@ -775,15 +778,23 @@ def _execute(workspace, job, audit):
                 # potentially slow exit-time symbol resolution finishes.
                 context_sample('second')
 
+            def before_spawn():
+                nonlocal spawn_claim
+                check()
+                spawn_claim = remote_actions._trace_prepare_spawn(audit)
+
             def spawned():
-                nonlocal timer
+                nonlocal timer, spawn_claim
                 job['spawned'] = True
                 budget = details['kill_budget_s']
                 with _LOCK:
                     _BUSY[target['host_key']].update(until=time.monotonic() + budget,
                                                     wall_until=time.time() + budget)
                     job['public'].update(state='running', started_at=_iso())
-                remote_actions._record_spawn(audit, operation=OPERATION)
+                try:
+                    remote_actions._trace_record_spawn(audit, spawn_claim)
+                finally:
+                    release_spawn_claim()
                 # on_spawn precedes stdin delivery, so the first SQL snapshot
                 # is ready before the bpftrace program can begin.
                 context_sample('first')
@@ -800,7 +811,14 @@ def _execute(workspace, job, audit):
             result = galera_host.run(details['argv'], target['ssh'], secret, details['kill_budget_s'],
                                      trace=True, stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
                                      cancel=event, host_key_alias=remote_service._host_key_alias(target['ssh']),
-                                     before_login=check, on_spawn=spawned)
+                                     before_login=before_spawn, on_spawn=spawned)
+            # Popen failure returns without on_spawn. Release its transaction
+            # before audit completion opens another SQLite writer.
+            release_spawn_claim()
+            # Successful transport exit is conclusive even if parsing fails.
+            # An SSH error without bpftrace output remains uncertain.
+            confirmed_exit = (result.get('outcome') == 'ok'
+                              or (result.get('outcome') == 'error' and bool(result.get('output'))))
             if event.is_set():
                 state, message, parsed = 'cancelled', CANCEL_MESSAGE, None
             elif result.get('truncated') or len(result.get('output', '').encode('utf-8')) > OUTPUT_CAP:
@@ -846,11 +864,12 @@ def _execute(workspace, job, audit):
                 message = _redact_text(message, known)
             with _LOCK:
                 job['public'].update(state=state, message=message, result=parsed, context=context)
-            audit_status = ('ok' if state == 'done' else
-                            'error' if state != 'cancelled' and result.get('outcome') in ('ok', 'error') else
-                            'unknown' if job['spawned'] else 'refused')
+            audit_status = ('refused' if not job['spawned'] else
+                            'unknown' if not confirmed_exit else
+                            'ok' if state == 'done' else 'error')
             audit.complete(audit_status, outcome=state, message=message)
     except (Exception, read_cancel.CancelledRead) as exc:
+        release_spawn_claim()
         try:
             saved_pw = workspace.store.connection_with_saved_password(target['ctx']['route']).get('password')
             if isinstance(saved_pw, str) and saved_pw and saved_pw not in known:
@@ -868,8 +887,10 @@ def _execute(workspace, job, audit):
             if event.is_set() else _redact_text(str(exc), known)
         with _LOCK:
             job['public'].update(state=state, message=message)
-        audit.complete('unknown' if job['spawned'] else 'refused', outcome=state, message=message)
+        audit.complete(('error' if confirmed_exit else 'unknown') if job['spawned'] else 'refused',
+                       outcome=state, message=message)
     finally:
+        release_spawn_claim()
         if timer is not None:
             timer.cancel()
             timer.join()
