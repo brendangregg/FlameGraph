@@ -770,6 +770,18 @@ def entries(
         except ValueError:
             ver_error = "bpftrace version could not be read (%s)." % _clean_text(ver_str, 32)
 
+    # Below bpftrace 0.20 under sudo, the settings for stack maps and symbol
+    # caching reach bpftrace only through a sudoers env_keep line (readiness
+    # reports it); without them a stack recording loses stacks or runs out of
+    # time while resolving symbols (lab: 0.17 off_cpu over 170 s for 10 s).
+    env_keep_missing = False
+    if isinstance(readiness, dict) and parsed_ver is not None and parsed_ver[:2] < (0, 20):
+        ebpf_view = readiness.get("ebpf") if isinstance(readiness.get("ebpf"), dict) else readiness
+        sudo_view = ebpf_view.get("sudo") if isinstance(ebpf_view.get("sudo"), dict) else {}
+        ssh_view = readiness.get("ssh") if isinstance(readiness.get("ssh"), dict) else {}
+        root = ebpf_view.get("root_login") is True or ssh_view.get("root") is True
+        env_keep_missing = not root and sudo_view.get("env_keep") in ("missing", "unknown")
+
     out: List[Dict[str, Any]] = []
     for entry in CATALOG:
         why_not: Optional[str] = None
@@ -787,6 +799,12 @@ def entries(
                     entry.min_version,
                     _clean_text(ver_str, 32),
                 )
+        if why_not is None and env_keep_missing and entry.kind == "stacks":
+            why_not = (
+                "%s on bpftrace %s needs the sudoers Defaults line shown above, so its settings "
+                "for stack maps and symbol caching reach bpftrace through sudo."
+                % (entry.title, _clean_text(ver_str, 32))
+            )
         if why_not is None and btf is False:
             if "btf" in entry.needs:
                 why_not = (

@@ -8,6 +8,8 @@
 
 .recordings-view .rec-section { margin-top: var(--space-5); }
 .recordings-view .rec-section h3 { margin: 0 0 var(--space-1); font-size: var(--text-base); }
+.recordings-view .rec-section > p:not(.hint) { margin: 0 0 var(--space-2); font-size: var(--text-base); }
+.recording-confirm [data-plan-note] { margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
 .recordings-view .rec-catalog { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-2); }
 .recordings-view .rec-card {
   display: grid; gap: var(--space-1-5); padding: var(--space-3);

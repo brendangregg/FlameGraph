@@ -1411,14 +1411,218 @@ _INSTALL = {
 }
 
 
-def _run_text(run, argv):
+_BPFTRACE_VERSION_RE = re.compile(
+    r'(?:^|\s)bpftrace\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:[-+][A-Za-z0-9._-]+)?(?=\s|\Z)'
+)
+_SUDO_MATCHING_HDR = re.compile(r'^Matching Defaults entries for \S+ on \S+:\Z')
+_SUDO_CMD_DEFAULTS_HDR = re.compile(r'^Runas and Command-specific defaults for \S+(?: on \S+)?:\Z')
+_SUDO_USER_CMNDS_HDR = re.compile(r'^User \S+ may run the following commands on \S+:\Z')
+_SUDO_DEFAULTS_CMD_RE = re.compile(r'^Defaults!(\S+(?:,\s*\S+)*)\s+(.+)\Z')
+_SUDO_DEFAULTS_RUNAS_RE = re.compile(r'^Defaults>\S+(?:,\s*\S+)*\s+(.+)\Z')
+_SUDO_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def _run_result(run, argv):
+    from . import galera_host
     try:
         result = run(argv)
     except Exception:
-        return None, ''
+        return None, '', False
     if not isinstance(result, dict):
-        return None, ''
-    return result.get('exit_code'), str(result.get('output') or '')
+        return None, '', False
+    return result.get('exit_code'), galera_host.parse_text(result), bool(result.get('truncated'))
+
+
+def _parse_defaults_settings(text):
+    """Parse a comma-separated sudoers Defaults option list; return None on syntax errors."""
+    items = []
+    i = 0
+    n = len(text)
+    while i < n:
+        while i < n and text[i] in ' \t':
+            i += 1
+        if i >= n:
+            return None
+        neg = False
+        if text[i] == '!':
+            neg = True
+            i += 1
+        match = _SUDO_IDENT_RE.match(text, i)
+        if match is None:
+            return None
+        name = match.group(0)
+        i = match.end()
+        while i < n and text[i] in ' \t':
+            i += 1
+        if neg:
+            if i < n and text[i] != ',':
+                return None
+            items.append((name, '!', ''))
+        elif i >= n or text[i] == ',':
+            items.append((name, 'flag', ''))
+        else:
+            if text.startswith('+=', i) or text.startswith('-=', i):
+                op = text[i:i + 2]
+                i += 2
+            elif text[i] == '=':
+                op = '='
+                i += 1
+            else:
+                return None
+            while i < n and text[i] in ' \t':
+                i += 1
+            if i >= n:
+                return None
+            if text[i] == '"':
+                i += 1
+                start = i
+                while i < n and text[i] != '"':
+                    i += 1
+                if i >= n:
+                    return None
+                value = text[start:i]
+                i += 1
+            else:
+                start = i
+                while i < n and text[i] not in ' \t,"':
+                    i += 1
+                if i == start or (i < n and text[i] == '"'):
+                    return None
+                value = text[start:i]
+            while i < n and text[i] in ' \t':
+                i += 1
+            if i < n and text[i] != ',':
+                return None
+            items.append((name, op, value))
+        if i < n:
+            i += 1  # consume ','
+            if i >= n:
+                return None
+    return items if items else None
+
+
+def _extract_env_keep_names(value, allowed_exact):
+    found = set()
+    for token in value.split():
+        if token in allowed_exact:
+            found.add(token)
+        elif '=' in token:
+            key, _, _ = token.partition('=')
+            if key in allowed_exact and token == allowed_exact[key]:
+                found.add(key)
+    return found
+
+
+def _parse_sudo_env_keep(output, path, required_names):
+    """Parse only the 'Runas and Command-specific defaults' section of `sudo -n -l`."""
+    from . import galera_host
+    if not required_names:
+        return 'not_needed'
+    if not isinstance(output, str) or not output.strip():
+        return 'unknown'
+    allowed_exact = {
+        galera_host.TRACE_ENV_MAP_KEYS_NAME: galera_host._TRACE_ENV_MAP_KEYS,
+        galera_host.TRACE_ENV_CACHE_SYMBOLS_NAME: galera_host._TRACE_ENV_CACHE_SYMBOLS,
+    }
+    section = None
+    saw_listing = False
+    saw_cmd_defaults = False
+    cmd_entries = []
+
+    def enter_header(line):
+        nonlocal section, saw_listing, saw_cmd_defaults
+        if _SUDO_MATCHING_HDR.fullmatch(line):
+            section = 'matching'
+            saw_listing = True
+            return True
+        if _SUDO_CMD_DEFAULTS_HDR.fullmatch(line):
+            if saw_cmd_defaults:
+                return False
+            section = 'cmd_defaults'
+            saw_cmd_defaults = True
+            saw_listing = True
+            return True
+        if _SUDO_USER_CMNDS_HDR.fullmatch(line):
+            section = 'user_cmds'
+            saw_listing = True
+            return True
+        return False
+
+    for raw in output.splitlines():
+        line = raw.rstrip('\r')
+        if line == '':
+            section = None
+            continue
+        if section is None:
+            if line.startswith('sudo: '):
+                continue
+            if not enter_header(line):
+                return 'unknown'
+            continue
+        if line[0] in (' ', '\t'):
+            if section == 'cmd_defaults':
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith('Defaults'):
+                    cmd_entries.append(stripped)
+                elif cmd_entries:
+                    cmd_entries[-1] = cmd_entries[-1] + ' ' + stripped
+                else:
+                    return 'unknown'
+            continue
+        if not enter_header(line):
+            return 'unknown'
+
+    if not saw_listing:
+        return 'unknown'
+    if not saw_cmd_defaults or not cmd_entries:
+        return 'missing'
+
+    kept = set()
+    ambiguous = False
+    for entry in cmd_entries:
+        if entry.startswith('Defaults>'):
+            match = _SUDO_DEFAULTS_RUNAS_RE.match(entry)
+            if match is None:
+                return 'unknown'
+            settings = _parse_defaults_settings(match.group(1))
+            if settings is None:
+                return 'unknown'
+            if any(name == 'env_keep' and op in ('!', '=', '-=') for name, op, _ in settings):
+                ambiguous = True
+            continue
+        if not entry.startswith('Defaults!'):
+            return 'unknown'
+        match = _SUDO_DEFAULTS_CMD_RE.match(entry)
+        if match is None:
+            return 'unknown'
+        targets = [t.strip() for t in match.group(1).split(',')]
+        settings = _parse_defaults_settings(match.group(2))
+        if settings is None:
+            return 'unknown'
+        has_alias = any(
+            not t.startswith('/') or t.endswith('/') or any(c in t for c in '*?[]!')
+            for t in targets
+        )
+        if has_alias and any(name in ('env_keep', 'env_reset') for name, _, _ in settings):
+            ambiguous = True
+        if path in targets:
+            for name, op, value in settings:
+                if name != 'env_keep':
+                    continue
+                if op == '!':
+                    kept.clear()
+                elif op == '=':
+                    kept = _extract_env_keep_names(value, allowed_exact)
+                elif op == '+=':
+                    kept.update(_extract_env_keep_names(value, allowed_exact))
+                elif op == '-=':
+                    kept.difference_update(_extract_env_keep_names(value, allowed_exact))
+
+    if ambiguous:
+        return 'unknown'
+    return 'present' if set(required_names).issubset(kept) else 'missing'
 
 
 # ELF64 little-endian constants from include/uapi/linux/elf.h and
@@ -1479,9 +1683,9 @@ def readiness(remote, run, clock=time.time, user=None):
             break
     version = None
     if path is not None:
-        code, output = _run_text(run, (path, '--version'))
-        found = re.search(r'bpftrace v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)', output)
-        version = found.group(1) if code == 0 and found else None
+        code, output, truncated = _run_result(run, (path, '--version'))
+        found = _BPFTRACE_VERSION_RE.search(output) if code == 0 and not truncated else None
+        version = found.group(1) if found else None
     arch = _arch_detect(reader, path)
     btf = reader.exists('/sys/kernel/btf/vmlinux')
     lockdown = reader.read('/sys/kernel/security/lockdown')
@@ -1490,30 +1694,78 @@ def readiness(remote, run, clock=time.time, user=None):
                    for name in ('unprivileged_bpf_disabled', 'perf_event_paranoid', 'kptr_restrict'))
     release = _hm3_read_os_release(reader)
     distro = (parse_os_release(release) if release is not None else {}).get('id')
-    sudo = {'status': 'unknown', 'detail': 'bpftrace is not installed, so sudo was not checked.',
-            'sudoers_line': None}
-    if path is not None:
+    root_login = (user == 'root') if isinstance(user, str) else None
+    is_root = root_login is True
+    sudo = {
+        'status': 'unknown',
+        'detail': 'bpftrace is not installed, so sudo was not checked.',
+        'sudoers_line': None,
+        'env_keep': 'not_needed' if is_root else 'unknown',
+        'defaults_line': None,
+    }
+    if path is not None and version is None:
+        sudo['detail'] = 'The bpftrace version could not be read, so sudo was not checked.'
+    elif path is not None:
         from . import galera_host
-        # Check and display the exact command the run will use for the detected
-        # bpftrace version (including the fixed /usr/bin/env prefix below 0.20).
+        # Never grant sudo on /usr/bin/env: the sudoers rule always matches
+        # <bpftrace> -f json -, and older releases rely on Defaults!<bpftrace>
+        # env_keep += "..." so /usr/bin/env before sudo survives env_reset.
         trace_tail = galera_host.trace_tail(path, version=version)
-        code, output = _run_text(run, ('sudo', '-n', '-l', '-l', '--') + trace_tail)
+        env_names = galera_host.trace_env_names(version)
+        needs_env_keep = bool(env_names) and not is_root
+        defaults_line = galera_host.trace_defaults_line(path, version) if needs_env_keep else None
+        code, output, _ = _run_result(run, ('sudo', '-n', '-l', '-l', '--') + trace_tail)
         if code == 0:
-            sudo = {'status': 'allowed', 'detail': 'sudo -n allows bpftrace for this user.', 'sudoers_line': None}
+            if needs_env_keep:
+                list_code, list_output, list_truncated = _run_result(run, galera_host.SUDO_LIST_C)
+                env_keep = (
+                    _parse_sudo_env_keep(list_output, path, env_names)
+                    if list_code == 0 and not list_truncated else 'unknown'
+                )
+                shown_defaults = None if env_keep == 'present' else defaults_line
+                if env_keep == 'present':
+                    detail = 'sudo -n allows bpftrace and keeps the required environment variables for this user.'
+                elif env_keep == 'missing':
+                    detail = ('sudo -n allows bpftrace, but the sudoers Defaults line to keep %s is missing.'
+                              % ' and '.join(env_names))
+                else:
+                    detail = ('sudo -n allows bpftrace, but sudoers env_keep for %s could not be verified.'
+                              % ' and '.join(env_names))
+            else:
+                env_keep = 'not_needed'
+                shown_defaults = None
+                detail = 'sudo -n allows bpftrace for this user.'
+            sudo = {
+                'status': 'allowed',
+                'detail': detail,
+                'sudoers_line': None,
+                'env_keep': env_keep,
+                'defaults_line': shown_defaults,
+            }
         elif code is None:
-            sudo['detail'] = 'The sudo check could not run.'
+            sudo = {
+                'status': 'unknown',
+                'detail': 'The sudo check could not run.',
+                'sudoers_line': None,
+                'env_keep': 'unknown' if needs_env_keep else 'not_needed',
+                'defaults_line': defaults_line,
+            }
         else:
             subject = user if isinstance(user, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,31}', user) \
                 and user.casefold() != 'all' else '<ssh user>'
             status = 'password_required' if 'password is required' in output else 'not_allowed'
-            sudo = {'status': status,
-                    'detail': ('sudo -n needs a password for bpftrace.' if status == 'password_required'
-                               else 'sudo -n does not allow bpftrace for this user.'),
-                    'sudoers_line': '%s ALL=(root) NOPASSWD: %s' % (subject, ' '.join(trace_tail))}
+            sudo = {
+                'status': status,
+                'detail': ('sudo -n needs a password for bpftrace.' if status == 'password_required'
+                           else 'sudo -n does not allow bpftrace for this user.'),
+                'sudoers_line': '%s ALL=(root) NOPASSWD: %s' % (subject, ' '.join(trace_tail)),
+                'env_keep': 'unknown' if needs_env_keep else 'not_needed',
+                'defaults_line': defaults_line,
+            }
     return {'bpftrace': {'path': path, 'version': version}, 'arch': arch, 'btf': btf, 'lockdown': mode,
             'unprivileged_bpf_disabled': sysctls['unprivileged_bpf_disabled'],
             'perf_event_paranoid': sysctls['perf_event_paranoid'], 'kptr_restrict': sysctls['kptr_restrict'],
-            'sudo': sudo, 'root_login': (user == 'root') if isinstance(user, str) else None,
+            'sudo': sudo, 'root_login': root_login,
             'install_command': None if path is not None else _INSTALL.get(distro),
             'unreadable': reader.finish()}
 

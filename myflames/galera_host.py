@@ -31,7 +31,7 @@ _CLEANUP_SECONDS = 2.0
 _DEFAULT_CAP = object()
 TRACE_OUTPUT_CAP = 8 << 20
 TRACE_STDIN_CAP = 64 << 10
-_BPFTRACE = re.compile(r'(?:bpftrace|/usr/(?:local/)?s?bin/bpftrace)\Z')
+_BPFTRACE = re.compile(r'/usr/(?:local/)?s?bin/bpftrace\Z')
 
 # Fixed /usr/bin/env prefix for older bpftrace releases (before config blocks
 # in 0.20, CHANGELOG #2815, and before the user symbol cache fix in 0.19,
@@ -52,16 +52,22 @@ _BPFTRACE = re.compile(r'(?:bpftrace|/usr/(?:local/)?s?bin/bpftrace)\Z')
 #   +103 s). Every catalog recording filters to one mysqld PID, so caching
 #   (value 1) is correct here.
 TRACE_ENV_BIN = '/usr/bin/env'
+#: The full sudo listing, in the C locale so its section headers are the
+#: untranslated ones the readiness parser reads (sudo translates them, and ssh
+#: may pass the local LANG). env runs as the SSH user, before sudo.
+SUDO_LIST_C = (TRACE_ENV_BIN, 'LC_ALL=C', 'sudo', '-n', '-l')
 TRACE_MAP_KEYS_MAX = 16384
 TRACE_CACHE_USER_SYMBOLS = 1
-_TRACE_ENV_MAP_KEYS = 'BPFTRACE_MAP_KEYS_MAX=%d' % TRACE_MAP_KEYS_MAX
-_TRACE_ENV_CACHE_SYMBOLS = 'BPFTRACE_CACHE_USER_SYMBOLS=%d' % TRACE_CACHE_USER_SYMBOLS
+TRACE_ENV_MAP_KEYS_NAME = 'BPFTRACE_MAP_KEYS_MAX'
+TRACE_ENV_CACHE_SYMBOLS_NAME = 'BPFTRACE_CACHE_USER_SYMBOLS'
+_TRACE_ENV_MAP_KEYS = '%s=%d' % (TRACE_ENV_MAP_KEYS_NAME, TRACE_MAP_KEYS_MAX)
+_TRACE_ENV_CACHE_SYMBOLS = '%s=%d' % (TRACE_ENV_CACHE_SYMBOLS_NAME, TRACE_CACHE_USER_SYMBOLS)
 _TRACE_ENV_PREFIXES = (
     (),
     (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS),
     (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS, _TRACE_ENV_CACHE_SYMBOLS),
 )
-_TRACE_VERSION_RE = re.compile(r'^v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?')
+_TRACE_VERSION_RE = re.compile(r'^v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:[-+][A-Za-z0-9._-]+)?\Z')
 
 
 def _trace_version_tuple(version):
@@ -75,33 +81,67 @@ def _trace_version_tuple(version):
     return (int(match.group(1)), int(match.group(2)))
 
 
-def trace_tail(path, version=None):
-    """Return the exact post-sudo trace argv tuple for ``path`` and ``version``."""
+def trace_env_names(version):
+    """Return the environment variable names required for ``version``."""
+    ver = _trace_version_tuple(version)
+    if ver is None or ver >= (0, 20):
+        return ()
+    if ver < (0, 19):
+        return (TRACE_ENV_MAP_KEYS_NAME, TRACE_ENV_CACHE_SYMBOLS_NAME)
+    return (TRACE_ENV_MAP_KEYS_NAME,)
+
+
+def trace_env_prefix(version):
+    """Return the fixed pre-sudo ``/usr/bin/env`` argv tuple for ``version``."""
+    ver = _trace_version_tuple(version)
+    if ver is None or ver >= (0, 20):
+        return ()
+    if ver < (0, 19):
+        return (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS, _TRACE_ENV_CACHE_SYMBOLS)
+    return (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS)
+
+
+def trace_defaults_line(path, version):
+    """Return the sudoers ``Defaults!<path> env_keep += ...`` line, or None."""
     if not isinstance(path, str) or _BPFTRACE.fullmatch(path) is None:
         raise ValueError('An allowlisted bpftrace path is required.')
-    ver = _trace_version_tuple(version)
-    prefix = ()
-    if ver is not None and ver < (0, 20):
-        if ver < (0, 19):
-            prefix = (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS, _TRACE_ENV_CACHE_SYMBOLS)
-        else:
-            prefix = (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS)
-    return prefix + (path, '-f', 'json', '-')
+    names = trace_env_names(version)
+    if not names:
+        return None
+    return 'Defaults!%s env_keep += "%s"' % (path, ' '.join(names))
+
+
+def trace_tail(path, version=None):
+    """Return the exact post-sudo trace argv tuple for ``path``."""
+    if not isinstance(path, str) or _BPFTRACE.fullmatch(path) is None:
+        raise ValueError('An allowlisted bpftrace path is required.')
+    _trace_version_tuple(version)
+    return (path, '-f', 'json', '-')
 
 
 def trace_argv(path, version=None, sudo=False):
-    """Return the exact trace argv list, with optional ``sudo -n --``."""
+    """Return the exact trace argv list, placing ``/usr/bin/env`` before ``sudo -n --``."""
+    prefix = trace_env_prefix(version)
     tail = trace_tail(path, version=version)
-    return list(_SUDO + tail if sudo else tail)
+    return list(prefix + (_SUDO if sudo else ()) + tail)
 
 
 def _trace_tail(args):
+    return (len(args) == 4
+            and _BPFTRACE.fullmatch(args[0]) is not None
+            and args[1:] == ('-f', 'json', '-'))
+
+
+def _trace_command(args):
     if len(args) < 4:
         return False
-    prefix, tail = args[:-4], args[-4:]
-    return (prefix in _TRACE_ENV_PREFIXES
-            and _BPFTRACE.fullmatch(tail[0]) is not None
-            and tail[1:] == ('-f', 'json', '-'))
+    tail = args[-4:]
+    if not _trace_tail(tail):
+        return False
+    head = args[:-4]
+    if head[-3:] == _SUDO:
+        head = head[:-3]
+    return head in _TRACE_ENV_PREFIXES
 
 
 # These properties are also the complete read protocol. No caller can add a
@@ -155,9 +195,9 @@ def _command(argv, read_only=False, remote_action=False, trace=False):
     if sum((read_only, remote_action, trace)) > 1:
         raise ValueError('Host read, remote action and trace modes are exclusive.')
     if trace:
-        tail = args[3:] if args[:3] == _SUDO else args
-        if not _trace_tail(tail):
-            raise ValueError('Only bpftrace -f json - with optional sudo -n -- and the fixed /usr/bin/env prefix is allowed.')
+        if not _trace_command(args):
+            raise ValueError('Only an allowlisted bpftrace -f json - with optional fixed /usr/bin/env '
+                             'prefix before optional sudo -n -- is allowed.')
         return ' '.join(args)
     if read_only:
         from .workspace_store import remote_unit
@@ -178,7 +218,7 @@ def _command(argv, read_only=False, remote_action=False, trace=False):
                 raise ValueError('Expected one saved service unit or the fixed candidates.')
         elif args == ('systemctl', 'is-enabled', '--', BOOTSTRAP_UNIT):
             pass
-        elif args == ('sudo', '-n', '-l', '-l'):
+        elif args == SUDO_LIST_C or args == ('sudo', '-n', '-l', '-l'):
             pass
         elif args[:5] == ('sudo', '-n', '-l', '-l', '--') and len(args) > 5:
             _validate_service_action(args[5:])

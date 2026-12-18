@@ -266,6 +266,48 @@ try {
   await clickText(view("recordings"), "Check this host");
   await waitFor(() => calls.readiness.length === 1, "the readiness check");
   await shoot("recordings-catalog");
+  assert.equal(await page.$(`${view("recordings")} [data-recordings-env-keep]`), null, "no env_keep step when sudo keeps the settings");
+
+  // ---- 4b. bpftrace below 0.20 without the sudoers Defaults line ------------------------
+  const defaultsLine = 'Defaults!/usr/bin/bpftrace env_keep += "BPFTRACE_MAP_KEYS_MAX BPFTRACE_CACHE_USER_SYMBOLS"';
+  const envReadiness = structuredClone(readiness);
+  envReadiness.ebpf.bpftrace.version = "0.17.0";
+  envReadiness.ebpf.sudo = {
+    status: "allowed", sudoers_line: null, env_keep: "missing", defaults_line: defaultsLine,
+    detail: "sudo -n allows bpftrace, but the sudoers Defaults line to keep BPFTRACE_MAP_KEYS_MAX and BPFTRACE_CACHE_USER_SYMBOLS is missing.",
+  };
+  const cpuEntry = envReadiness.catalog.find((c) => c.id === "cpu_profile");
+  Object.assign(cpuEntry, { enabled: false, why_not: "CPU profile on bpftrace 0.17.0 needs the sudoers Defaults line shown above, so its settings for stack maps and symbol caching reach bpftrace through sudo." });
+  const savedReadiness = structuredClone(readiness);
+  const swapReadiness = (next) => { for (const key of Object.keys(readiness)) delete readiness[key]; Object.assign(readiness, structuredClone(next)); };
+  swapReadiness(envReadiness);
+  await clickText(view("recordings"), "Check this host");
+  await waitFor(() => calls.readiness.length === 2, "the env_keep readiness check");
+  await page.waitForSelector(`${view("recordings")} [data-recordings-env-keep]`, { visible: true });
+  const envText = await text(`${view("recordings")} [data-recordings-env-keep]`);
+  assert.match(envText, /Defaults line to keep BPFTRACE_MAP_KEYS_MAX/);
+  assert.ok(envText.includes(defaultsLine), "the exact Defaults line is shown to copy");
+  assert.equal(await page.$(`${view("recordings")} [data-recordings-sudo]`), null, "sudo itself is allowed: no sudoers rule step");
+  assert.equal(await page.$eval(`${view("recordings")} button[data-action="record"][data-catalog="cpu_profile"]`, (b) => b.disabled), true,
+    "stack recordings wait for the Defaults line");
+  assert.match(await text(`${view("recordings")} [data-catalog="cpu_profile"] [data-why]`), /needs the sudoers Defaults line/);
+  await noOverflow("recordings env_keep 1440");
+  await shoot("recordings-env-keep");
+  // Other recordings still run; their plan says what the missing line costs.
+  const envNote = "sudoers does not confirm env_keep for BPFTRACE_MAP_KEYS_MAX and BPFTRACE_CACHE_USER_SYMBOLS, so bpftrace maps are limited to 4096 keys.";
+  planReply = (body) => ({ status: 200, body: { ...planFor(body), note: envNote } });
+  await clickText(`${view("recordings")} [data-catalog="fsync_by_file"]`, "Record");
+  await page.waitForSelector("dialog.recording-confirm[open]", { visible: true });
+  assert.equal(await text("dialog.recording-confirm [data-plan-note]"), envNote, "the plan note is shown as plain text");
+  await shoot("confirm-note");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog.recording-confirm", { hidden: true });
+  assert.equal(calls.run.length, 0, "closing the review runs nothing");
+  planReply = null;
+  swapReadiness(savedReadiness);
+  await clickText(view("recordings"), "Check this host");
+  await waitFor(() => calls.readiness.length === 3, "the readiness check after the Defaults line");
+  await page.waitForSelector(`${view("recordings")} [data-recordings-env-keep]`, { hidden: true });
 
   // ---- 5. A refused plan --------------------------------------------------------------
   planReply = () => ({ status: 400, body: { error: "The process id changed since the link was proved. Check the host again." } });

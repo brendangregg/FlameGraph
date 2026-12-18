@@ -329,7 +329,10 @@ def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
     proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret), hide=all_secrets),
                           all_secrets)
     _current(workspace, target)
-    ebpf = _redact_value(host_metrics.readiness(remote, _runner(workspace, target, secret)), all_secrets)
+    ebpf = _redact_value(
+        host_metrics.readiness(remote, _runner(workspace, target, secret), user=target['ssh'].get('user')),
+        all_secrets,
+    )
     root = target['ssh'].get('user') == 'root'
     ebpf['root_login'] = root
     checked_at = _iso()
@@ -552,6 +555,31 @@ def plan(payload, workspace):
             _refuse((entry or {}).get('why_not') or 'This recording is unavailable.', 'unavailable')
         options = _options(entry, payload['options'])
         version = ready['ebpf']['bpftrace']['version']
+        bpftrace_path = ready['ebpf']['bpftrace']['path']
+        env_names = galera_host.trace_env_names(version)
+        env_note = None
+        if env_names and not ready['ssh']['root']:
+            sudo_info = ready['ebpf'].get('sudo') or {}
+            if sudo_info.get('env_keep') != 'present':
+                defaults_line = (sudo_info.get('defaults_line')
+                                 or galera_host.trace_defaults_line(bpftrace_path, version))
+                catalog_entry = next((e for e in ebpf_catalog.CATALOG if e.id == entry['id']), None)
+                kind = entry.get('kind')
+                if kind is None and catalog_entry is not None:
+                    kind = getattr(catalog_entry, 'kind', None)
+                is_stack = (kind == 'stacks') if isinstance(kind, str) else entry['id'] in ('cpu_profile', 'off_cpu')
+                if is_stack:
+                    raise remote_actions.RemoteActionRefusal(
+                        'Stack recordings on bpftrace %s under sudo require sudoers env_keep. '
+                        'Add %s to sudoers and check this host again.' % (version, defaults_line),
+                        code='unavailable',
+                        sudoers_line=defaults_line,
+                    )
+                env_note = (
+                    'sudoers does not confirm env_keep for %s, so bpftrace maps are limited to 4096 keys '
+                    'and symbols resolve slowly until you add %s.'
+                    % (' and '.join(env_names), defaults_line)
+                )
         raw_arch = ready['ebpf'].get('arch')
         arch = raw_arch if isinstance(raw_arch, str) else None
         program = ebpf_catalog.program(entry['id'], options, version, ready['proof']['pid'])
@@ -561,8 +589,9 @@ def plan(payload, workspace):
         # and stack maps, v0.17.0 man_adoc_bpftrace.adoc:196-202) and before
         # 0.19 BPFTRACE_CACHE_USER_SYMBOLS defaults to 0 under ASLR (CHANGELOG
         # "Improve user symbol resolution", #2386; v0.17.0 man:211-218).
+        # With sudo, /usr/bin/env always runs before sudo -n -- (never as root).
         argv = galera_host.trace_argv(
-            ready['ebpf']['bpftrace']['path'],
+            bpftrace_path,
             version=version,
             sudo=not ready['ssh']['root'],
         )
@@ -595,9 +624,12 @@ def plan(payload, workspace):
         token = tokens.issue(OPERATION, target['identity'], details)
         registry['plans'][token] = {'target': target, 'details': details, 'program': program,
                                    'command': command, 'overhead': entry['overhead']}
-    return {'token': token, 'catalog_id': entry['id'], 'program': program, 'command': command,
-            'duration_s': duration, 'kill_budget_s': budget, 'overhead': entry['overhead'],
-            'expires_at': _iso(time.time() + tokens.ttl)}
+    plan_view = {'token': token, 'catalog_id': entry['id'], 'program': program, 'command': command,
+                 'duration_s': duration, 'kill_budget_s': budget, 'overhead': entry['overhead'],
+                 'expires_at': _iso(time.time() + tokens.ttl)}
+    if env_note is not None:
+        plan_view['note'] = env_note
+    return plan_view
 
 
 def _view(job):

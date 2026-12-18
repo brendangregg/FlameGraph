@@ -78,60 +78,65 @@ class EnvPrefixPlanTests(TraceHarness):
         self.assertEqual(galera_host.TRACE_CACHE_USER_SYMBOLS, 1)
 
         path = '/usr/bin/bpftrace'
-        # < 0.19: both BPFTRACE_MAP_KEYS_MAX and BPFTRACE_CACHE_USER_SYMBOLS=1
+        # < 0.19: both BPFTRACE_MAP_KEYS_MAX and BPFTRACE_CACHE_USER_SYMBOLS=1, BEFORE sudo
         for ver in ('0.14.0', '0.17.0', '0.18.9', 'v0.17.0'):
-            expected_tail = [
+            prefix = [
                 '/usr/bin/env',
                 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
                 'BPFTRACE_CACHE_USER_SYMBOLS=1',
-                path, '-f', 'json', '-',
             ]
-            self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=False), expected_tail)
+            tail = [path, '-f', 'json', '-']
+            self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=False), prefix + tail)
             self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=True),
-                             ['sudo', '-n', '--'] + expected_tail)
+                             prefix + ['sudo', '-n', '--'] + tail)
 
-        # 0.19.x: only BPFTRACE_MAP_KEYS_MAX (symbol cache fixed in 0.19, #2386)
+        # 0.19.x: only BPFTRACE_MAP_KEYS_MAX (symbol cache fixed in 0.19, #2386), BEFORE sudo
         for ver in ('0.19.0', '0.19.1', 'v0.19.0'):
-            expected_tail = [
+            prefix = [
                 '/usr/bin/env',
                 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
-                path, '-f', 'json', '-',
             ]
-            self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=False), expected_tail)
+            tail = [path, '-f', 'json', '-']
+            self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=False), prefix + tail)
             self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=True),
-                             ['sudo', '-n', '--'] + expected_tail)
+                             prefix + ['sudo', '-n', '--'] + tail)
 
         # 0.20+: unchanged (config block supported)
         for ver in ('0.20.0', '0.20.2', '0.26.0', '1.0.0', None):
-            expected_tail = [path, '-f', 'json', '-']
-            self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=False), expected_tail)
+            tail = [path, '-f', 'json', '-']
+            self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=False), tail)
             self.assertEqual(galera_host.trace_argv(path, version=ver, sudo=True),
-                             ['sudo', '-n', '--'] + expected_tail)
+                             ['sudo', '-n', '--'] + tail)
 
     def test_plan_and_run_use_env_prefix_by_version_for_sudo_and_root(self):
         n = galera_host.TRACE_MAP_KEYS_MAX
+        tail = ['/usr/bin/bpftrace', '-f', 'json', '-']
         cases = (
             ('0.14.0', ['/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
-                        'BPFTRACE_CACHE_USER_SYMBOLS=1', '/usr/bin/bpftrace', '-f', 'json', '-']),
+                        'BPFTRACE_CACHE_USER_SYMBOLS=1']),
             ('0.17.0', ['/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
-                        'BPFTRACE_CACHE_USER_SYMBOLS=1', '/usr/bin/bpftrace', '-f', 'json', '-']),
-            ('0.19.0', ['/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
-                        '/usr/bin/bpftrace', '-f', 'json', '-']),
-            ('0.20.2', ['/usr/bin/bpftrace', '-f', 'json', '-']),
-            ('0.26.0', ['/usr/bin/bpftrace', '-f', 'json', '-']),
+                        'BPFTRACE_CACHE_USER_SYMBOLS=1']),
+            ('0.19.0', ['/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n]),
+            ('0.20.2', []),
+            ('0.26.0', []),
         )
         for is_root in (False, True):
             self._set_ssh_user('root' if is_root else 'ops')
-            for ver, tail in cases:
+            for ver, prefix in cases:
                 with self.subTest(root=is_root, version=ver):
                     self.trace_commands.clear()
+                    needs_keep = bool(prefix) and not is_root
                     self.ebpf = {
                         'bpftrace': {'path': '/usr/bin/bpftrace', 'version': ver},
                         'btf': True,
-                        'sudo': {'status': 'not_allowed' if is_root else 'allowed'},
+                        'sudo': {
+                            'status': 'not_allowed' if is_root else 'allowed',
+                            'env_keep': 'present' if needs_keep else 'not_needed',
+                            'defaults_line': None,
+                        },
                         'root_login': is_root,
                     }
-                    expected = tail if is_root else ['sudo', '-n', '--'] + tail
+                    expected = prefix + tail if is_root else prefix + ['sudo', '-n', '--'] + tail
                     plan = self.planned()
                     self.assertEqual(plan['command'], ' '.join(expected))
                     stored = self.workspace.remote_traces['plans'][plan['token']]
@@ -144,7 +149,7 @@ class EnvPrefixPlanTests(TraceHarness):
         self.ebpf = {
             'bpftrace': {'path': '/usr/bin/bpftrace', 'version': '0.17.0'},
             'btf': True,
-            'sudo': {'status': 'allowed'},
+            'sudo': {'status': 'allowed', 'env_keep': 'present', 'defaults_line': None},
             'root_login': False,
         }
         plan = self.planned()
@@ -169,24 +174,24 @@ class GaleraHostEnvAllowlistTests(unittest.TestCase):
             ['/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n],
             ['/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n, 'BPFTRACE_CACHE_USER_SYMBOLS=1'],
         )
-        for binary in ('bpftrace', '/usr/bin/bpftrace', '/usr/sbin/bpftrace',
+        for binary in ('/usr/bin/bpftrace', '/usr/sbin/bpftrace',
                        '/usr/local/bin/bpftrace', '/usr/local/sbin/bpftrace'):
+            tail = [binary, '-f', 'json', '-']
             for env_prefix in env_prefixes:
-                tail = env_prefix + [binary, '-f', 'json', '-']
                 for sudo_prefix in ([], ['sudo', '-n', '--']):
-                    args = sudo_prefix + tail
+                    args = env_prefix + sudo_prefix + tail
                     with self.subTest(mode='trace', args=args):
                         self.assertEqual(galera_host._command(args, trace=True), ' '.join(args))
                     for flags in ({}, {'read_only': True}, {'remote_action': True}):
                         with self.subTest(mode='wrong_flag', args=args, flags=flags):
                             with self.assertRaises(ValueError):
                                 galera_host._command(args, **flags)
-                sudo_list = ['sudo', '-n', '-l', '-l', '--'] + tail
-                with self.subTest(mode='read_only', args=sudo_list):
-                    self.assertEqual(galera_host._command(sudo_list, read_only=True), ' '.join(sudo_list))
-                with self.subTest(mode='list_in_trace', args=sudo_list):
-                    with self.assertRaises(ValueError):
-                        galera_host._command(sudo_list, trace=True)
+            sudo_list = ['sudo', '-n', '-l', '-l', '--'] + tail
+            with self.subTest(mode='read_only', args=sudo_list):
+                self.assertEqual(galera_host._command(sudo_list, read_only=True), ' '.join(sudo_list))
+            with self.subTest(mode='list_in_trace', args=sudo_list):
+                with self.assertRaises(ValueError):
+                    galera_host._command(sudo_list, trace=True)
 
     def test_refuses_abuse_cases_before_transport(self):
         n = galera_host.TRACE_MAP_KEYS_MAX
@@ -269,22 +274,25 @@ class GaleraHostEnvAllowlistTests(unittest.TestCase):
 
 
 class ReadinessEnvSyncTests(unittest.TestCase):
-    """Item 3: readiness sudo check and sudoers_line match the run command."""
+    """Item 3: readiness sudo check, sudoers_line and Defaults env_keep line per version."""
 
     def test_readiness_sudo_check_and_sudoers_line_match_version(self):
         n = galera_host.TRACE_MAP_KEYS_MAX
         path = '/usr/bin/bpftrace'
+        bpf_tail = (path, '-f', 'json', '-')
         cases = (
             ('0.14.0', ('/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
-                        'BPFTRACE_CACHE_USER_SYMBOLS=1', path, '-f', 'json', '-')),
+                        'BPFTRACE_CACHE_USER_SYMBOLS=1'),
+             'Defaults!%s env_keep += "BPFTRACE_MAP_KEYS_MAX BPFTRACE_CACHE_USER_SYMBOLS"' % path),
             ('0.17.0', ('/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
-                        'BPFTRACE_CACHE_USER_SYMBOLS=1', path, '-f', 'json', '-')),
-            ('0.19.0', ('/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n,
-                        path, '-f', 'json', '-')),
-            ('0.20.2', (path, '-f', 'json', '-')),
-            ('0.26.0', (path, '-f', 'json', '-')),
+                        'BPFTRACE_CACHE_USER_SYMBOLS=1'),
+             'Defaults!%s env_keep += "BPFTRACE_MAP_KEYS_MAX BPFTRACE_CACHE_USER_SYMBOLS"' % path),
+            ('0.19.0', ('/usr/bin/env', 'BPFTRACE_MAP_KEYS_MAX=%d' % n),
+             'Defaults!%s env_keep += "BPFTRACE_MAP_KEYS_MAX"' % path),
+            ('0.20.2', (), None),
+            ('0.26.0', (), None),
         )
-        for ver, expected_tail in cases:
+        for ver, expected_prefix, expected_defaults in cases:
             with self.subTest(version=ver):
                 calls = []
 
@@ -299,40 +307,55 @@ class ReadinessEnvSyncTests(unittest.TestCase):
                 result = host_metrics.readiness(_ReadinessRemote(path), run_denied, user='ops')
                 self.assertEqual(calls, [
                     (path, '--version'),
-                    ('sudo', '-n', '-l', '-l', '--') + expected_tail,
+                    ('sudo', '-n', '-l', '-l', '--') + bpf_tail,
                 ])
                 self.assertEqual(result['sudo']['status'], 'password_required')
                 self.assertEqual(
                     result['sudo']['sudoers_line'],
-                    'ops ALL=(root) NOPASSWD: ' + ' '.join(expected_tail),
+                    'ops ALL=(root) NOPASSWD: ' + ' '.join(bpf_tail),
                 )
-                # Matches the exact post-sudo tail that remote_trace.plan runs.
+                self.assertEqual(result['sudo']['defaults_line'], expected_defaults)
+                # trace_argv places /usr/bin/env before sudo -n -- (never after sudo).
                 self.assertEqual(
                     tuple(galera_host.trace_argv(path, version=ver, sudo=False)),
-                    expected_tail,
+                    expected_prefix + bpf_tail,
                 )
                 self.assertEqual(
                     tuple(galera_host.trace_argv(path, version=ver, sudo=True)),
-                    ('sudo', '-n', '--') + expected_tail,
+                    expected_prefix + ('sudo', '-n', '--') + bpf_tail,
                 )
 
-                # Invalid/reserved user falls back to <ssh user> with the same env command.
+                # Invalid/reserved user falls back to <ssh user> with the same bpftrace command.
                 all_result = host_metrics.readiness(_ReadinessRemote(path), run_denied, user='ALL')
                 self.assertEqual(
                     all_result['sudo']['sudoers_line'],
-                    '<ssh user> ALL=(root) NOPASSWD: ' + ' '.join(expected_tail),
+                    '<ssh user> ALL=(root) NOPASSWD: ' + ' '.join(bpf_tail),
                 )
+                self.assertEqual(all_result['sudo']['defaults_line'], expected_defaults)
 
-                # Allowed case succeeds on the same env-prefixed sudo check.
+                # Allowed case succeeds on the bpftrace sudo check and checks sudo -n -l below 0.20.
                 def run_allowed(argv):
                     galera_host._command(argv, read_only=True)
                     if argv == (path, '--version'):
                         return {'exit_code': 0, 'output': 'bpftrace v%s\n' % ver}
-                    return {'exit_code': 0, 'output': ' '.join(expected_tail)}
+                    if argv == galera_host.SUDO_LIST_C:
+                        names = ' '.join(galera_host.trace_env_names(ver))
+                        return {
+                            'exit_code': 0,
+                            'output': (
+                                'Runas and Command-specific defaults for ops:\n'
+                                '    Defaults!%s env_keep+="%s"\n\n'
+                                'User ops may run the following commands on db1:\n'
+                                '    (root) NOPASSWD: %s -f json -\n'
+                            ) % (path, names, path),
+                        }
+                    return {'exit_code': 0, 'output': ' '.join(bpf_tail)}
 
                 ok = host_metrics.readiness(_ReadinessRemote(path), run_allowed, user='ops')
                 self.assertEqual(ok['sudo']['status'], 'allowed')
                 self.assertIsNone(ok['sudo']['sudoers_line'])
+                self.assertIsNone(ok['sudo']['defaults_line'])
+                self.assertEqual(ok['sudo']['env_keep'], 'present' if expected_defaults else 'not_needed')
 
 
 class KillBudgetDocstringTests(unittest.TestCase):

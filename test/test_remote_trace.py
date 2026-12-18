@@ -55,7 +55,7 @@ class TraceHarness(RemoteActionsHarness):
         self.metrics.session_for = mock.Mock(side_effect=session_for)
         self.ebpf = {'bpftrace': {'path': '/usr/bin/bpftrace', 'version': '0.20.2'}, 'btf': True,
                      'sudo': {'status': 'allowed'}, 'root_login': False}
-        self.metrics.readiness = mock.Mock(side_effect=lambda *args: copy.deepcopy(self.ebpf))
+        self.metrics.readiness = mock.Mock(side_effect=lambda *args, **kwargs: copy.deepcopy(self.ebpf))
         self.metrics.host_report = mock.Mock(return_value={'schema': 'host-1.0'})
         self.metrics.take_sample = mock.Mock(side_effect=[{'t': 10}, {'t': 15}])
         self.metrics.compare = mock.Mock(return_value={'schema': 'host-1.0'})

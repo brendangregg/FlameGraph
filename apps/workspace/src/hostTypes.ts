@@ -11,6 +11,10 @@ export type HostSudo = {
   status: "allowed" | "denied" | "missing" | "unknown" | string;
   detail: string;
   sudoers_line: string | null;
+  /** Below bpftrace 0.20 under sudo: whether sudoers keeps the bpftrace settings (env_keep). */
+  env_keep?: "present" | "missing" | "unknown" | "not_needed" | string;
+  /** The sudoers Defaults line to add when env_keep is not confirmed. */
+  defaults_line?: string | null;
 };
 export type HostEbpf = {
   bpftrace: { path: string | null; version: string | null } | null;
@@ -173,6 +177,8 @@ export type TracePlan = {
   kill_budget_s: number;
   overhead: CatalogOverhead;
   expires_at: string | null;
+  /** A caveat about this run (for example sudoers env_keep not confirmed). */
+  note?: string | null;
 };
 
 export type RecordingState = "planned" | "running" | "resolving" | "done" | "failed" | "cancelled";

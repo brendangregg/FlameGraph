@@ -4,14 +4,22 @@
 # Lab accounts for a Linux guest, in the style of scripts/remote-lab.sh:
 #   ops      key-only SSH; passwordless sudo ONLY for `systemctl restart|start|stop
 #            <unit>` (and `start --no-block <unit>`) of the units given with --unit,
-#            and for the absolute path of bpftrace when it is installed
+#            and for `<bpftrace path> -f json -` (the line the product runs) when bpftrace
+#            is installed; below bpftrace 0.20 also the sudoers line
+#            `Defaults!<bpftrace path> env_keep += "BPFTRACE_MAP_KEYS_MAX BPFTRACE_CACHE_USER_SYMBOLS"`
+#            so the variables the product sets with /usr/bin/env before sudo reach
+#            bpftrace (never a sudo rule for /usr/bin/env itself); ops joins the group
+#            "mysql" when it exists, so it can read the server pid file (0660) when
+#            Performance Schema is off
 #   nosudo   key-only SSH; no sudo at all
 #   tester   (only with --tester) desktop user for the auto-login session; key-only
 #            SSH, no sudo
 # All of them get the authorized key of the user "lab" (the cloud-init user).
 # Password logins stay off for every account. Rerun safe.
 #
-# Usage: accounts.sh [--unit NAME]... [--tester]
+# Usage: accounts.sh [--unit NAME]... [--tester] [--no-env-keep] [--no-mysql-group]
+#   --no-env-keep     leave out the Defaults line (tests the "missing" readiness path)
+#   --no-mysql-group  keep ops out of the mysql group (tests the unproved pid path)
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -19,11 +27,15 @@ set -euo pipefail
 
 UNITS=()
 WITH_TESTER=0
+WITH_ENV_KEEP=1
+WITH_MYSQL_GROUP=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --unit) [ $# -ge 2 ] || die "--unit needs a value"; UNITS+=("$2"); shift 2 ;;
     --tester) WITH_TESTER=1; shift ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    --no-env-keep) WITH_ENV_KEEP=0; shift ;;
+    --no-mysql-group) WITH_MYSQL_GROUP=0; shift ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -68,8 +80,18 @@ ensure_ssh_key_only() {
   $SUDO systemctl reload sshd 2>/dev/null || $SUDO systemctl reload ssh 2>/dev/null || log "warning: could not reload sshd"
 }
 
+# Prints 1 when the installed bpftrace is older than 0.20 (no config block, so the
+# product passes BPFTRACE_* variables through env_keep), else nothing.
+bpftrace_needs_env_keep() {
+  local ver major minor
+  ver="$("$1" --version 2>/dev/null | sed -n 's/^bpftrace v\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -n 1)"
+  [ -n "$ver" ] || return 0
+  major="${ver% *}"; minor="${ver#* }"
+  if [ "$major" -eq 0 ] && [ "$minor" -lt 20 ]; then echo 1; fi
+}
+
 install_sudoers() {
-  local file=/etc/sudoers.d/ops systemctl_bin bpf_bin rules="" u tmp
+  local file=/etc/sudoers.d/ops systemctl_bin bpf_bin rules="" defaults="" u tmp
   systemctl_bin="$(command -v systemctl)" || die "systemctl not found"
   systemctl_bin="$(readlink -f "$systemctl_bin")"
   for u in ${UNITS[@]+"${UNITS[@]}"}; do
@@ -77,7 +99,10 @@ install_sudoers() {
   done
   if bpf_bin="$(command -v bpftrace 2>/dev/null)"; then
     bpf_bin="$(readlink -f "$bpf_bin")"
-    rules+="${rules:+, }$bpf_bin"
+    rules+="${rules:+, }$bpf_bin -f json -"
+    if [ "$WITH_ENV_KEEP" -eq 1 ] && [ -n "$(bpftrace_needs_env_keep "$bpf_bin")" ]; then
+      defaults="Defaults!$bpf_bin env_keep += \"BPFTRACE_MAP_KEYS_MAX BPFTRACE_CACHE_USER_SYMBOLS\""
+    fi
   else
     log "warning: bpftrace is not installed, ops gets no bpftrace rule (run tools.sh first)"
   fi
@@ -87,7 +112,7 @@ install_sudoers() {
     return 0
   fi
   tmp="$(mktemp)"
-  printf 'ops ALL=(root) NOPASSWD: %s\n' "$rules" > "$tmp"
+  { [ -z "$defaults" ] || printf '%s\n' "$defaults"; printf 'ops ALL=(root) NOPASSWD: %s\n' "$rules"; } > "$tmp"
   $SUDO visudo -cf "$tmp" > /dev/null || { rm -f "$tmp"; die "generated sudoers failed visudo"; }
   $SUDO install -m 0440 -o root -g root "$tmp" "$file"
   rm -f "$tmp"
@@ -99,6 +124,13 @@ ensure_user nosudo
 if [ "$WITH_TESTER" -eq 1 ]; then ensure_user tester; fi
 ensure_ssh_key_only
 install_sudoers
+
+# With Performance Schema off the product proves mysqld from the server pid file (0660 mysql:mysql).
+if [ "$WITH_MYSQL_GROUP" -eq 1 ] && getent group mysql > /dev/null; then
+  $SUDO usermod -a -G mysql ops
+elif getent group mysql > /dev/null && id -nG ops | tr ' ' '\n' | grep -qx mysql; then
+  $SUDO gpasswd -d ops mysql > /dev/null
+fi
 
 # A nosudo account must stay unable to use sudo (it has no sudoers entry and no sudo group).
 if $SUDO su -s /bin/sh -c 'sudo -n true' nosudo < /dev/null > /dev/null 2>&1; then

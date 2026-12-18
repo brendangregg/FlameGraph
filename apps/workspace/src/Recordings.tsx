@@ -519,6 +519,12 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
               {sudo.sudoers_line && <Commands text={sudo.sudoers_line} label="sudoers line for bpftrace" />}
             </div>
           )}
+          {sudo && sudo.status === "allowed" && !readiness.ebpf.root_login && (sudo.env_keep === "missing" || sudo.env_keep === "unknown") && (
+            <div className="rec-section" data-recordings-env-keep>
+              <p>{sudo.detail || "sudoers does not confirm env_keep for bpftrace."} Add this line with visudo, then check the host again; stack recordings need it on this bpftrace version.</p>
+              {sudo.defaults_line && <Commands text={sudo.defaults_line} label="sudoers Defaults line for bpftrace" />}
+            </div>
+          )}
           {readiness.ebpf.root_login && (
             <p className="hint">This SSH login is root, so a recording runs with full root rights on the host.</p>
           )}
@@ -662,6 +668,7 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
           <Commands text={commandText(review.plan.command)} label="Command that runs on the host" />
           <p><strong>bpftrace program</strong></p>
           <div className="rec-program"><Commands text={review.plan.program} label="bpftrace program that runs" /></div>
+          {review.plan.note && <p className="hint" data-plan-note>{Array.from(review.plan.note).slice(0, MAX_NOTE_CHARS).join("")}</p>}
           <p className="hint">The recording ends by itself after {review.plan.duration_s} s; symbol names are resolved for up to {review.plan.kill_budget_s} s in total. Cancel stops waiting here, not on the host.</p>
           {runError && <div className="form-error rec-card-foot" role="alert" data-run-error>
             <span>{runError.message}</span>{runError.needsCheck && checkAgainButton}

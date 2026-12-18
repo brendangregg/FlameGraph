@@ -765,7 +765,7 @@ class TraceTransportTests(unittest.TestCase):
     ALIAS = HostRunnerTests.ALIAS
 
     def test_exact_trace_and_read_shapes(self):
-        for binary in ('bpftrace', '/usr/bin/bpftrace', '/usr/sbin/bpftrace',
+        for binary in ('/usr/bin/bpftrace', '/usr/sbin/bpftrace',
                        '/usr/local/bin/bpftrace', '/usr/local/sbin/bpftrace'):
             for prefix in ([], ['sudo', '-n', '--']):
                 args = prefix + [binary, '-f', 'json', '-']
@@ -779,13 +779,13 @@ class TraceTransportTests(unittest.TestCase):
                     galera_host._command(args, trace=True)
 
     def test_all_outside_allowlist_shapes_refused_before_transport(self):
-        binaries = ('/bin/bpftrace', '/tmp/bpftrace', '/usr/bin/../bin/bpftrace',
+        binaries = ('bpftrace', '/bin/bpftrace', '/tmp/bpftrace', '/usr/bin/../bin/bpftrace',
                     '/usr//bin/bpftrace', './bpftrace', 'bpftrace-old', 'env', 'sh', '=bpftrace')
         cases = [[b, '-f', 'json', '-'] for b in binaries]
-        cases += [['bpftrace', *tail] for tail in ([], ['--version'], ['-e', '1'], ['-f', 'text', '-'],
+        cases += [['/usr/bin/bpftrace', *tail] for tail in ([], ['--version'], ['-e', '1'], ['-f', 'text', '-'],
                   ['-f', 'json', '/tmp/program'], ['-f', 'json', '-', 'extra'], ['-f', 'json'],
                   ['-f', 'json', '-', '-c', 'id'])]
-        cases += [prefix + ['bpftrace', '-f', 'json', '-'] for prefix in
+        cases += [prefix + ['/usr/bin/bpftrace', '-f', 'json', '-'] for prefix in
                   (['sudo'], ['sudo', '-n'], ['sudo', '--'], ['sudo', '-S', '--'],
                    ['sudo', '-n', '-u', 'root', '--'], ['sudo', '-n', '--', 'sudo', '-n', '--'])]
         with mock.patch.object(subprocess, 'Popen') as spawn, mock.patch.object(sftp, 'ssh_options') as options:
@@ -795,11 +795,11 @@ class TraceTransportTests(unittest.TestCase):
             for flags in ({'trace': 1}, {'trace': None}, {'trace': True, 'read_only': True},
                           {'trace': True, 'remote_action': True}):
                 with self.subTest(flags=flags), self.assertRaises(ValueError):
-                    galera_host.run(['bpftrace', '-f', 'json', '-'], self.record, None, 1,
+                    galera_host.run(['/usr/bin/bpftrace', '-f', 'json', '-'], self.record, None, 1,
                                     host_key_alias=self.ALIAS, **flags)
             for value in ('x', bytearray(b'x'), b'x' * 65537, True, 1):
                 with self.subTest(value=type(value)), self.assertRaises(ValueError):
-                    galera_host.run(['bpftrace', '-f', 'json', '-'], self.record, None, 1,
+                    galera_host.run(['/usr/bin/bpftrace', '-f', 'json', '-'], self.record, None, 1,
                                     trace=True, stdin_bytes=value, host_key_alias=self.ALIAS)
             for flags in ({}, {'read_only': True}, {'remote_action': True}):
                 with self.assertRaises(ValueError):
@@ -822,11 +822,11 @@ class TraceTransportTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'local process boundary uses POSIX')
     def test_trace_output_eight_mib_cap_and_blocked_stdin_cleanup(self):
         result = self.local_run('import sys; sys.stdout.buffer.write(b"x" * (9 << 20))',
-                                argv=['bpftrace', '-f', 'json', '-'], trace=True,
+                                argv=['/usr/bin/bpftrace', '-f', 'json', '-'], trace=True,
                                 stdin_bytes=b'', cap=16 << 20)
         self.assertTrue(result['truncated'])
         self.assertEqual(len(result['output']), 8 << 20)
-        result = self.local_run('import time; time.sleep(10)', argv=['bpftrace', '-f', 'json', '-'],
+        result = self.local_run('import time; time.sleep(10)', argv=['/usr/bin/bpftrace', '-f', 'json', '-'],
                                 trace=True, stdin_bytes=b'x' * 65536, timeout_s=0.1)
         self.assertEqual(result['outcome'], 'unknown')
         self.assertFalse(any(t.name == 'trace-ssh-input' for t in threading.enumerate()))
