@@ -817,34 +817,34 @@ def _execute(workspace, job, audit):
             # Popen failure returns without on_spawn. Release its transaction
             # before audit completion opens another SQLite writer.
             release_spawn_claim()
+            raw_output = galera_host.parse_text(result)
             # Successful transport exit is conclusive even if parsing fails.
             # An SSH error without bpftrace output remains uncertain.
             confirmed_exit = (result.get('outcome') == 'ok'
-                              or (result.get('outcome') == 'error' and bool(result.get('output'))))
+                              or (result.get('outcome') == 'error' and bool(raw_output or result.get('output'))))
             if event.is_set():
                 state, message, parsed = 'cancelled', CANCEL_MESSAGE, None
-            elif result.get('truncated') or len(result.get('output', '').encode('utf-8')) > OUTPUT_CAP:
+            elif (result.get('truncated')
+                  or len((result.get('output') or '').encode('utf-8')) > OUTPUT_CAP
+                  or len(raw_output.encode('utf-8')) > OUTPUT_CAP):
                 state, message, parsed = 'failed', 'Recording output exceeded the 8 MiB limit.', None
             elif result.get('outcome') != 'ok':
                 state, message, parsed = 'failed', _redact_text(result.get('reason') or 'Recording failed.', known), None
-                if result.get('outcome') == 'error' and result.get('output'):
+                if result.get('outcome') == 'error' and raw_output:
                     # bpftrace exited non-zero: its own compile or attach
                     # error (stderr, merged by the transport) says why.
-                    # Redact before parsing so secrets straddling parser caps
-                    # or containing terminal escapes are gone first.
+                    # Parse the unredacted transport text so JSON is decoded
+                    # before secrets are redacted longest-first; _safe_result
+                    # remains a second pass over every parsed field.
                     confirmed_exit = True
-                    safe_output = _redact_text(result.get('output') or '', known,
-                                               truncated=bool(result.get('truncated')))
-                    detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
+                    detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], raw_output,
                                                              details['version'],
                                                              arch=details.get('arch'),
                                                              hide=known), known)
                     if isinstance(detail, dict) and isinstance(detail.get('error'), str) and detail['error']:
                         message = detail['error']
             else:
-                safe_output = _redact_text(result.get('output') or '', known,
-                                           truncated=bool(result.get('truncated')))
-                parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], safe_output,
+                parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], raw_output,
                                                         details['version'],
                                                         arch=details.get('arch'),
                                                         hide=known), known)

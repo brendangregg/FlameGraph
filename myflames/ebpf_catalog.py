@@ -2281,7 +2281,11 @@ def _parse_events(
 def _extract_error_message(event: Dict[str, Any]) -> str:
     data = event.get("data")
     if isinstance(data, dict):
-        msg = data.get("msg") or data.get("message") or str(data)
+        msg = data.get("msg")
+        if not (isinstance(msg, str) and msg.strip()):
+            msg = data.get("message")
+        if not (isinstance(msg, str) and msg.strip()):
+            msg = "" if set(data) <= {"msg", "message"} else str(data)
     else:
         msg = data
     return _clean_text(msg, 400)
@@ -2341,7 +2345,7 @@ def parse(
         if ev_type in ("stderr", "warning"):
             line = _clean_text(ev.get("data"), 400)
             if ev_type == "stderr":
-                is_error = ev.get("severity") == "error" or bool(re.search(r"(?:^|: )ERROR: ", line))
+                is_error = ev.get("severity") == "error" or bool(re.search(r"(?:^[ \t]*|: |[ \t])ERROR: ", line))
                 if is_error and not fatal_text and line:
                     text_msgs.insert(0, line)
                 elif line and len(text_msgs) < _MAX_TEXT_NOTES:
@@ -2356,9 +2360,8 @@ def parse(
                     warning_msgs.append(line)
             continue
         if ev_type == "error":
-            msg = _extract_error_message(ev)
-            if msg:
-                error_msgs.append(msg)
+            msg = _extract_error_message(ev) or "bpftrace reported an error."
+            error_msgs.append(msg)
         elif ev_type == "attached_probes":
             attached = True
         elif ev_type in ("map", "hist", "stats", "printf"):
@@ -2372,7 +2375,8 @@ def parse(
         warning_msgs.insert(0, "bpftrace reported an error during the recording, so the result may be incomplete: "
                          + _clean_text(error_msgs[0], 300))
     if fatal_text or (text_msgs and not has_data and not attached):
-        return {"error": "bpftrace stopped: " + " ".join(text_msgs[:3]), "retryable": False}
+        detail = " ".join(text_msgs[:3])
+        return {"error": ("bpftrace stopped: " + detail) if detail else "bpftrace reported an error.", "retryable": False}
 
     try:
         result = None

@@ -56,6 +56,24 @@ class HistMergeScaleTests(unittest.TestCase):
         data = [e for e in output.read_events(line, "0.26.0") if e["type"] == "hist"][0]["data"]
         self.assertEqual(data["k"], [{"min": 1, "max": 2, "count": 7}])
 
+    def test_repeated_key_with_empty_strings_is_linear(self):
+        n_buckets = 2000
+        n_empty = 20000
+        initial = ",".join('{"min":%d,"max":%d,"count":1}' % (i * 2, i * 2 + 1) for i in range(n_buckets))
+        entries = ['"k":[%s]' % initial] + ['"k":""'] * n_empty + ['"empty_only":""'] * 5000
+        line = _hist_line(entries)
+        real_sort = output._sorted_hist_buckets
+        with mock.patch.object(output, "_sorted_hist_buckets", side_effect=real_sort) as sort_once:
+            started = time.monotonic()
+            events = output.read_events(line, "0.26.0")
+            elapsed = time.monotonic() - started
+        self.assertEqual(sort_once.call_count, 2)
+        data = [e for e in events if e["type"] == "hist"][0]["data"]
+        self.assertEqual(len(data["k"]), n_buckets)
+        self.assertEqual(sum(b["count"] for b in data["k"]), n_buckets)
+        self.assertEqual(data["empty_only"], [])
+        self.assertLess(elapsed, 20.0, "empty-value histogram repeats must stay linear")
+
 
 if __name__ == "__main__":
     unittest.main()

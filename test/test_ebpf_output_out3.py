@@ -73,27 +73,34 @@ class OutputOut3Tests(unittest.TestCase):
         self.assertEqual(live_hist["data"]["1644,mysqld"][0], {"min": 2, "max": 3, "count": 20})
 
     def test_duplicate_other_value_kinds_keep_last_with_counted_note(self):
+        # Entry tables (map, hist and stats keys) merge or keep the last value;
+        # duplicates inside an event's own structure fail closed (SECFIX5-OUT).
         lines = [
             '{"type":"map","data":{"@off_comm":{"7":"mysqld","7":"ib_log"}}}',
             '{"type":"map","data":{"@mixed":{"7":5,"7":"final_str"}}}',
-            '{"type":"stats","data":{"@st":{"7,mysqld":{"count":1,"average":2,"total":2},"7,mysqld":{"count":3,"count":4,"average":5,"total":20}}}}',
-            '{"type":"printf","data":{"a":1,"a":2}}',
-            '{"type":"hist","data":{"@h":{"k":[{"min":1,"min":2,"max":3,"count":4}]}}}',
+            '{"type":"stats","data":{"@st":{"7,mysqld":{"count":1,"average":2,"total":2},"7,mysqld":{"count":4,"average":5,"total":20}}}}',
         ]
         events = output.read_events("\n".join(lines) + "\n", "0.26.0")
         self.assertEqual(events[0]["data"], {"7": "ib_log"})
         self.assertEqual(events[1]["data"], {"7": "final_str"})
         # Stats records of one printed key combine (SEC-RR2): counts and totals
-        # add, and the average follows them; within a record the last field wins.
+        # add, and the average follows them.
         self.assertEqual(events[2]["data"], {"7,mysqld": {"count": 5, "average": 4, "total": 22}})
-        self.assertEqual(events[3]["data"], {"a": 2})
-        self.assertEqual(events[4]["data"], {"k": [{"min": 2, "max": 3, "count": 4}]})
 
         dup_notes = [ev for ev in events if ev.get("type") == "warning" and ev.get("name") == "duplicate_key"]
         self.assertEqual(len(dup_notes), 1)
-        self.assertEqual(dup_notes[0]["count"], 6)
-        self.assertIn("6", dup_notes[0]["data"])
+        self.assertEqual(dup_notes[0]["count"], 3)
+        self.assertIn("3", dup_notes[0]["data"])
         self.assertIn("last", dup_notes[0]["data"])
+
+        for structural in (
+            '{"type":"stats","data":{"@st":{"7,mysqld":{"count":3,"count":4,"average":5,"total":20}}}}',
+            '{"type":"printf","data":{"a":1,"a":2}}',
+            '{"type":"hist","data":{"@h":{"k":[{"min":1,"min":2,"max":3,"count":4}]}}}',
+        ):
+            with self.subTest(structural=structural):
+                with self.assertRaises(output.EbpfOutputError):
+                    output.read_events(structural + "\n", "0.26.0")
 
         # Counted note surfaces through ebpf_catalog.parse().
         parsed = catalog.parse(

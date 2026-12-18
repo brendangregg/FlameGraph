@@ -9,6 +9,7 @@ https://github.com/bpftrace/bpftrace/blob/v0.26.0/src/output/json.cpp
 Multi-key map keys are retained as the emitter's comma-joined key text.
 """
 import json
+import math
 import re
 
 
@@ -40,9 +41,13 @@ _DIAGNOSTIC_LINE = re.compile(
     r"|ERROR: failed to look up stack id -?[0-9]+ \(pid -?[0-9]+\): -[0-9]+"
     r")$"
     r"|(?P<files>Opening /proc/[0-9]+/root failed: Too many open files)$")
-_SEVERITY = re.compile(r"(?:^|: )(WARNING|ERROR): ")
+_ERROR_LINE = re.compile(r"(?:^[ \t]*|: |[ \t])ERROR: ")
 _COMPILER_WARNING = re.compile(
     r"^stdin:[0-9]+:[0-9]+(?:-[0-9]+(?::[0-9]+)?)?: WARNING: ")
+
+
+def _reject_json_constant(_value):
+    raise ValueError()
 
 
 class _JsonPairs(object):
@@ -61,19 +66,6 @@ def _decode_json_pairs(pairs):
             return _JsonPairs(pairs)
         seen.add(key)
     return dict(pairs)
-
-
-def _collapse_pairs(value):
-    """Keep the last value for duplicate keys and return the overwrite count."""
-    if not isinstance(value, _JsonPairs):
-        return value, 0
-    out = {}
-    dups = 0
-    for key, item in value.pairs:
-        if key in out:
-            dups += 1
-        out[key] = item
-    return out, dups
 
 
 def _add_hist_buckets(counts, buckets):
@@ -140,7 +132,7 @@ def _normalize_hide(hide):
     for item in hide:
         if isinstance(item, str) and item and item not in seen:
             seen.append(item)
-    return tuple(seen)
+    return tuple(sorted(seen, key=len, reverse=True))
 
 
 def _redact_decoded(value, redact, depth=0, counter=None):
@@ -149,19 +141,20 @@ def _redact_decoded(value, redact, depth=0, counter=None):
         raise ValueError()
     if isinstance(value, str):
         return redact(value)
-    if isinstance(value, (dict, _JsonPairs)):
-        pairs = value.pairs if isinstance(value, _JsonPairs) else value.items()
-        seen_raw = set() if isinstance(value, _JsonPairs) else None
+    if isinstance(value, _JsonPairs):
+        raise ValueError()
+    if isinstance(value, dict):
         out = {}
-        for k, v in pairs:
-            if seen_raw is not None:
-                if k in seen_raw and counter is not None:
-                    counter[0] += 1
-                seen_raw.add(k)
-            out[redact(str(k))] = _redact_decoded(v, redact, depth + 1, counter)
+        for k, v in value.items():
+            rk = redact(str(k))
+            if rk in out and counter is not None:
+                counter[0] += 1
+            out[rk] = _redact_decoded(v, redact, depth + 1, counter)
         return out
     if isinstance(value, list):
         return [_redact_decoded(item, redact, depth + 1, counter) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError()
     return value
 
 
@@ -194,24 +187,29 @@ def _merge_stats(old, new):
 def _stats(value, depth=0, redact=None, counter=None):
     """Stats may be a scalar record or a keyed map of records."""
     if isinstance(value, (dict, _JsonPairs)) and depth < 2:
+        if isinstance(value, _JsonPairs) and (depth > 0 or not all(isinstance(v, dict) for _, v in value.pairs)):
+            raise ValueError()
         pairs = value.pairs if isinstance(value, _JsonPairs) else value.items()
         seen_raw = set() if isinstance(value, _JsonPairs) else None
         out = {}
         for key, item in pairs:
+            raw_dup = seen_raw is not None and key in seen_raw
+            if raw_dup and counter is not None:
+                counter[0] += 1
             if seen_raw is not None:
-                if key in seen_raw and counter is not None:
-                    counter[0] += 1
                 seen_raw.add(key)
             rkey = redact(str(key)) if redact is not None else key
             record = _stats(item, depth + 1, redact, counter)
             if rkey in out:
                 # Keys that differ only by a redacted secret: combine, never overwrite.
                 record = _merge_stats(out[rkey], record)
-                if counter is not None and (seen_raw is None or key not in seen_raw):
+                if counter is not None and not raw_dup:
                     counter[0] += 1
             out[rkey] = record
         return out
     if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError()
         return value
     return _int(value)
 
@@ -221,23 +219,21 @@ def _int(value):
         raise ValueError()
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and re.match(r"^-?[0-9]+$", value):
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value):
         return int(value)
     raise ValueError()
 
 
 def _hist_bucket_list(value, counter=None):
+    del counter
     if value in ("", "[]", None):
         return []
     if isinstance(value, str):
-        value = json.loads(value, object_pairs_hook=_decode_json_pairs)
+        value = json.loads(value, object_pairs_hook=_decode_json_pairs, parse_constant=_reject_json_constant)
     if not isinstance(value, list):
         raise ValueError()
     result = []
     for bucket in value:
-        bucket, b_dups = _collapse_pairs(bucket)
-        if counter is not None and b_dups:
-            counter[0] += b_dups
         if not isinstance(bucket, dict) or "count" not in bucket:
             raise ValueError()
         low, high = bucket.get("min"), bucket.get("max")
@@ -281,16 +277,14 @@ def read_events(text, version, cap=8 << 20, hide=()):
             continue
         if not line.lstrip().startswith("{"):
             redacted_line = redact(line)
-            severity = _SEVERITY.search(redacted_line)
-            if severity:
-                is_error = severity.group(1) == "ERROR"
-                if is_error:
-                    warning_context = 0
-                elif _COMPILER_WARNING.match(redacted_line):
-                    warning_context = 2
-                else:
-                    warning_context = 0
-                event_type = "stderr" if is_error else "warning"
+            if _ERROR_LINE.search(redacted_line):
+                is_error = True
+                warning_context = 0
+                event_type = "stderr"
+            elif redacted_line.startswith("WARNING: ") or _COMPILER_WARNING.match(redacted_line):
+                is_error = False
+                warning_context = 2 if _COMPILER_WARNING.match(redacted_line) else 0
+                event_type = "warning"
             elif warning_context > 0 and redacted_line[:1] in (" ", "\t"):
                 # At most two indented source/caret lines right after stdin:L:C: WARNING.
                 is_error = False
@@ -314,10 +308,10 @@ def read_events(text, version, cap=8 << 20, hide=()):
             continue
         warning_context = 0
         try:
-            item = json.loads(line, object_pairs_hook=_decode_json_pairs)
-            item, item_dups = _collapse_pairs(item)
-            dup_counter[0] += item_dups
-            if isinstance(item, dict) and item.get("type") in _MESSAGE_TYPES:
+            item = json.loads(line, object_pairs_hook=_decode_json_pairs, parse_constant=_reject_json_constant)
+            if not isinstance(item, dict):
+                raise ValueError()
+            if item.get("type") in _MESSAGE_TYPES:
                 if (item["type"] == "helper_error" and item.get("helper") == "get_stackid"
                         and item.get("retcode") == -17):
                     diagnostics["stack"] += 1
@@ -326,32 +320,31 @@ def read_events(text, version, cap=8 << 20, hide=()):
                 # other shape is dropped, never turned into text: str() of a
                 # list or dict escapes characters (ESC becomes \x1b) and would
                 # hide a secret from redaction.
-                helper = item.get("helper")
-                helper = redact(helper) if isinstance(helper, str) else None
+                raw_helper = item.get("helper")
+                helper = redact(raw_helper) if isinstance(raw_helper, str) and raw_helper.strip() else None
                 retcode = item.get("retcode")
                 if isinstance(retcode, bool) or not isinstance(retcode, int):
                     retcode = None
                 message = item.get("msg")
-                if isinstance(message, str):
+                if isinstance(message, str) and message.strip():
                     message = redact(message)
                 else:
-                    message = "bpftrace reported %s." % (helper or item["type"])[:80]
+                    label = helper.strip() if helper and helper.strip() else item["type"]
+                    message = "bpftrace reported %s." % label[:80]
                 event = {"type": _MESSAGE_TYPES[item["type"]], "name": None,
                          "data": message[:_TEXT_LINE_CAP]}
                 if item["type"] == "helper_error":
                     event.update(helper=helper, retcode=retcode)
                 events.append(event)
                 continue
-            if not isinstance(item, dict) or item.get("type") not in _TYPES or "data" not in item:
+            if item.get("type") not in _TYPES or "data" not in item:
                 raise ValueError()
             typ = item["type"]
             name, data = item.get("name"), item["data"]
+            if isinstance(name, _JsonPairs):
+                raise ValueError()
             if typ in ("map", "hist", "stats"):
-                data, data_dups = _collapse_pairs(data)
-                dup_counter[0] += data_dups
-                if not isinstance(data, dict):
-                    raise ValueError()
-                if len(data) != 1:
+                if not isinstance(data, dict) or len(data) != 1:
                     raise ValueError()
                 name, raw = next(iter(data.items()))
                 if not isinstance(name, str):
@@ -360,7 +353,6 @@ def read_events(text, version, cap=8 << 20, hide=()):
                 if typ == "map":
                     if isinstance(raw, (dict, _JsonPairs)):
                         pairs = raw.pairs if isinstance(raw, _JsonPairs) else raw.items()
-                        seen_raw = set() if isinstance(raw, _JsonPairs) else None
                         decoded = {}
                         for raw_k, raw_v in pairs:
                             key = redact(str(raw_k))
@@ -371,12 +363,9 @@ def read_events(text, version, cap=8 << 20, hide=()):
                                     decoded[key] = decoded[key] + val
                                 else:
                                     decoded[key] = val
-                                    if seen_raw is not None and raw_k in seen_raw:
-                                        dup_counter[0] += 1
+                                    dup_counter[0] += 1
                             else:
                                 decoded[key] = val
-                            if seen_raw is not None:
-                                seen_raw.add(raw_k)
                         data = decoded
                     else:
                         data = {"": _map_value(raw, redact)}
@@ -405,8 +394,8 @@ def read_events(text, version, cap=8 << 20, hide=()):
                 else:
                     data = _stats(raw, redact=redact, counter=dup_counter)
             elif typ in ("attached_probes", "lost_events"):
-                data, data_dups = _collapse_pairs(data)
-                dup_counter[0] += data_dups
+                if isinstance(data, _JsonPairs):
+                    raise ValueError()
                 if isinstance(data, dict):
                     if len(data) != 1:
                         raise ValueError()
@@ -414,7 +403,7 @@ def read_events(text, version, cap=8 << 20, hide=()):
                 name = _redact_decoded(name, redact, counter=dup_counter)
                 data = _int(data)
             elif typ in ("printf", "error", "time"):
-                if not isinstance(data, (str, int, float, dict, list, _JsonPairs)):
+                if not isinstance(data, (str, int, float, dict, list)):
                     raise ValueError()
                 if typ == "error" and isinstance(data, str):
                     diagnostic = _DIAGNOSTIC_LINE.fullmatch(data)

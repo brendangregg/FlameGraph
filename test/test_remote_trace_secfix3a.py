@@ -265,9 +265,11 @@ class RemoteTraceSecfix3aTests(TraceHarness):
         # And the numeric secret is redacted in string fields too.
         self.assertNotIn('42', next(k for k in map_data if k.startswith('n_')))
 
-    def test_defense_in_depth_raw_pre_parse_and_post_parse_safe_result_preserved(self):
-        # Raw pre-parse redaction still runs before ebpf_catalog.parse, and
-        # _safe_result still redacts anything returned by ebpf_catalog.parse.
+    def test_parse_decodes_before_redacting_and_post_parse_safe_result_preserved(self):
+        # SECFIX5-OUT: parse gets the unredacted transport text with every
+        # secret in hide=, so JSON is decoded before any secret is replaced (a
+        # raw pre-parse pass could cut a longer secret that contains a shorter
+        # one). _safe_result still redacts anything parse returns.
         plain_secret = 'PlainSshSecretToken77'
         saved = ssh_connections.save(self.store, {
             'connection': {'id': self.ssh['id'], 'name': 'DB1 DID',
@@ -295,8 +297,8 @@ class RemoteTraceSecfix3aTests(TraceHarness):
         ended = self.finish(self.start(plan))
 
         self.assertEqual(len(seen_inputs), 1)
-        # Pre-parse raw redaction removed plain_secret before parse saw it.
-        self.assertNotIn(plain_secret, seen_inputs[0][0])
+        # No raw pre-parse pass: parse decodes first and redacts with hide=.
+        self.assertIn(plain_secret, seen_inputs[0][0])
         # Both secrets were forwarded to parse via hide=.
         self.assertIn(plain_secret, seen_inputs[0][1])
         self.assertIn(SQL_TRICKY, seen_inputs[0][1])
