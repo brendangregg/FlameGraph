@@ -6777,6 +6777,23 @@ def _redact_secret_call_values(text):
     return ''.join(parts) + text[kept:]
 
 
+def secret_variants(password):
+    """Literal spellings of a known password, including SQL and newline forms.
+
+    Callers hiding several credentials must collect every variant before
+    generic credential redaction can alter any of those literal spellings.
+    """
+    if not password:
+        return set()
+    normalized = password.replace("\r\n", "\n")
+    variants = set()
+    for form in (password, normalized, normalized.replace("\n", "\r\n")):
+        variants.update((form, form.replace("'", "''"),
+                         form.replace("\\", "\\\\").replace("'", "\\'"),
+                         form.replace('"', '""')))
+    return variants
+
+
 def redact(text, password=None, quoted=True, *, prose=False):
     """*text* with secrets replaced by ``[redacted]``: the literals after
     IDENTIFIED BY / AS / USING, PASSWORD('...'), SET PASSWORD, SOURCE_PASSWORD,
@@ -6791,16 +6808,9 @@ def redact(text, password=None, quoted=True, *, prose=False):
     if text is None:
         return None
     text = str(text)
-    if password:
-        normalized = password.replace("\r\n", "\n")
-        variants = set()
-        for form in (password, normalized, normalized.replace("\n", "\r\n")):
-            variants.update((form, form.replace("'", "''"),
-                             form.replace("\\", "\\\\").replace("'", "\\'"),
-                             form.replace('"', '""')))
-        for variant in sorted(variants, key=len, reverse=True):
-            if variant:
-                text = text.replace(variant, REDACTED)
+    for variant in sorted(secret_variants(password), key=len, reverse=True):
+        if variant:
+            text = text.replace(variant, REDACTED)
     # These are candidate checks, not SQL parsing. The substitutions insert
     # only [redacted] and quotes, so they cannot create a missing keyword.
     # Preserve Python re.I's non-ASCII equivalences by folding the four

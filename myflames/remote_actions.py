@@ -235,9 +235,14 @@ def _redact_text(text, *secrets_to_hide, truncated=False):
                     raw = raw[:-length] + b'[redacted]'
                     break
         value = raw.decode('utf-8', 'replace')
-    # Longest first, so a secret that contains another one is hidden whole.
-    for secret in sorted(forms, key=len, reverse=True):
-        value = dbops.redact(value, secret)
+    # Hide all literal variants before generic SQL patterns can rewrite a
+    # shorter secret containing credential syntax. Sort across all secrets,
+    # including their terminal-safe forms, so a containing variant wins.
+    variants = set()
+    for secret in forms:
+        variants.update(dbops.secret_variants(secret))
+    for variant in sorted(variants, key=len, reverse=True):
+        value = value.replace(variant, dbops.REDACTED)
     return terminal_text(dbops.redact(value))
 
 

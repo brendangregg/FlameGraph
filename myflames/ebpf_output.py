@@ -108,6 +108,11 @@ def _event_lines(text):
             if pending or not prefix.strip() or prefix.lstrip().startswith("{"):
                 name = "stack" if match.group("stack") else "files"
                 lost_stack = lost_stack or name == "stack"
+                # Keep standalone diagnostics in the surrounding plain block
+                # so a known multiline secret can still match across them.
+                if not pending and not prefix.strip():
+                    yield line, name
+                    continue
                 yield None, name
                 if prefix:
                     pending.append(prefix)
@@ -121,6 +126,80 @@ def _event_lines(text):
         yield line, None
     if pending:
         raise EbpfOutputError("bpftrace output contains a malformed or truncated event.", lost_stack)
+
+
+def _event_blocks(text):
+    """Keep consecutive plain lines together until after their redaction.
+
+    JSON stays on the decode-first path. A secret spanning a plain line and
+    a JSON line cannot be matched across that boundary and is out of scope.
+    """
+    plain = []
+    for line, diagnostic in _event_lines(text):
+        if line is not None and not line.lstrip().startswith("{"):
+            plain.append((line, diagnostic))
+            continue
+        if plain:
+            yield plain, None
+            plain = []
+        yield line, diagnostic
+    if plain:
+        yield plain, None
+
+
+def _plain_text_lines(block, redact):
+    """Classify original lines, then redact the complete plain-text block."""
+    kinds = []
+    warning_context = 0
+    for line, diagnostic in block:
+        if diagnostic or not line.strip():
+            kinds.append((None, False))
+            warning_context = 0
+        elif _ERROR_LINE.search(line):
+            kinds.append(("stderr", True))
+            warning_context = 0
+        elif line.startswith("WARNING: ") or _COMPILER_WARNING.match(line):
+            kinds.append(("warning", False))
+            warning_context = 2 if _COMPILER_WARNING.match(line) else 0
+        elif warning_context > 0 and line[:1] in (" ", "\t"):
+            kinds.append(("warning", False))
+            warning_context -= 1
+        else:
+            kinds.append(("stderr", False))
+            warning_context = 0
+    lines = redact("\n".join(line for line, _ in block)).split("\n")
+    if len(lines) != len(kinds):
+        # Preserve independently matched prefix/suffix lines, especially a
+        # late error after many notes. Per-line redaction is used ONLY for
+        # comparison here; emitted text always comes from the redacted block.
+        prefix = 0
+        limit = min(len(lines), len(kinds))
+        while prefix < limit and redact(block[prefix][0]) == lines[prefix]:
+            prefix += 1
+        suffix = 0
+        while (suffix < limit - prefix
+               and redact(block[-suffix - 1][0]) == lines[-suffix - 1]):
+            suffix += 1
+        if prefix + suffix == len(lines):
+            # A literal "[redacted]" line can coincidentally match the whole
+            # replacement. Keep a safe line for the unmatched classifications.
+            if prefix:
+                prefix -= 1
+            elif suffix:
+                suffix -= 1
+        # A multiline replacement can erase line boundaries, including an
+        # ERROR inside a secret. Exact line attribution is then unavailable:
+        # retain the changed span's strongest ORIGINAL classification. Never
+        # downgrade a fatal diagnostic or classify its redaction.
+        middle = kinds[prefix:len(kinds) - suffix]
+        is_error = any(error for _, error in middle)
+        kind = "stderr" if any(kind == "stderr" for kind, _ in middle) else "warning"
+        kinds = (kinds[:prefix]
+                 + [(kind, is_error)] * (len(lines) - prefix - suffix)
+                 + (kinds[-suffix:] if suffix else []))
+    for line, (kind, is_error) in zip(lines, kinds):
+        if kind is not None and line.strip():
+            yield line, kind, is_error
 
 
 def _normalize_hide(hide):
@@ -264,49 +343,29 @@ def read_events(text, version, cap=8 << 20, hide=()):
     text_lines = 0
     diagnostics = {"stack": 0, "files": 0}
     dup_counter = [0]
-    warning_context = 0
     kept_plain_error = False
     kept_plain_stderr = False
-    for line, diagnostic in _event_lines(text):
+    for line, diagnostic in _event_blocks(text):
         if diagnostic:
-            warning_context = 0
             diagnostics[diagnostic] += 1
             continue
-        if not line.strip():
-            warning_context = 0
+        if isinstance(line, list):
+            for _, name in line:
+                if name:
+                    diagnostics[name] += 1
+            for redacted_line, event_type, is_error in _plain_text_lines(line, redact):
+                # An ERROR (or first non-warning stderr) survives the note cap.
+                text_lines += 1
+                if (text_lines <= _TEXT_LINES_MAX or (is_error and not kept_plain_error)
+                        or (event_type == "stderr" and not is_error and not kept_plain_stderr)):
+                    event = {"type": event_type, "name": None,
+                             "data": redacted_line.strip()[:_TEXT_LINE_CAP]}
+                    if is_error:
+                        event["severity"] = "error"
+                    events.append(event)
+                    kept_plain_error = kept_plain_error or is_error
+                    kept_plain_stderr = kept_plain_stderr or (event_type == "stderr" and not is_error)
             continue
-        if not line.lstrip().startswith("{"):
-            redacted_line = redact(line)
-            if _ERROR_LINE.search(redacted_line):
-                is_error = True
-                warning_context = 0
-                event_type = "stderr"
-            elif redacted_line.startswith("WARNING: ") or _COMPILER_WARNING.match(redacted_line):
-                is_error = False
-                warning_context = 2 if _COMPILER_WARNING.match(redacted_line) else 0
-                event_type = "warning"
-            elif warning_context > 0 and redacted_line[:1] in (" ", "\t"):
-                # At most two indented source/caret lines right after stdin:L:C: WARNING.
-                is_error = False
-                event_type = "warning"
-                warning_context -= 1
-            else:
-                is_error = False
-                event_type = "stderr"
-                warning_context = 0
-            # An ERROR (or first non-warning stderr) survives past the text-note cap.
-            text_lines += 1
-            if (text_lines <= _TEXT_LINES_MAX or (is_error and not kept_plain_error)
-                    or (event_type == "stderr" and not is_error and not kept_plain_stderr)):
-                event = {"type": event_type, "name": None,
-                         "data": redacted_line.strip()[:_TEXT_LINE_CAP]}
-                if is_error:
-                    event["severity"] = "error"
-                events.append(event)
-                kept_plain_error = kept_plain_error or is_error
-                kept_plain_stderr = kept_plain_stderr or (event_type == "stderr" and not is_error)
-            continue
-        warning_context = 0
         try:
             item = json.loads(line, object_pairs_hook=_decode_json_pairs, parse_constant=_reject_json_constant)
             if not isinstance(item, dict):
