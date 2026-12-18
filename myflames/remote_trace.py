@@ -252,8 +252,7 @@ def _prove(workspace, target, remote, conn, run_read, hide=()):
     sql['uptime'] = rows[0][1] if rows and len(rows[0]) >= 2 and rows[0][0].lower() == 'uptime' else None
     pid, source = _pid(conn, remote, sql)
     units = (target['link']['unit'],) if target['link'].get('unit') else galera_host.SERVICE_CANDIDATES
-    argv = ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES, '--timestamp=unix', '--'] + list(units)
-    result = run_read(argv)
+    result = remote_service.read_systemd_show(run_read, units)
     if result.get('outcome') != 'ok' or result.get('truncated'):
         _refuse('The service identity could not be read.', 'unproved')
     service = remote_service.choose_unit(target['link'].get('unit'),

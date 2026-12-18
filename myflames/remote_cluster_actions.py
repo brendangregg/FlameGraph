@@ -2850,22 +2850,13 @@ def _verify_cluster_node(workspace, node_ctx, cancel_event):
         # 1. Read systemd state for the verified unit.
         svc = None
         try:
-            res = galera_host.run(
-                ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES, '--timestamp=unix', '--', unit],
-                ssh, ssh_secret, SSH_READ_TIMEOUT,
-                cancel=cancel_event, cap=remote_service.OUTPUT_CAP,
-                host_key_alias=alias, read_only=True, before_login=poll_guard,
-            )
-            out = res.get('output', '')
-            if res.get('exit_code') != 0 and 'timestamp' in out.lower() and re.search(
-                    r'(?:unrecognized|unknown|invalid|unsupported|not supported)', out, re.I):
-                res = galera_host.run(
-                    ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES, '--', unit],
-                    ssh, ssh_secret, SSH_READ_TIMEOUT,
+            res = remote_service.read_systemd_show(
+                lambda argv: galera_host.run(
+                    argv, ssh, ssh_secret, SSH_READ_TIMEOUT,
                     cancel=cancel_event, cap=remote_service.OUTPUT_CAP,
                     host_key_alias=alias, read_only=True, before_login=poll_guard,
-                )
-                out = res.get('output', '')
+                ), (unit,),
+            )
             if res.get('outcome') != 'unknown' and res.get('exit_code') not in (None, 255):
                 parsed = remote_service.parse_show(galera_host.parse_text(res), (unit,), hide=(ssh_secret,))
                 svc = remote_service.choose_unit(unit, parsed, None)
