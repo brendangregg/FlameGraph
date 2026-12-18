@@ -191,6 +191,7 @@ class TestPlainVm(unittest.TestCase):
         self.assertEqual(disk['total_bytes'], 26214400 * 4096)
         self.assertEqual(disk['free_bytes'], 7864320 * 4096)
         self.assertEqual(disk['free_inodes'], 6000000)
+        self.assertEqual(disk['total_inodes'], 6553600)
 
     def test_network_counters_and_listen_queue(self):
         net = self.report['network']

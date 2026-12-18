@@ -297,7 +297,9 @@ def analysis_report(conn, interval=DEFAULT_INTERVAL, schemas=None, require_choic
     limits Indexes and Tables; without it every user schema is read. If the
     selected scope holds more than *require_choice_above* tables (None: no
     limit), those two views are skipped with a note. *sleep* and *clock*
-    default to the time module's; *cancel* is a threading.Event.
+    default to the time module's; *cancel* is a threading.Event. *host* is
+    the collected host input (see compose_report), or a callable taking the
+    view runs and returning it, called once after the views.
     """
     interval = check_window(interval, MIN_INTERVAL, MAX_INTERVAL)
     schemas = check_schemas(schemas)
@@ -327,6 +329,10 @@ def analysis_report(conn, interval=DEFAULT_INTERVAL, schemas=None, require_choic
     runs = _run_all(conn, _plan(server, interval, schemas, schema_gate, sleep, clock),
                     workers, cancel, password)
     attribution = _attribution(conn, server, runs, workers, cancel, password)
+    if callable(host):
+        # The caller's host reader closes its window after the views ran
+        # (ui._report_host); it returns the family or a no_session stub.
+        host = host(runs)
     return compose_report(server, runs, attribution, interval=interval, schemas=schemas, schema_gate=schema_gate,
                           host=host,
                           started_at=started_at, elapsed_s=round(time.monotonic() - t0, 3))

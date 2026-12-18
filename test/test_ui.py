@@ -160,7 +160,8 @@ class TestBackendReadLimits(unittest.TestCase):
         for override, limit in ((False, 2000), (True, None)):
             _, kwargs = self.call('/api/live/report', {'schemas': ['shop'], 'all_schemas': override},
                                   'myflames.report.analysis_report')
-            self.assertEqual(kwargs, {'schemas': ('shop',), 'require_choice_above': limit})
+            # host: None without a Remote management link (ui._report_host).
+        self.assertEqual(kwargs, {'schemas': ('shop',), 'require_choice_above': limit, 'host': None})
 
 
 class TestWorkspaceRequestLimits(unittest.TestCase):

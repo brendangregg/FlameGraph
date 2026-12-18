@@ -47,8 +47,28 @@ class EbpfOutputTests(unittest.TestCase):
         self.assertTrue(caught.exception.retryable)
         self.assertTrue(caught.exception.args[0].endswith("."))
 
+    def test_plain_stderr_lines_and_message_events_are_kept_as_text(self):
+        # stderr is merged into stdout: bpftrace's plain-text warnings must
+        # not fail a recording, and stay capped in length and count.
+        text = ("WARNING: Addrspace is not set\n"
+                '{"type":"attached_probes","data":{"probes":1}}\n'
+                '{"type":"runtime_error","msg":"map full","filename":"stdin","line":1,"col":1}\n'
+                '{"type":"helper_error","helper":"map_update_elem","retcode":-7,"line":1,"col":1}\n'
+                '{"type":"warnf","msg":"slow","filename":"stdin","line":1,"col":1}\n'
+                + "x" * 900 + "\n" + "line\n" * 80)
+        events = read_events(text, "0.26.0")
+        self.assertEqual(events[0], {"type": "stderr", "name": None, "data": "WARNING: Addrspace is not set"})
+        self.assertEqual(events[1]["type"], "attached_probes")
+        self.assertEqual([e["type"] for e in events[2:5]], ["error", "error", "warning"])
+        self.assertEqual(events[2]["data"], "map full")
+        self.assertEqual(events[3]["data"], "bpftrace reported map_update_elem.")
+        stderr = [e for e in events if e["type"] == "stderr"]
+        self.assertEqual(len(stderr), 50)
+        self.assertEqual(len(stderr[1]["data"]), 500)
+
     def test_bad_truncated_and_oversized(self):
-        for text, cap in (("{bad}\n", 99), ('{"type":"map"', 99), ("12345", 4)):
+        for text, cap in (("{bad}\n", 99), ('{"type":"map"', 99), ("12345", 4),
+                          ('{"type":"mystery","data":1}', 99)):
             with self.assertRaises(EbpfOutputError) as caught:
                 read_events(text, "0.20.2", cap=cap)
             self.assertTrue(caught.exception.args[0].endswith("."))

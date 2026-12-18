@@ -673,8 +673,10 @@ def _read_disks(reader, remote, mounts, roles):
         vfs = reader.statvfs(mount, mount_points)
         if vfs is not None:
             frsize = vfs.get('frsize') or vfs.get('bsize')
+            # total_inodes 0: no fixed inode table (btrfs leaves f_files at
+            # the zero statfs(2) gives undefined fields), so no inode limit.
             row['vfs'] = {'total_bytes': vfs['blocks'] * frsize, 'free_bytes': vfs['bavail'] * frsize,
-                          'free_inodes': vfs['favail']}
+                          'free_inodes': vfs['favail'], 'total_inodes': vfs['files']}
         disks.append(row)
     return disks
 
@@ -943,6 +945,7 @@ def _disks(first, second, seconds, notes):
         vfs = row['vfs'] or {}
         item['total_bytes'], item['free_bytes'] = vfs.get('total_bytes'), vfs.get('free_bytes')
         item['free_inodes'] = vfs.get('free_inodes')
+        item['total_inodes'] = vfs.get('total_inodes')
         s2, s1 = row.get('stats'), (old or {}).get('stats')
         if s2 and s1 and len(s1) >= 11 and len(s2) >= 11 and seconds:
             ios_r, ios_w = _delta(s1[0], s2[0]), _delta(s1[4], s2[4])

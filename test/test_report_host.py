@@ -39,6 +39,18 @@ class TestHostReport(unittest.TestCase):
         self.assertEqual(finding["settings"], DIAGNOSTIC["settings"])
         self.assertEqual(finding["links"][0]["view"], "host")
 
+    def test_a_host_reader_is_called_once_after_the_views(self):
+        family = {"family": "host", "status": "watch", "diagnostics": [DIAGNOSTIC], "metrics": []}
+        calls = []
+
+        def reader(runs):
+            calls.append(sorted(runs))
+            return {"family": family}
+        result = _report(reader)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("health", calls[0])
+        self.assertIn("host.memory_pressure", [f["id"] for f in result["findings"]])
+
     def test_no_session_is_unknown_with_the_link_step(self):
         unknown = report._host_findings({"state": "no_session", "reason": "Link an SSH host."})[0]
         self.assertEqual(unknown["status"], "unknown")

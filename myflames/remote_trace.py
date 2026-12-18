@@ -1,0 +1,828 @@
+# Copyright 2026 Vinicius Grippa / myflames contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Reviewed, bounded host recordings. Programs come only from ebpf_catalog.
+
+Plans and results belong to one workspace. Host and the explicit Record
+review/run flow may open SFTP; readiness only uses an existing session.
+Host commands use the pinned SSH transport; a review never authorizes replacement program text.
+"""
+import contextlib
+import copy
+import datetime
+import hashlib
+import json
+import math
+import os
+import posixpath
+import re
+import secrets
+import threading
+import time
+
+from . import (dbops, galera_host, read_cancel, remote_actions, remote_service, review_tokens,
+               secret_store, sftp, ssh_connections)
+from .connector import ConnectorError
+
+OPERATION = 'remote_trace'
+OUTPUT_CAP = 8 << 20
+MAX_RESULTS = 64
+CANCEL_MESSAGE = ('The local SSH process was stopped. The host recording ends by itself '
+                  'within its duration; this host stays busy until that time passes.')
+FIELDS = {
+    '/api/remote/host': frozenset(('connection', 'interval', 'open')),
+    '/api/remote/trace/readiness': frozenset(('connection',)),
+    '/api/remote/trace/plan': frozenset(('connection', 'catalog_id', 'options')),
+    '/api/remote/trace/run': frozenset(('token',)),
+    '/api/remote/trace/list': frozenset(('connection',)),
+}
+for _operation in ('cancel', 'get', 'save', 'delete'):
+    FIELDS['/api/remote/trace/' + _operation] = frozenset(('recording_id',))
+PATHS = tuple(FIELDS)
+_LOCK = threading.RLock()
+# Across workspaces in this process as well as across profiles on one host.
+_BUSY = {}
+
+
+def _iso(value=None):
+    return datetime.datetime.fromtimestamp(time.time() if value is None else value,
+                                           datetime.timezone.utc).isoformat()
+
+
+def _refuse(message, code='review'):
+    raise remote_actions.RemoteActionRefusal(message, code=code)
+
+
+def _check(payload, operation):
+    path = '/api/remote/' + ('host' if operation == 'host' else 'trace/' + operation)
+    if not isinstance(payload, dict) or set(payload) != FIELDS[path]:
+        _refuse('Send exactly these fields: %s.' % ', '.join(sorted(FIELDS[path])), 'invalid_request')
+
+
+def _registry(workspace):
+    if workspace is None or getattr(workspace, 'store', None) is None:
+        raise ValueError('This operation requires a running workspace.')
+    with _LOCK:
+        value = getattr(workspace, 'remote_traces', None)
+        if value is None:
+            value = {'tokens': review_tokens.ReviewTokens(), 'plans': {}, 'jobs': {}, 'proofs': {}, 'closed': False}
+            workspace.remote_traces = value
+        return value
+
+
+def _target(workspace, connection):
+    from . import cluster_recovery
+    if not isinstance(connection, dict):
+        _refuse('Enter saved connection settings.', 'invalid_request')
+    profile_id = remote_actions._check_profile_id(connection.get('profile_id'))
+    ctx = remote_actions._resolve_target(workspace.store, connection, profile_id)
+    link = workspace.store.remote_access_effective(profile_id)
+    if not link or not link.get('ssh_connection_id'):
+        _refuse('Link an SSH host in Remote management.', 'no_link')
+    ssh = ssh_connections.get(workspace.store, link['ssh_connection_id'])
+    trust = cluster_recovery._host_keys(ssh)
+    return {'connection': copy.deepcopy(connection), 'profile_id': profile_id, 'ctx': ctx,
+            'link': link, 'link_core': remote_service._link_core(link), 'ssh': ssh, 'trust': trust,
+            'identity': dbops.connection_identity(ctx['route'], ctx['safety']),
+            'host_key': (ssh['host'].lower(), ssh.get('port') or 22)}
+
+
+def _current(workspace, target):
+    from . import cluster_recovery
+    remote_actions._recheck_consent(workspace.store, target['connection'], target['profile_id'], target['ctx'])
+    if remote_service._link_core(workspace.store.remote_access_effective(target['profile_id'])) != target['link_core']:
+        _refuse('The Remote management link changed. Review again; nothing was run.', 'link_changed')
+    ssh = ssh_connections.get(workspace.store, target['ssh']['id'])
+    if ssh != target['ssh']:
+        _refuse('The SSH connection changed. Review again; nothing was run.', 'ssh_changed')
+    if cluster_recovery._host_keys(ssh) != target['trust']:
+        _refuse('The SSH host key changed. Review again; nothing was run.', 'host_key_changed')
+
+
+def _runner(workspace, target, secret, cancel=None):
+    def run_read(argv):
+        return galera_host.run(argv, target['ssh'], secret, remote_service.TIMEOUT,
+                               cancel=cancel, cap=65536, read_only=True,
+                               host_key_alias=remote_service._host_key_alias(target['ssh']),
+                               before_login=lambda: _current(workspace, target))
+    return run_read
+
+
+@contextlib.contextmanager
+def _sql(workspace, target):
+    cm, password = remote_actions._open_sql(
+        workspace, target['ctx']['route'], guard=lambda: _current(workspace, target),
+        session_password=target['connection'].get('password'))
+    try:
+        with cm as conn:
+            yield conn
+    except remote_actions.RemoteActionRefusal as exc:
+        # A refusal raised inside the SQL context keeps its code (the UI
+        # acts on no_session and no_link); only its text is redacted.
+        raise remote_actions.RemoteActionRefusal(
+            remote_service._safe(str(exc), password), code=exc.code, fix=exc.fix,
+            sudoers_line=exc.sudoers_line) from None
+    except (ValueError, ConnectorError) as exc:
+        raise ValueError(remote_service._safe(str(exc), password)) from None
+
+
+def _pid(conn, remote, sql=None):
+    try:
+        rows = conn.query_rows(remote_service.SQL_MAIN_PID)
+        pid = remote_service._positive_pid(rows[0][0]) if len(rows) == 1 and len(rows[0]) == 1 else None
+        if pid:
+            return pid, 'performance_schema'
+    except ConnectorError:
+        pass
+    if sql is None:
+        rows = conn.query_rows(remote_service.SQL_IDENTITY)
+        sql = {'pid_file': rows[0][0]} if rows and len(rows[0]) == 4 else {}
+    notes = []
+    raw = remote_service._file(remote, sql.get('pid_file'), 128, notes)
+    return remote_service.parse_pid(raw), 'pid_file'
+
+
+def _start_time(remote, pid):
+    # https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html
+    # proc_pid_stat(5), field 22 is starttime in ticks since boot. The comm
+    # (field 2) may contain spaces and ')', so split after its final ')'.
+    raw = remote.read_pseudo('/proc/%d/stat' % pid, limit=65536)
+    try:
+        text = raw.decode('utf-8', 'strict') if isinstance(raw, bytes) else raw
+        lead, tail = text.rsplit(')', 1)
+        if int(lead.split(' ', 1)[0]) != pid or '(' not in lead:
+            raise ValueError()
+        fields = tail.split()  # field 3 starts at index 0
+        if len(fields) < 20 or re.fullmatch(r'[0-9]{1,20}', fields[19]) is None:
+            raise ValueError()
+        return int(fields[19])
+    except (AttributeError, UnicodeError, ValueError, IndexError):
+        _refuse('The process start time could not be read. Nothing was run.', 'pid_unreadable')
+
+
+def _prove(workspace, target, remote, conn, run_read):
+    rows = conn.query_rows(remote_service.SQL_IDENTITY)
+    if not rows or len(rows[0]) != 4:
+        _refuse('SQL server identity is unavailable.', 'unproved')
+    sql = dict(zip(('pid_file', 'hostname', 'now', 'version'), rows[0]))
+    sql['answered'] = True
+    rows = conn.query_rows(remote_service.SQL_UPTIME)
+    sql['uptime'] = rows[0][1] if rows and len(rows[0]) >= 2 and rows[0][0].lower() == 'uptime' else None
+    pid, source = _pid(conn, remote, sql)
+    units = (target['link']['unit'],) if target['link'].get('unit') else galera_host.SERVICE_CANDIDATES
+    argv = ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES, '--timestamp=unix', '--'] + list(units)
+    result = run_read(argv)
+    if result.get('outcome') != 'ok' or result.get('truncated'):
+        _refuse('The service identity could not be read.', 'unproved')
+    service = remote_service.choose_unit(target['link'].get('unit'),
+                                         remote_service.parse_show(galera_host.parse_text(result), units), pid)
+    hostname = remote.read_small('/etc/hostname', limit=4096).decode('utf-8', 'replace').strip()
+    proof = remote_service.prove(sql, service, pid, hostname, pid_source=source,
+                                 ssh_user=target['ssh'].get('user'))
+    if proof['status'] != 'proved':
+        _refuse('Remote management must prove this SQL server runs on this host. ' + proof['detail'], 'unproved')
+    return {'status': 'proved', 'pid': pid, 'unit': service['unit'],
+            'start_time': _start_time(remote, pid)}
+
+
+def _paths(conn):
+    # SHOW filters safely omit variables absent on an engine/version.
+    # mysql-server/sql/sys_vars.cc and mariadb-server/sql/sys_vars.cc define
+    # datadir, tmpdir, log_bin_basename; InnoDB defines log_group_home_dir.
+    rows = conn.query_rows("SHOW GLOBAL VARIABLES WHERE Variable_name IN "
+                          "('datadir', 'innodb_log_group_home_dir', 'log_bin_basename', 'tmpdir')")
+    values = {str(row[0]).lower(): row[1] for row in rows if len(row) == 2}
+    result = {'datadir': values.get('datadir'), 'redo': values.get('innodb_log_group_home_dir'),
+              'binlog': values.get('log_bin_basename'), 'tmpdir': values.get('tmpdir')}
+    if result['binlog']:
+        result['binlog'] = posixpath.dirname(result['binlog'])
+    return result
+
+
+def _busy_until(host):
+    with _LOCK:
+        entry = _BUSY.get(host)
+        if entry and not entry['active'] and time.monotonic() >= entry['until']:
+            del _BUSY[host]
+            entry = None
+        return entry['wall_until'] if entry else None
+
+
+def _readiness(workspace, target, remote, conn, secret):
+    from . import ebpf_catalog, host_metrics
+    proof = _prove(workspace, target, remote, conn, _runner(workspace, target, secret))
+    _current(workspace, target)
+    with _LOCK:
+        _registry(workspace)['proofs'][target['profile_id']] = {
+            'proof': proof, 'link_core': target['link_core'], 'trust': target['trust'],
+            'identity': target['identity']}
+    ebpf = host_metrics.readiness(remote, _runner(workspace, target, secret))
+    root = target['ssh'].get('user') == 'root'
+    ebpf['root_login'] = root
+    version = (ebpf.get('bpftrace') or {}).get('version')
+    path = (ebpf.get('bpftrace') or {}).get('path')
+    ready = bool(path and version and (root or (ebpf.get('sudo') or {}).get('status') == 'allowed'))
+    busy = _busy_until(target['host_key'])
+    return {'state': 'busy' if busy else 'ready' if ready else 'unavailable',
+            'reason': 'A recording is still active on this SSH host.' if busy else None if ready else
+                      'bpftrace and passwordless sudo must be ready before recording.',
+            'proof': proof, 'ssh': {'connection_id': target['ssh']['id'],
+                                  'user': target['ssh'].get('user'), 'root': root},
+            'ebpf': ebpf, 'busy_until': _iso(busy) if busy else None,
+            'catalog': ebpf_catalog.entries(version, ebpf)}
+
+
+def readiness(payload, workspace):
+    from . import host_metrics
+    _check(payload, 'readiness')
+    try:
+        target = _target(workspace, payload['connection'])
+        # Readiness is read on view open and refresh: never a sign-in.
+        with host_metrics.session_for(workspace.store, target['profile_id']) as remote:
+            if remote is None:
+                return {'state': 'no_session', 'reason': 'Read host to open its SSH session.',
+                        'proof': None, 'ssh': None, 'ebpf': None, 'busy_until': None, 'catalog': []}
+            secret = remote_service._secret(target['ssh'])
+            with _sql(workspace, target) as conn:
+                return _readiness(workspace, target, remote, conn, secret)
+    except remote_actions.RemoteActionRefusal as exc:
+        return {'state': exc.code, 'reason': str(exc), 'proof': None, 'ssh': None,
+                'ebpf': None, 'busy_until': None, 'catalog': []}
+
+
+def host(payload, workspace):
+    """Read the host over one window (Tier A: no bpftrace, no sudo).
+
+    ``open`` is true only for the user's Read host click, which may sign in;
+    Refresh all sends false and gets ``no_session`` instead of a sign-in.
+    """
+    from . import health, host_metrics, host_rules
+    from .health import _check_interval
+    _check(payload, 'host')
+    if type(payload['open']) is not bool:
+        _refuse('open must be true or false.', 'invalid_request')
+    interval = _check_interval(payload['interval'])
+    target = _target(workspace, payload['connection'])
+    secret = remote_service._secret(target['ssh'])
+    _current(workspace, target)
+    # Each host sample takes its own SSH lease and the wait holds none, so
+    # File transfer on the same SSH connection is never blocked for the
+    # window. The SQL context spans the window, as Health's does.
+    with _sql(workspace, target) as conn:
+        with host_metrics.session_for(workspace.store, target['profile_id'], open_new=payload['open']) as remote:
+            if remote is None:
+                if payload['open']:
+                    _refuse('Link an SSH connection in Remote management.', 'no_link')
+                _refuse('Read host to open its SSH session.', 'no_session')
+            # Host metrics need no bpftrace or sudo: only the proved PID
+            # matters (_prove refuses an unproved link), so eBPF readiness
+            # never blocks this read.
+            ready = _readiness(workspace, target, remote, conn, secret)
+            pid, start_time, paths = ready['proof']['pid'], ready['proof']['start_time'], _paths(conn)
+            variables = _sql_variables(conn)
+            sql_first = health.take_sample(conn)
+            first = host_metrics.take_sample(remote, pid, paths=paths)
+        remaining = interval - (time.time() - first['t'])
+        if remaining > 0:
+            read_cancel.wait(remaining)
+        read_cancel.check()
+        with host_metrics.session_for(workspace.store, target['profile_id']) as remote:
+            if remote is None:
+                _refuse('The SSH session closed during the reading. Read host again.', 'no_session')
+            _current(workspace, target)
+            if _start_time(remote, pid) != start_time:
+                _refuse('The database process restarted during the reading. Read host again.', 'pid_changed')
+            second = host_metrics.take_sample(remote, pid, paths=paths)
+        sql_second = health.take_sample(conn)
+    report = host_metrics.compare(first, second)
+    report['ebpf'] = ready['ebpf']
+    sql = {'variables': variables, 'status': sql_second['status'],
+           'status_rates': _status_rates(sql_first, sql_second)}
+    return {'host': report, 'family': host_rules.host_family(report, sql), 'readiness': ready}
+
+
+def _sql_variables(conn, variables=None):
+    """Health's variables plus the ones the host checks read
+    (host_rules.SQL_VARIABLES), in one more statement on the same connection."""
+    from . import health, host_rules
+    variables = dict(health.read_variables(conn) if variables is None else variables)
+    wanted = [name for name in host_rules.SQL_VARIABLES if name not in variables]
+    if wanted:
+        variables.update(health._pairs(health._rows(
+            conn, "SHOW GLOBAL VARIABLES WHERE Variable_name IN (%s)" % ", ".join("'%s'" % v for v in wanted))))
+    return variables
+
+
+def _status_rates(first, second):
+    """Per-second SQL status rates between two Health samples; a counter
+    that went backwards (a restart or a reset) is left out."""
+    from . import health
+    span = second['t'] - first['t']
+    rates = {}
+    for name, value in second['status'].items():
+        try:
+            before, after = float(first['status'][name]), float(value)
+            rate = (after - before) / span
+            if span > 0 and after >= before and health._number(rate) is not None:
+                rates[name] = rate
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            pass
+    return rates
+
+
+def _options(entry, options):
+    if not isinstance(options, dict) or set(options) - set(entry['options']):
+        _refuse('Unknown recording options.', 'invalid_options')
+    result = {}
+    for name, spec in entry['options'].items():
+        if spec.get('type') == 'bool':
+            value = options.get(name, False)
+            if type(value) is not bool or (spec.get('required') and value is not True):
+                _refuse('Explicitly acknowledge this recording overhead.', 'invalid_options')
+        else:
+            value = options.get(name, spec.get('default'))
+            if type(value) is not int or not spec['min'] <= value <= spec['max']:
+                _refuse('Recording option %s is outside its allowed range.' % name, 'invalid_options')
+        result[name] = value
+    return result
+
+
+@contextlib.contextmanager
+def _plan_session(workspace, target):
+    from . import host_metrics
+    # Plan is the explicit Record click, not a refresh or readiness poll, so
+    # it may open the session; the link and key are checked first.
+    _current(workspace, target)
+    with host_metrics.session_for(workspace.store, target['profile_id'], open_new=True) as remote:
+        if remote is None:
+            _refuse('Link an SSH connection in Remote management.', 'no_link')
+        yield remote
+
+
+def plan(payload, workspace):
+    from . import ebpf_catalog
+    _check(payload, 'plan')
+    # Validate the catalog id before any SQL/SSH access. Entries are immutable
+    # named tuples per SPEC; options are validated again using public bounds.
+    if not isinstance(payload['catalog_id'], str) or payload['catalog_id'] not in {e.id for e in ebpf_catalog.CATALOG}:
+        _refuse('Unknown recording catalog id.', 'invalid_catalog')
+    registry = _registry(workspace)
+    target = _target(workspace, payload['connection'])
+    secret = remote_service._secret(target['ssh'])
+    with _plan_session(workspace, target) as remote, _sql(workspace, target) as conn:
+        ready = _readiness(workspace, target, remote, conn, secret)
+    if ready['state'] != 'ready':
+        _refuse(ready['reason'], ready['state'])
+    entry = next((e for e in ready['catalog'] if e['id'] == payload['catalog_id']), None)
+    if entry is None or entry.get('enabled') is not True:
+        _refuse((entry or {}).get('why_not') or 'This recording is unavailable.', 'unavailable')
+    options = _options(entry, payload['options'])
+    version = ready['ebpf']['bpftrace']['version']
+    program = ebpf_catalog.program(entry['id'], options, version, ready['proof']['pid'])
+    if not isinstance(program, str) or len(program.encode('utf-8')) > galera_host.TRACE_STDIN_CAP:
+        _refuse('The catalog program exceeds the stdin limit.', 'invalid_program')
+    argv = [ready['ebpf']['bpftrace']['path'], '-f', 'json', '-']
+    if not ready['ssh']['root']:
+        argv = ['sudo', '-n', '--'] + argv
+    command = galera_host._command(argv, trace=True)
+    duration = options['seconds']
+    budget = ebpf_catalog.kill_budget(entry['id'], options, version)
+    if type(budget) not in (int, float) or not math.isfinite(budget) or not duration <= budget <= 600:
+        _refuse('The catalog returned an invalid timeout.', 'invalid_program')
+    details = {'catalog_id': entry['id'], 'options': options,
+               'program_sha256': hashlib.sha256(program.encode('utf-8')).hexdigest(), 'argv': argv,
+               'pid': ready['proof']['pid'], 'pid_start_time': ready['proof']['start_time'],
+               'host_key_fingerprint': target['trust']['fingerprint'],
+               'link_revision': target['link']['revision'], 'proof': ready['proof'],
+               'version': version, 'duration_s': duration, 'kill_budget_s': budget}
+    _current(workspace, target)
+    with _LOCK:
+        if registry['closed']:
+            _refuse('The workspace is closing.', 'closed')
+        tokens = registry['tokens']
+        # Bound private plan storage by the same capacity and expiry as tokens.
+        tokens._prune()
+        for old in tuple(registry['plans']):
+            if old not in tokens.entries:
+                registry['plans'].pop(old)
+        while len(registry['plans']) >= tokens.capacity:
+            tokens.revoke(next(iter(registry['plans'])))
+            registry['plans'].pop(next(iter(registry['plans'])))
+        token = tokens.issue(OPERATION, target['identity'], details)
+        registry['plans'][token] = {'target': target, 'details': details, 'program': program,
+                                   'command': command, 'overhead': entry['overhead']}
+    return {'token': token, 'catalog_id': entry['id'], 'program': program, 'command': command,
+            'duration_s': duration, 'kill_budget_s': budget, 'overhead': entry['overhead'],
+            'expires_at': _iso(time.time() + tokens.ttl)}
+
+
+def _view(job):
+    return copy.deepcopy(job['public'])
+
+
+def _job(payload, workspace, operation):
+    _check(payload, operation)
+    key = payload['recording_id']
+    if not isinstance(key, str) or re.fullmatch('[0-9a-f]{32}', key) is None:
+        _refuse('No such recording.', 'not_found')
+    registry = _registry(workspace)
+    job = registry['jobs'].get(key) or _read_saved(workspace, key)
+    if job is None:
+        _refuse('No such recording.', 'not_found')
+    return job
+
+
+def run(payload, workspace):
+    _check(payload, 'run')
+    registry = _registry(workspace)
+    token = payload['token']
+    audit = dbops.AuditTrail(workspace.store, OPERATION, 'ui')
+    job = None
+    try:
+        with _LOCK:
+            pre = registry['plans'].get(token) if isinstance(token, str) and len(token) <= 128 else None
+            if pre is None or registry['closed']:
+                _refuse('This review expired or was already used. Review again; nothing was run.')
+            target = pre['target']
+            audit.connection = dict(target['ctx']['route'])
+            audit.safety = target['ctx']['safety']
+            registry['tokens'].check(token, OPERATION, target['identity'], pre['details'])
+            for key in tuple(_BUSY):
+                _busy_until(key)
+            if target['host_key'] in _BUSY or len(_BUSY) >= 2:
+                _refuse('A recording is already active on this host, or two recordings are active.', 'busy')
+            if len(registry['jobs']) >= MAX_RESULTS:
+                _refuse('Delete an old recording before starting another.', 'capacity')
+            _current(workspace, target)
+            # Replay must fail even when the later identity check refuses.
+            registry['tokens'].check(token, OPERATION, target['identity'], pre['details'], consume=True)
+            registry['plans'].pop(token)
+            key = secrets.token_hex(16)
+            job = {'pre': pre, 'event': threading.Event(), 'spawned': False,
+                   'public': {'recording_id': key, 'state': 'planned', 'catalog_id': pre['details']['catalog_id'],
+                              'options': pre['details']['options'], 'created_at': _iso(), 'started_at': None,
+                              'finished_at': None, 'result': None, 'context': None, 'message': None,
+                              'saved': False, 'audit_id': None}}
+            _BUSY[target['host_key']] = {'active': True, 'until': 0, 'wall_until': time.time()}
+            registry['jobs'][key] = job
+        # Use the existing remote-action audit claim, including pending-command
+        # exclusion. An audit failure refuses before launching the worker.
+        audit.password = remote_service._secret(target['ssh'])
+        remote_actions._claim_attempt(audit, target['profile_id'], target['ssh']['id'],
+                                      pre['details']['proof']['unit'], workspace, pre['command'],
+                                      dict(pre['details'], profile_id=target['profile_id'], ssh_id=target['ssh']['id'],
+                                           unit=pre['details']['proof']['unit'], spawned_at=None),
+                                      {'proof': pre['details']['proof']})
+        job['public']['audit_id'] = audit.id
+        worker = threading.Thread(target=_execute, args=(workspace, job, audit), name='host-recording', daemon=True)
+        job['worker'] = worker
+        worker.start()
+        return {'recording_id': key, 'state': 'planned'}
+    except Exception as exc:
+        # Release the reservation even when the audit store itself failed.
+        if job is not None:
+            with _LOCK:
+                _BUSY.pop(job['pre']['target']['host_key'], None)
+                registry['jobs'].pop(job['public']['recording_id'], None)
+        if audit.id is None:
+            audit.outcome([], 'refused', outcome=getattr(exc, 'code', 'error'),
+                          message='Recording refused before spawn.', target={})
+        else:
+            audit.complete('refused', outcome='not_sent', message='Recording refused before spawn.')
+        raise
+
+
+def _context_sample(conn):
+    from . import discover, waits
+    reader = waits.Reader(conn, waits.WAITS_TAG)
+    server = waits.preflight(reader)
+    return {'top': discover.top_report(conn, limit=200, server_context=False, with_identity=True),
+            'waits': waits._take(reader)(time.monotonic), 'server': server}
+
+
+def _context_compare(first, second, duration):
+    from . import waits
+    a, b = first['top'], second['top']
+    identity_a, identity_b = a.get('reading_server') or {}, b.get('reading_server') or {}
+    valid = (identity_a.get('verified') and identity_b.get('verified') and
+             identity_a.get('server_key') == identity_b.get('server_key'))
+    a_uptime, b_uptime = (a.get('coverage') or {}).get('uptime_s'), (b.get('coverage') or {}).get('uptime_s')
+    valid = bool(valid and a_uptime is not None and b_uptime is not None and b_uptime >= a_uptime)
+    rows = []
+    reset = False
+    before = {(r.get('schema'), r.get('digest')): r for r in a.get('statements', [])}
+    if valid:
+        for item in b.get('statements', []):
+            old = before.get((item.get('schema'), item.get('digest')))
+            # Top-N is not the complete digest table: an absent baseline is
+            # unknown, never zero. Do not mislabel lifetime totals as deltas.
+            if old is None:
+                continue
+            counts = {name: item.get(name, 0) - old.get(name, 0) for name in ('count', 'total_ms')}
+            if min(counts.values()) < 0:
+                reset = True
+            else:
+                rows.append(dict(counts, digest=item.get('digest'), schema=item.get('schema')))
+    return {'top': {'state': 'reset' if reset else 'partial' if valid else 'unknown',
+                    'statements': [] if reset else rows,
+                    'note': 'Deltas include only digests present in both top-200 samples.'},
+            'waits': waits.compute_waits(second['server'], first['waits'], second['waits'], None, None,
+                                          interval=duration) if valid else None}
+
+
+def _safe_result(value, secret, depth=0):
+    """Keep typed facts intact while redacting every free-text parser field."""
+    if depth > 64:
+        raise ValueError('Recording nesting exceeds the result limit.')
+    if isinstance(value, str):
+        return remote_service._safe(value, secret)
+    if isinstance(value, dict):
+        return {key: _safe_result(item, secret, depth + 1)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_safe_result(item, secret, depth + 1) for item in value]
+    if value is None or type(value) in (int, bool) or type(value) is float and math.isfinite(value):
+        return value
+    raise ValueError('The recording parser returned an invalid result.')
+
+
+def _execute(workspace, job, audit):
+    from . import ebpf_catalog
+    pre, event = job['pre'], job['event']
+    target, details = pre['target'], pre['details']
+    timer = None
+    secret = None
+    context_samples = {}
+    try:
+        _current(workspace, target)
+        secret = remote_service._secret(target['ssh'])
+        audit.password = secret
+        # The run owns a fresh pinned SFTP connection. A cached Files session
+        # may use a different SSH HostKeyAlias or global known_hosts policy.
+        with read_cancel.scope(event), sftp.SftpSession(
+                secret=secret, before_login=lambda: _current(workspace, target),
+                host_key_alias=remote_service._host_key_alias(target['ssh']), pin_known_hosts=True,
+                packet_timeout=2, **ssh_connections.session_spec(target['ssh'])) as remote, _sql(workspace, target) as conn:
+            def check():
+                if event.is_set():
+                    _refuse('Cancelled before SSH started; nothing was run.', 'cancelled')
+                _current(workspace, target)
+                proof = _prove(workspace, target, remote, conn, _runner(workspace, target, secret, event))
+                if proof != details['proof']:
+                    _refuse('The PID or its start time changed. Review again; nothing was run.', 'pid_changed')
+                if hashlib.sha256(pre['program'].encode('utf-8')).hexdigest() != details['program_sha256']:
+                    _refuse('The reviewed program changed; nothing was run.')
+                _current(workspace, target)
+
+            check()
+
+            def context_sample(which):
+                try:
+                    with read_cancel.scope(event):
+                        context_samples[which] = _context_sample(conn)
+                except (ValueError, ConnectorError, read_cancel.CancelledRead):
+                    pass  # Missing optional context never changes trace authorization.
+
+            def resolving():
+                with _LOCK:
+                    if job['public']['state'] == 'running':
+                        job['public']['state'] = 'resolving'
+                # Capture the SQL end sample at the recording duration, before
+                # potentially slow exit-time symbol resolution finishes.
+                context_sample('second')
+
+            def spawned():
+                nonlocal timer
+                job['spawned'] = True
+                with _LOCK:
+                    _BUSY[target['host_key']].update(until=time.monotonic() + details['duration_s'],
+                                                    wall_until=time.time() + details['duration_s'])
+                    job['public'].update(state='running', started_at=_iso())
+                remote_actions._record_spawn(audit, operation=OPERATION)
+                # on_spawn precedes stdin delivery, so the first SQL snapshot
+                # is ready before the bpftrace program can begin.
+                context_sample('first')
+                # Context reads can take time. Revalidate again before the
+                # transport delivers the reviewed stdin program.
+                check()
+                with _LOCK:
+                    _BUSY[target['host_key']].update(until=time.monotonic() + details['duration_s'],
+                                                    wall_until=time.time() + details['duration_s'])
+                timer = threading.Timer(details['duration_s'], resolving)
+                timer.daemon = True
+                timer.start()
+
+            result = galera_host.run(details['argv'], target['ssh'], secret, details['kill_budget_s'],
+                                     trace=True, stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
+                                     cancel=event, host_key_alias=remote_service._host_key_alias(target['ssh']),
+                                     before_login=check, on_spawn=spawned)
+            if event.is_set():
+                state, message, parsed = 'cancelled', CANCEL_MESSAGE, None
+            elif result.get('truncated') or len(result.get('output', '').encode('utf-8')) > OUTPUT_CAP:
+                state, message, parsed = 'failed', 'Recording output exceeded the 8 MiB limit.', None
+            elif result.get('outcome') != 'ok':
+                state, message, parsed = 'failed', result.get('reason') or 'Recording failed.', None
+                if result.get('outcome') == 'error' and result.get('output'):
+                    # bpftrace exited non-zero: its own compile or attach
+                    # error (stderr, merged by the transport) says why.
+                    # Parsed like any result, so it is redacted the same way.
+                    detail = _safe_result(ebpf_catalog.parse(details['catalog_id'], galera_host.parse_text(result),
+                                                             details['version']), secret)
+                    if isinstance(detail, dict) and isinstance(detail.get('error'), str) and detail['error']:
+                        message = detail['error']
+            else:
+                parsed = _safe_result(ebpf_catalog.parse(details['catalog_id'], galera_host.parse_text(result),
+                                                        details['version']), secret)
+                # No raw output or transport object survives parsing.
+                state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
+            # Join before leaving the SQL context. Cancel propagates to any
+            # in-flight SQL client via read_cancel, including the timer thread.
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+            context = {'state': 'unavailable', 'reason': 'SQL context could not be sampled.'}
+            if 'first' in context_samples and state == 'done':
+                if 'second' not in context_samples:
+                    context_sample('second')
+                if 'second' in context_samples:
+                    context = _context_compare(context_samples['first'], context_samples['second'], details['duration_s'])
+            with _LOCK:
+                job['public'].update(state=state, message=message, result=parsed, context=context)
+            audit_status = ('ok' if state == 'done' else
+                            'error' if state != 'cancelled' and result.get('outcome') in ('ok', 'error') else
+                            'unknown' if job['spawned'] else 'refused')
+            audit.complete(audit_status, outcome=state, message=message)
+    except (Exception, read_cancel.CancelledRead) as exc:
+        state = 'cancelled' if event.is_set() else 'failed'
+        message = (CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.') \
+            if event.is_set() else remote_service._safe(str(exc), secret)
+        with _LOCK:
+            job['public'].update(state=state, message=message)
+        audit.complete('unknown' if job['spawned'] else 'refused', outcome=state, message=message)
+    finally:
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+        with _LOCK:
+            job['public']['finished_at'] = _iso()
+            claim = _BUSY.get(target['host_key'])
+            if claim:
+                claim['active'] = False
+                if job['public']['state'] == 'done' or not job['spawned']:
+                    claim['until'] = 0
+                _busy_until(target['host_key'])
+            # Credentials were needed only for this invocation, never results.
+            target['connection'].pop('password', None)
+
+
+def cancel(payload, workspace):
+    job = _job(payload, workspace, 'cancel')
+    with _LOCK:
+        if job['public']['state'] not in ('planned', 'running', 'resolving'):
+            return _view(job)
+        job['event'].set()
+    worker = job.get('worker')
+    if worker is not None:
+        worker.join(3)
+    with _LOCK:
+        result = _view(job)
+        if worker is None or worker.is_alive():
+            result['message'] = 'Stop requested; waiting for the local SSH process to end.'
+        else:
+            result['message'] = CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.'
+        return result
+
+
+def list_recordings(payload, workspace):
+    _check(payload, 'list')
+    target = _target(workspace, payload['connection'])
+    with _LOCK:
+        jobs = _registry(workspace)['jobs']
+        summaries = []
+        def add(job):
+            if job['pre']['target']['identity'] == target['identity']:
+                summaries.append({k: copy.deepcopy(v) for k, v in job['public'].items()
+                                  if k not in ('result', 'context')})
+        for job in jobs.values():
+            add(job)
+        folder = workspace.store.path.parent / 'recordings'
+        if folder.exists():
+            secret_store._ensure_private_directory(folder)
+            seen = 0
+            for path in folder.iterdir():
+                if re.fullmatch(r'[0-9a-f]{32}\.json', path.name) is None or path.stem in jobs:
+                    continue
+                seen += 1
+                if seen > MAX_RESULTS:
+                    break
+                saved = _read_saved(workspace, path.stem)
+                if saved is not None:
+                    add(saved)
+        return {'recordings': summaries}
+
+
+def get(payload, workspace):
+    with _LOCK:
+        return _view(_job(payload, workspace, 'get'))
+
+
+def _save_path(workspace, key):
+    folder = workspace.store.path.parent / 'recordings'
+    secret_store._ensure_private_directory(folder)
+    return folder / (key + '.json')
+
+
+def _read_saved(workspace, key):
+    """Read only generated IDs under the private application data folder."""
+    folder = workspace.store.path.parent / 'recordings'
+    if not folder.exists():
+        return None
+    path = _save_path(workspace, key)
+    try:
+        fd, _ = secret_store._open_private_file(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as stream:
+        data = stream.read(OUTPUT_CAP + 1)
+    if len(data) > OUTPUT_CAP:
+        raise ValueError('The saved recording exceeds the 8 MiB limit.')
+    value = json.loads(data.decode('utf-8'))
+    required = {'recording_id', 'catalog_id', 'created_at', 'result', 'profile_id',
+                'connection_identity', 'host_key_fingerprint'}
+    if (not isinstance(value, dict) or set(value) != required or value['recording_id'] != key
+            or any(not isinstance(value[k], str) for k in required - {'result'})
+            or not isinstance(value['result'], dict)):
+        raise ValueError('The saved recording has an invalid format.')
+    result = _safe_result(value['result'], None)
+    return {'pre': {'target': {'identity': value['connection_identity']}},
+            'public': {'recording_id': key, 'state': 'done', 'catalog_id': value['catalog_id'],
+                       'options': None, 'created_at': value['created_at'], 'started_at': None,
+                       'finished_at': None, 'result': result, 'context': None, 'message': None,
+                       'saved': True, 'audit_id': None}}
+
+
+def save(payload, workspace):
+    with _LOCK:
+        job = _job(payload, workspace, 'save')
+        public = job['public']
+        if public['state'] != 'done' or public['result'] is None:
+            _refuse('Only a completed parsed recording can be saved.', 'not_finished')
+        if public['saved']:
+            return _view(job)
+        # Neither program, raw transport output, credentials nor SQL text is
+        # written to disk. The generated ID is the only path component.
+        data = json.dumps({'recording_id': public['recording_id'], 'catalog_id': public['catalog_id'],
+                           'created_at': public['created_at'], 'result': public['result'],
+                           'profile_id': job['pre']['target']['profile_id'],
+                           'connection_identity': job['pre']['target']['identity'],
+                           'host_key_fingerprint': job['pre']['target']['trust']['fingerprint']},
+                          allow_nan=False).encode('utf-8')
+        if len(data) > OUTPUT_CAP:
+            _refuse('The parsed recording exceeds the saved-result limit.', 'too_large')
+        path = _save_path(workspace, public['recording_id'])
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            path.unlink()  # Only the new, exclusive file created above.
+            raise
+        public['saved'] = True
+        return _view(job)
+
+
+def delete(payload, workspace):
+    with _LOCK:
+        job = _job(payload, workspace, 'delete')
+        if job['public']['state'] in ('planned', 'running', 'resolving') or job.get('worker') and job['worker'].is_alive():
+            _refuse('Stop this recording before deleting it.', 'busy')
+        if job['public']['saved']:
+            path = _save_path(workspace, job['public']['recording_id'])
+            fd, _ = secret_store._open_private_file(path, os.O_RDONLY)
+            os.close(fd)
+            path.unlink()
+        _registry(workspace)['jobs'].pop(job['public']['recording_id'], None)
+        return {'deleted': True}
+
+
+def shutdown(workspace):
+    registry = getattr(workspace, 'remote_traces', None)
+    if registry is None:
+        return
+    with _LOCK:
+        registry['closed'] = True
+        jobs = tuple(registry['jobs'].values())
+        for job in jobs:
+            job['event'].set()
+    for job in jobs:
+        worker = job.get('worker')
+        if worker is not None:
+            worker.join(3)
+
+
+def response(path, payload, workspace):
+    operation = path.rsplit('/', 1)[-1]
+    handlers = {'host': host, 'readiness': readiness, 'plan': plan, 'run': run, 'cancel': cancel,
+                'list': list_recordings, 'get': get, 'save': save, 'delete': delete}
+    return handlers[operation](payload, workspace)

@@ -1555,6 +1555,9 @@ class TestHealthAPI(HealthCase):
 
     def test_saved_password_is_filled_for_the_request(self):
         class Store(object):
+            def remote_access_effective(self, profile_id):
+                return None  # No Remote management link: plain Health.
+
             def connection_with_saved_password(self, connection):
                 return dict(connection, password='from-keychain')
 

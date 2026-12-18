@@ -28,6 +28,15 @@ RUNNABLE = re.compile(r'(?![=])[A-Za-z0-9_./=:,@+-]{1,4096}')
 ALLOWED_PROGRAMS = ('mysqld', 'mariadbd', 'systemctl', 'galera_new_cluster')
 _SUDO = ('sudo', '-n', '--')
 _CLEANUP_SECONDS = 2.0
+_DEFAULT_CAP = object()
+TRACE_OUTPUT_CAP = 8 << 20
+TRACE_STDIN_CAP = 64 << 10
+_BPFTRACE = re.compile(r'(?:bpftrace|/usr/(?:local/)?s?bin/bpftrace)\Z')
+
+
+def _trace_tail(args):
+    return (len(args) == 4 and _BPFTRACE.fullmatch(args[0]) is not None
+            and args[1:] == ('-f', 'json', '-'))
 
 
 # These properties are also the complete read protocol. No caller can add a
@@ -63,7 +72,7 @@ def _validate_service_action(tail):
                      'commands are allowed.')
 
 
-def _command(argv, read_only=False, remote_action=False):
+def _command(argv, read_only=False, remote_action=False, trace=False):
     # Copy before validation: a caller mutating its list cannot change what
     # was validated while SSH options or credentials are being prepared.
     if not isinstance(argv, (list, tuple)) or not argv:
@@ -76,11 +85,22 @@ def _command(argv, read_only=False, remote_action=False):
         raise ValueError('The host read flag must be a boolean.')
     if type(remote_action) is not bool:
         raise ValueError('The remote action flag must be a boolean.')
-    if read_only and remote_action:
-        raise ValueError('A host command cannot be both read-only and a remote action.')
+    if type(trace) is not bool:
+        raise ValueError('The trace flag must be a boolean.')
+    if sum((read_only, remote_action, trace)) > 1:
+        raise ValueError('Host read, remote action and trace modes are exclusive.')
+    if trace:
+        tail = args[3:] if args[:3] == _SUDO else args
+        if not _trace_tail(tail):
+            raise ValueError('Only bpftrace -f json - with optional sudo -n -- is allowed.')
+        return ' '.join(args)
     if read_only:
         from .workspace_store import remote_unit
-        if args[:3] == ('systemctl', 'show', '--property=' + SERVICE_PROPERTIES):
+        if len(args) == 2 and _BPFTRACE.fullmatch(args[0]) and args[1] == '--version':
+            pass
+        elif args[:5] == ('sudo', '-n', '-l', '-l', '--') and _trace_tail(args[5:]):
+            pass
+        elif args[:3] == ('systemctl', 'show', '--property=' + SERVICE_PROPERTIES):
             tail = args[3:]
             if tail and tail[0] == '--timestamp=unix':
                 tail = tail[1:]
@@ -159,9 +179,9 @@ def _safe_output(data, secret, incomplete=False):
     return terminal_text(dbops.redact(data.decode('utf-8', 'replace'), secret))
 
 
-def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
+def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=_DEFAULT_CAP,
         host_key_alias=None, on_spawn=None, read_only=False, before_login=None,
-        remote_action=False):
+        remote_action=False, trace=False, stdin_bytes=None):
     """Run once and return exit_code, output, truncated, outcome and reason.
 
     ``ssh_record`` comes from ssh_connections.get and includes its private
@@ -177,11 +197,18 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
     is capped at the same budget in characters (each control character
     expands to its six-character escape), so the result never exceeds it.
     """
-    command = _command(argv, read_only=read_only, remote_action=remote_action)  # Before even a local ssh -G configuration read.
+    command = _command(argv, read_only=read_only, remote_action=remote_action, trace=trace)
+    if stdin_bytes is not None and (not trace or type(stdin_bytes) is not bytes
+                                    or len(stdin_bytes) > TRACE_STDIN_CAP):
+        raise ValueError('Only trace mode accepts program bytes, at most 64 KiB.')
     if (type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0):
         raise ValueError('The SSH command timeout must be a finite positive number of seconds.')
+    if cap is _DEFAULT_CAP:
+        cap = TRACE_OUTPUT_CAP if trace else 1 << 20
     if type(cap) is not int or cap < 0:
         raise ValueError('The SSH command output cap must be a non-negative integer.')
+    if trace:
+        cap = min(cap, TRACE_OUTPUT_CAP)
     if cancel is not None and not callable(getattr(cancel, 'is_set', None)):
         raise ValueError('The cancellation flag must provide is_set().')
     if on_spawn is not None and not callable(on_spawn):
@@ -210,7 +237,7 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
         result['reason'] = 'Cancelled before SSH started; nothing was run.'
         return result
 
-    helper, process, worker = None, None, None
+    helper, process, worker, writer = None, None, None, None
     output = bytearray()
     stopped, changed, drained, overflow = (threading.Event() for _ in range(4))
     failed = []
@@ -237,6 +264,25 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
             drained.set()
             changed.set()
 
+    def feed():
+        # A remote process can stop reading stdin. Keep this bounded by the
+        # same timeout/cancel loop as stdout, then reap before joining it.
+        try:
+            view = memoryview(stdin_bytes or b'')
+            while view and not stopped.is_set() and not (cancel is not None and cancel.is_set()):
+                sent = process.stdin.write(view)
+                if not sent:
+                    raise OSError('SSH stdin closed.')
+                view = view[sent:]
+        except (OSError, ValueError):
+            failed.append(True)
+        finally:
+            try:
+                process.stdin.close()
+            except (OSError, ValueError):
+                failed.append(True)
+            changed.set()
+
     try:
         env, helper = sftp._ssh_environment(secret)
         binary = sftp.find_ssh()
@@ -250,7 +296,7 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
             before_login()
         deadline = time.monotonic() + timeout_s
         try:
-            process = subprocess.Popen(ssh_argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            process = subprocess.Popen(ssh_argv, stdin=subprocess.PIPE if trace else subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, env=env, bufsize=0, **sftp._ssh_process_options())
         except (OSError, subprocess.SubprocessError) as exc:
             result['reason'] = terminal_text(dbops.redact('Could not start SSH: ' + str(exc), secret))
@@ -266,6 +312,9 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
             reader = threading.Thread(target=drain, name='galera-ssh-output', daemon=True)
             reader.start()
             worker = reader  # Only a started thread may be joined in cleanup.
+            if trace:
+                writer = threading.Thread(target=feed, name='trace-ssh-input', daemon=True)
+                writer.start()
             while True:
                 changed.clear()
                 if cancel is not None and cancel.is_set():
@@ -319,6 +368,8 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
                     result.update(outcome='unknown', reason='SSH cleanup could not be confirmed; it may have run.')
                 if worker is not None:
                     worker.join(max(0.0, cleanup_deadline - time.monotonic()))
+                if writer is not None:
+                    writer.join(max(0.0, cleanup_deadline - time.monotonic()))
                 if worker is not None and worker.is_alive():
                     result.update(outcome='unknown', reason='SSH output did not finish; it may have run.')
                 else:

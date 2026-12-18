@@ -556,11 +556,11 @@ class HostRulesContractTests(unittest.TestCase):
         d_watch = by_key(host_rules.host_family(h_watch)["diagnostics"])["swap_activity"]
         self.assertEqual(d_watch["status"], "watch")
 
-        h_prob = make_host()
-        h_prob["memory"]["swap_in_per_s"] = 12.0
-        h_prob["memory"]["swap_out_per_s"] = 8.0
-        d_prob = by_key(host_rules.host_family(h_prob)["diagnostics"])["swap_activity"]
-        self.assertEqual(d_prob["status"], "problem")
+        h_bidi = make_host()
+        h_bidi["memory"]["swap_in_per_s"] = 12.0
+        h_bidi["memory"]["swap_out_per_s"] = 8.0
+        d_bidi = by_key(host_rules.host_family(h_bidi)["diagnostics"])["swap_activity"]
+        self.assertEqual(d_bidi["status"], "watch")
 
         h_unk = make_host()
         h_unk["memory"]["swap_in_per_s"] = None
@@ -596,6 +596,16 @@ class HostRulesContractTests(unittest.TestCase):
         h_watch["cgroup"]["cpu"]["throttled_ms_per_s"] = 120.0
         d_watch = by_key(host_rules.host_family(h_watch)["diagnostics"])["cgroup_cpu_throttling"]
         self.assertEqual(d_watch["status"], "watch")
+        self.assertNotIn("cpu_max", [n["key"] for n in d_watch["numbers"]])
+
+        # host_metrics' cpu.max shape is stated as CPUs, never as a raw dict.
+        h_quota = make_host()
+        h_quota["cgroup"]["cpu"]["max"] = {"quota_us": 150000, "period_us": 100000, "cpus": 1.5}
+        d_quota = by_key(host_rules.host_family(h_quota)["diagnostics"])["cgroup_cpu_throttling"]
+        quota = [n for n in d_quota["numbers"] if n["key"] == "cpu_max"][0]
+        self.assertEqual((quota["value"], quota["unit"]), (1.5, "CPUs"))
+        self.assertEqual(quota["text"], "1.50 CPUs (150,000 of every 100,000 microseconds)")
+        self.assertNotIn("{", json.dumps(d_quota["verdict"]))
 
         h_unk = make_host()
         h_unk["cgroup"]["cpu"]["throttled_periods_per_s"] = None
@@ -735,7 +745,7 @@ class HostRulesContractTests(unittest.TestCase):
         sql = make_mysql_sql()
         d_ok = by_key(host_rules.cross_checks(BASE_HOST, sql))["memory_budget_vs_host"]
         self.assertEqual(d_ok["status"], "ok")
-        self.assertIn("pessimistic upper bound", d_ok["verdict"].lower())
+        self.assertIn("sizing estimate", d_ok["verdict"].lower())
 
         # High max_connections pushes pessimistic upper bound above RAM -> watch (never OOM verdict).
         sql_watch = make_mysql_sql()
@@ -744,11 +754,11 @@ class HostRulesContractTests(unittest.TestCase):
         self.assertEqual(d_watch["status"], "watch")
         self.assertIn("does not prove", d_watch["recommendation"]["caveat"].lower())
 
-        # Global buffers alone exceed cgroup memory.max -> problem.
+        # Global buffers alone exceed cgroup memory.max -> watch, not an OOM prediction.
         h_cg = make_host()
         h_cg["cgroup"]["memory"]["max_bytes"] = 3 * (1 << 30)
         d_prob = by_key(host_rules.cross_checks(h_cg, sql))["memory_budget_vs_host"]
-        self.assertEqual(d_prob["status"], "problem")
+        self.assertEqual(d_prob["status"], "watch")
         self.assertIn("cgroup memory.max", d_prob["verdict"])
 
         # MariaDB memory model (two redo buffers + aria/query cache + min(tmp, heap) per connection) + MySQL 5.7.
@@ -826,22 +836,24 @@ class HostRulesContractTests(unittest.TestCase):
         d_ok = by_key(host_rules.cross_checks(BASE_HOST, sql))["threads_running_vs_cpus"]
         self.assertEqual(d_ok["status"], "ok")
 
-        # MariaDB subtracts slave_parallel_threads (6 - 4 = 2 <= 4 CPUs -> ok).
-        d_ma = by_key(host_rules.cross_checks(BASE_HOST, make_mariadb_sql()))["threads_running_vs_cpus"]
+        # MariaDB subtracts workers only with a running replica SQL thread.
+        sql_ma = make_mariadb_sql()
+        sql_ma["status"]["Slaves_running"] = "1"
+        d_ma = by_key(host_rules.cross_checks(BASE_HOST, sql_ma))["threads_running_vs_cpus"]
         self.assertEqual(d_ma["status"], "ok")
 
-        # High Threads_running with low procs_running -> watch (lock/IO wait, not CPU).
+        # High Threads_running with low procs_running is contextual evidence.
         sql_watch = make_mysql_sql()
         sql_watch["status"]["Threads_running"] = "12"
         d_watch = by_key(host_rules.cross_checks(BASE_HOST, sql_watch))["threads_running_vs_cpus"]
         self.assertEqual(d_watch["status"], "watch")
         self.assertIn("waiting", d_watch["verdict"])
 
-        # Both DB and OS runnable > CPUs -> problem.
+        # A single sample above both CPU comparisons is at most watch.
         h_prob = make_host()
         h_prob["cpu"]["procs_running"] = 9
         d_prob = by_key(host_rules.cross_checks(h_prob, sql_watch))["threads_running_vs_cpus"]
-        self.assertEqual(d_prob["status"], "problem")
+        self.assertEqual(d_prob["status"], "watch")
 
         # Unknown when procs_running missing.
         h_unk = make_host()

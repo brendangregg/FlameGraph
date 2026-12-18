@@ -53,6 +53,8 @@ SQL_VARIABLES = (
     "table_open_cache",
     "open_files_limit",
     "back_log",
+    "extra_max_connections",
+    "table_open_cache_instances",
     "slave_parallel_threads",
     "innodb_flush_method",
     "innodb_data_file_buffering",
@@ -73,6 +75,7 @@ SQL_STATUS = (
     "Innodb_data_pending_fsyncs",
     "Innodb_log_writes",
     "Created_tmp_disk_tables",
+    "Slaves_running",
 )
 
 _DB_ROLES = ("datadir", "redo", "binlog", "tmpdir")
@@ -194,18 +197,21 @@ RULES = {
     },
     "swap_activity": {
         "title": "Swap in and out rates",
-        "rule": "ok at 0 pages/s; watch when swap_in_per_s > 0 or swap_out_per_s > 0; problem when both swap_in_per_s > 0 and swap_out_per_s > 0",
+        "rule": (
+            "ok at 0 pages/s; info (context) when swap_in_per_s > 0 alone; "
+            "watch when swap_out_per_s > 0 or when both swap_in_per_s > 0 and swap_out_per_s > 0"
+        ),
         "why": (
             "Paging anonymous database memory to swap (pswpout) and faulting it back in from disk (pswpin) adds disk "
             "latency to memory accesses and can stall InnoDB threads."
         ),
         "caveat": (
-            "Cold anonymous pages can be paged out under vm.swappiness > 0 without active thrashing; bidirectional "
-            "paging (swap-in and swap-out together) indicates active memory pressure. If swap is disabled "
-            "(swap_total_bytes = 0), rates are 0/s but the host has no swap buffer before OOM."
+            "Cold anonymous pages can be paged out under vm.swappiness > 0, and short bursts of swapping in and out "
+            "during a window can be harmless; swap-in alone provides context on previously swapped pages returning to "
+            "RAM. If swap is disabled (swap_total_bytes = 0), rates are 0/s but the host has no swap buffer before OOM."
         ),
         "source": (
-            "Linux kernel Documentation/filesystems/proc.rst (/proc/vmstat pswpin/pswpout), "
+            "Linux kernel Documentation/filesystems/proc.rst (/proc/vmstat pswpin/pswpout, /proc/meminfo SwapTotal), "
             "Documentation/admin-guide/sysctl/vm.rst (swappiness), and MySQL 8.4 Reference Manual (Memory Use / InnoDB Buffer Pool)."
         ),
         "settings": ["vm.swappiness"],
@@ -258,7 +264,7 @@ RULES = {
     },
     "oom_kills": {
         "title": "OOM kills",
-        "rule": "ok when oom == 0 and oom_kill == 0; watch when oom > 0; problem when oom_kill > 0",
+        "rule": "ok when oom == 0 and oom_kill == 0; watch when oom > 0 and oom_kill == 0; problem when oom_kill > 0",
         "why": (
             "memory.events oom counts times the cgroup hit its memory limit and invoked OOM handling; oom_kill counts "
             "processes in the cgroup terminated by any OOM killer."
@@ -274,15 +280,21 @@ RULES = {
         "title": "Free space for datadir, binlog, redo and tmpdir",
         "rule": "ok when free_bytes > 0 and free_inodes > 0; problem when free_bytes == 0 or free_inodes == 0 (ENOSPC)",
         "why": (
-            "Running out of space or inodes on datadir, redo, binlog, or tmpdir stops writes with ENOSPC, stalls "
-            "binary logging and InnoDB checkpoints, and fails temporary table or DDL operations."
+            "Running out of space or inodes on datadir, redo, binlog, or tmpdir fails InnoDB writes, DDL, and "
+            "temporary file writes with ENOSPC and stalls binary logging waiting for free space."
         ),
         "caveat": (
             "statvfs f_bavail reports blocks available to unprivileged users (excluding root-reserved blocks, e.g. 5% "
             "default in mkfs.ext4(8)). No universal percentage threshold exists above zero; plan headroom against "
             "table growth, redo capacity, and binary log retention."
         ),
-        "source": "POSIX statvfs(3), mkfs.ext4(8) (-m reserved blocks), and MySQL 8.4 Reference Manual (Disk Full Errors).",
+        "source": (
+            "POSIX statvfs(3), mkfs.ext4(8) (-m reserved blocks), "
+            "mysql-server 9.7.0 sql/binlog.cc:3800 (MY_WAIT_IF_FULL), mysys/my_write.cc:143-151, "
+            "storage/innobase/os/os0file.cc:2775-2776, storage/innobase/handler/ha_innodb.cc:2204-2211, "
+            "storage/innobase/handler/handler0alter.cc:385-393, and "
+            "mariadb-server 13.0.1 sql/log.cc:3765-3766."
+        ),
         "settings": [],
     },
     "disk_latency": {
@@ -344,23 +356,24 @@ RULES = {
     },
     # ---- cross-checks (host + sql) ----
     "memory_budget_vs_host": {
-        "title": "Buffer pool and memory budget vs host limit",
+        "title": "Memory sizing estimate vs host limit",
         "rule": (
-            "ok when pessimistic upper-bound budget <= host limit; watch when global + per-session x max_connections "
-            "> host limit; problem when global buffers alone > host limit"
+            "ok when the sizing estimate is <= host limit, with the stated omissions; watch when it exceeds the limit"
         ),
         "why": (
             "Sums configured global buffers (InnoDB buffer pool, redo log buffer, key buffer, plus MariaDB Aria/query "
-            "cache or MySQL TempTable RAM cap) and per-session buffers times max_connections as a pessimistic upper "
-            "bound, then compares against host RAM or cgroup memory.max."
+            "cache or MySQL TempTable RAM cap) plus one instance of each per-session buffer times max_connections. "
+            "This sizing estimate is not an upper bound and does not prove headroom; it is compared with host RAM or "
+            "cgroup memory.max."
         ),
         "caveat": (
-            "This is a pessimistic upper bound, not measured usage or a prediction that mysqld will run out of memory: "
-            "most per-session buffers allocate on demand and rarely reach maximum across all max_connections at once, "
-            "while multi-buffer queries, TempTable thread blocks, allocator overhead, and the OS page cache are excluded."
+            "It leaves out several join or sort buffers per query, TempTable mmap, and other server memory. "
+            "It is not measured usage or proof of headroom."
         ),
         "source": (
-            "server_checks._memory_budget; MySQL 8.4 Manual (How MySQL Uses Memory); M/sql-common/net_serv.cc:159, "
+            "server_checks._memory_budget; MySQL 8.4 Manual (How MySQL Uses Memory); mysql-server 9.7.0 "
+            "sql/sql_connect.cc:629-630 and sql-common/net_serv.cc:159; mariadb-server 13.0.1 "
+            "sql/sql_connect.cc:1157 and sql-common/net_serv.cc:159; "
             "M/sql/binlog.cc:1158-1160, M/sql/sys_vars.cc:5188-5215; Ma/storage/innobase/log/log0log.cc:358-368; "
             "Linux Documentation/admin-guide/cgroup-v2.rst (memory.max)."
         ),
@@ -385,22 +398,29 @@ RULES = {
     "open_files_limit_vs_os": {
         "title": "open_files_limit against /proc/<pid>/limits",
         "rule": (
-            "ok when open_files_limit <= soft RLIMIT_NOFILE and meets server target; watch when OS hard RLIMIT_NOFILE "
-            "caps open_files_limit below server target; problem when open_files_limit > soft RLIMIT_NOFILE"
+            "ok when open_files_limit <= soft RLIMIT_NOFILE and meets the calculated base target; watch when "
+            "open_files_limit is below that target; problem when open_files_limit > soft RLIMIT_NOFILE; "
+            "unknown target when required SQL inputs are missing"
         ),
         "why": (
-            "At startup mysqld requests max(10 + max_connections + table_open_cache * 2, max_connections * 5, "
-            "open_files_limit) file descriptors via setrlimit(RLIMIT_NOFILE), capped by the OS hard limit."
+            "MySQL requests max(10 + max_connections + table_open_cache * 2, max_connections * 5, "
+            "open_files_limit or 5000 when open_files_limit is 0). MariaDB's base request is "
+            "max(30 + max_connections + extra_max_connections + table_open_cache * 2 * table_open_cache_instances, "
+            "(max_connections + extra_max_connections) * 5, open_files_limit). When the request exceeds the hard "
+            "limit and setrlimit fails, the server keeps its original soft limit."
         ),
         "caveat": (
             "Changing systemd LimitNOFILE or limits.conf requires a server restart. Runtime prlimit changes or soft "
-            "caps below effective open_files_limit cause EMFILE ('Too many open files')."
+            "caps below effective open_files_limit cause EMFILE ('Too many open files'). The target uses current "
+            "SQL values, which may already have been reduced at startup; the original request is unknown. "
+            "MariaDB's base formula excludes optional thread-pool descriptors."
         ),
         "source": (
-            "M/sql/mysqld.cc:10737-10782 (adjust_open_files_limit); Ma/sql/mysqld.cc:4194-4202; "
+            "mysql-server 9.7.0 sql/mysqld.cc:10737-10813, mysys/my_file.cc:86-99; "
+            "mariadb-server 13.0.1 sql/mysqld.cc:4170-4230, mysys/my_file.c:59-73; "
             "Linux proc_pid_limits(5) (/proc/<pid>/limits Max open files)."
         ),
-        "settings": ["open_files_limit", "max_connections", "table_open_cache"],
+        "settings": ["open_files_limit", "max_connections", "table_open_cache", "extra_max_connections", "table_open_cache_instances"],
     },
     "back_log_vs_somaxconn": {
         "title": "back_log against somaxconn and listen overflows",
@@ -413,34 +433,43 @@ RULES = {
             "the effective accept queue faster than mysqld accepts, the kernel drops SYNs and increments ListenOverflows."
         ),
         "caveat": (
-            "ListenOverflows is host-wide across all listening sockets in /proc/net/netstat. MySQL 8.0/8.4 sets "
-            "back_log=0 to size from max_connections (up to 65535) and 9.x defaults to 10000; MariaDB auto-sizes to "
-            "min(900, 50 + max_connections / 5)."
+            "ListenOverflows is host-wide across all listening sockets in /proc/net/netstat. MySQL 5.7 defaults to "
+            "min(900, 50 + max_connections / 5), with integer division. MySQL 8.0.3 through 9.3 defaults to 0, "
+            "autosized to min(max_connections, 65535); early 8.0.0-8.0.2 uses the 5.7 formula. MySQL 9.4+ defaults "
+            "to 10000. MariaDB auto-sizes to min(900, 50 + max_connections / 5). Matching a default does not "
+            "prove how the setting was configured."
         ),
         "source": (
-            "Linux listen(2) and Documentation/networking/snmp_counter.rst; M/sql/sys_vars.cc:1144-1150, "
-            "M/sql/mysqld.cc:6959-6960; Ma/sql/sys_vars.cc:526-531, Ma/sql/mysqld.cc:4263-4270."
+            "Linux listen(2) and Documentation/networking/snmp_counter.rst; "
+            "mysql-server 5.7.44 sql/mysqld.cc:2955-2956; 8.0.2:3530-3531; 8.0.3:3576-3577; "
+            "8.0.11:3915; 8.4.0:6704; 9.0.0:6743; 9.3.2 sql/sys_vars.cc:1119-1125, sql/mysqld.cc:6870; "
+            "9.4.0 sql/sys_vars.cc:1120-1126, sql/mysqld.cc:6905; 9.7.0 sql/sys_vars.cc:1144-1150; "
+            "mariadb-server 10.11.17 sql/mysqld.cc:4298-4305; 11.4.11:4226-4233; 11.8.7:4312-4319; "
+            "13.0.1 sql/sys_vars.cc:526-531, sql/mysqld.cc:4263-4270."
         ),
         "settings": ["back_log", "net.core.somaxconn"],
     },
     "threads_running_vs_cpus": {
         "title": "Threads_running against CPUs and the run queue",
         "rule": (
-            "ok when both active Threads_running and host procs_running <= CPUs; watch when only one exceeds CPUs; "
-            "problem when both exceed CPUs"
+            "Single-sample comparison: ok when both adjusted Threads_running and host procs_running <= CPUs; "
+            "at most watch when either exceeds CPUs; this is not a CPU-problem threshold"
         ),
         "why": (
-            "Compares database Threads_running with OS runnable tasks (procs_running) and logical CPUs. High "
-            "Threads_running with low procs_running points to lock, mutex, or I/O waits; both above CPUs means CPU contention."
+            "Compares database Threads_running with host runnable tasks (procs_running) and logical CPUs in a "
+            "single sample. Threads_running includes waiting sessions; host runnable tasks include other processes. "
+            "These counts alone cannot establish sustained CPU pressure or attribute it to database threads."
         ),
         "caveat": (
             "MySQL Threads_running counts queries waiting on locks or I/O and Health's own session; MariaDB counts "
-            "all non-Sleep threads including idle slave_parallel_threads workers (subtracted here when reported). "
-            "Both values are point-in-time reads."
+            "all non-Sleep threads, including parallel workers. Subtract slave_parallel_threads only when "
+            "Slaves_running > 0; replica I/O and SQL threads remain counted. SQL and host reads are separate "
+            "point-in-time samples, and the worker adjustment is an estimate."
         ),
         "source": (
-            "M/sql/mysqld.cc:12049, M/sql/sql_parse.cc:1835,2512; Ma/sql/mysqld.cc:8062, Ma/sql/sql_show.cc:4119-4130, "
-            "Ma/sql/rpl_parallel.cc:1291; Linux proc_stat(5) (procs_running)."
+            "mysql-server 9.7.0 sql/sql_parse.cc:1835,2512; mariadb-server 13.0.1 sql/mysqld.cc:7991, "
+            "sql/sql_show.cc:4119-4130, sql/slave.cc:4692,5225-5226,5475,5722, "
+            "sql/rpl_parallel.cc:1252,1291,1960-1964; Linux Documentation/filesystems/proc.rst (procs_running)."
         ),
         "settings": ["slave_parallel_threads"],
     },
@@ -875,22 +904,23 @@ def _check_swap_activity(host):
         numbers.append(health._number_item("major_faults_per_s", "Major page faults", faults, "/s"))
     total_rate = swap_in + swap_out
     if swap_in > 0 and swap_out > 0:
-        status = "problem"
+        status = "watch"
         headline = "%s in/s, %s out/s" % (_count_text(_round(swap_in, 2)), _count_text(_round(swap_out, 2)))
-        verdict = "Active bidirectional swapping (%s pages/s in, %s pages/s out): memory pressure is thrashing swap." % (
+        verdict = "Swapping in and out during the window (%s pages/s in, %s pages/s out)." % (
             _count_text(_round(swap_in, 2)),
             _count_text(_round(swap_out, 2)),
         )
         rec = {
-            "text": "Check the memory budget cross-check and memory PSI; lower innodb_buffer_pool_size or per-session "
-                    "limits, or move non-DB workloads off the host.",
-            "caveat": "Disabling swap completely removes the buffer before OOM; prefer sizing memory budgets inside RAM "
-                      "and keeping vm.swappiness low (for example 1).",
+            "text": "Check the memory budget cross-check, mysqld VmSwap, and memory PSI; lower innodb_buffer_pool_size or "
+                    "per-session limits if memory pressure persists.",
+            "caveat": "Short bursts of swapping in and out during the window can be harmless; sustained bidirectional "
+                      "paging indicates memory pressure. Disabling swap completely removes the buffer before OOM; "
+                      "prefer sizing memory budgets inside RAM and keeping vm.swappiness low (for example 1).",
         }
-    elif swap_in > 0 or swap_out > 0:
+    elif swap_out > 0:
         status = "watch"
         headline = "%s in/s, %s out/s" % (_count_text(_round(swap_in, 2)), _count_text(_round(swap_out, 2)))
-        verdict = "Swap activity observed (%s pages/s in, %s pages/s out)." % (
+        verdict = "Swap-out activity observed (%s pages/s in, %s pages/s out)." % (
             _count_text(_round(swap_in, 2)),
             _count_text(_round(swap_out, 2)),
         )
@@ -899,6 +929,17 @@ def _check_swap_activity(host):
                     "anonymous pages are being evicted in favor of page cache.",
             "caveat": "A low swap-out rate alone may reflect idle pages rather than active database stalls.",
         }
+    elif swap_in > 0:
+        status = "info"
+        headline = "%s in/s, %s out/s" % (_count_text(_round(swap_in, 2)), _count_text(_round(swap_out, 2)))
+        verdict = (
+            "Swap-in activity only during the window (%s pages/s in, %s pages/s out); previously swapped pages are "
+            "returning to RAM without new swap-out."
+        ) % (
+            _count_text(_round(swap_in, 2)),
+            _count_text(_round(swap_out, 2)),
+        )
+        rec = None
     else:
         status = "ok"
         headline = "0 pages/s"
@@ -988,8 +1029,15 @@ def _check_cgroup_cpu_throttling(host):
     ]
     if periods is not None:
         numbers.append(health._number_item("periods_per_s", "CFS quota periods", periods, "/s"))
+    # host_metrics reports cpu.max as {quota_us, period_us, cpus}, or None
+    # when the file is absent or reads "max" (no quota).
+    cpu_max = cpu_max if isinstance(cpu_max, dict) and _num(cpu_max.get("cpus")) is not None else None
     if cpu_max is not None:
-        numbers.append(health._number_item("cpu_max", "cpu.max", None, "", _safe_text(cpu_max)))
+        numbers.append(health._number_item(
+            "cpu_max", "CPU quota (cpu.max)", _num(cpu_max["cpus"]), "CPUs",
+            "%s CPUs (%s of every %s microseconds)" % (_count_text(_round(_num(cpu_max["cpus"]), 2)),
+                                                     _count_text(_num(cpu_max.get("quota_us"))),
+                                                     _count_text(_num(cpu_max.get("period_us"))))))
     if throttled_periods > 0 or throttled_ms > 0:
         status = "watch"
         headline = "%s ms/s throttled" % _count_text(_round(throttled_ms, 2))
@@ -1114,30 +1162,61 @@ def _check_oom_kills(host):
             _count_text(oom_kill),
             "" if oom_kill == 1 else "es",
         )
+        if oom is None:
+            verdict += " memory.events oom was not reported (unknown)."
         rec = {
             "text": "Inspect the kernel log (dmesg / journalctl) for the killed PID and bring mysqld's memory budget "
                     "below host RAM and cgroup memory.max.",
             "caveat": "memory.events counters are cumulative over the cgroup lifetime, not only the current window.",
         }
     elif oom is not None and oom > 0:
+        # A known OOM count is judged even when oom_kill is missing.
+        kills = "0" if oom_kill == 0 else "unknown"
         status = "watch"
-        headline = "%s OOM event%s (0 kills)" % (_count_text(oom), "" if oom == 1 else "s")
-        verdict = "The cgroup hit OOM conditions %s time%s (oom=%s, oom_kill=0)." % (
+        headline = "%s OOM event%s (%s kills)" % (_count_text(oom), "" if oom == 1 else "s", kills)
+        verdict = "The cgroup hit OOM conditions %s time%s (oom=%s, oom_kill=%s)." % (
             _count_text(oom),
             "" if oom == 1 else "s",
             _count_text(oom),
+            kills,
         )
         rec = {
             "text": "Review cgroup memory usage and memory budget before a future spike triggers an OOM kill.",
             "caveat": "memory.events counters are cumulative over the cgroup lifetime.",
         }
+    elif oom_kill is None or oom is None:
+        missing = []
+        known = []
+        if oom is None:
+            missing.append("oom")
+        else:
+            known.append("oom=%s" % _count_text(oom))
+        if oom_kill is None:
+            missing.append("oom_kill")
+        else:
+            known.append("oom_kill=%s" % _count_text(oom_kill))
+        unreadable = _unreadable_text(host, ("memory.events",), "", exact=())
+        verdict = "Known %s; %s was not reported (unknown)." % (", ".join(known), ", ".join(missing))
+        if unreadable:
+            verdict += " " + unreadable
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            "Unknown (%s missing)" % ", ".join(missing),
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: missing cgroup memory.events counter (%s)." % ", ".join(missing),
+            numbers=numbers,
+            sources=sources,
+        )
     else:
         status = "ok"
         headline = "0 OOM kills"
         verdict = "Zero OOM events or OOM kills recorded in mysqld's cgroup."
         rec = None
     return _diag_from_rule(
-        key, status, headline, verdict, value=oom_kill if oom_kill is not None else oom, unit="",
+        key, status, headline, verdict, value=oom_kill, unit="",
         numbers=numbers, recommendation=rec, sources=sources
     )
 
@@ -1145,49 +1224,78 @@ def _check_oom_kills(host):
 def _check_disk_free_space(host):
     key = "disk_free_space"
     db_mounts = _db_disks(host)
-    sources = ("disks[].free_bytes", "disks[].total_bytes", "disks[].free_inodes", "statvfs")
+    sources = ("disks[].free_bytes", "disks[].total_bytes", "disks[].free_inodes", "disks[].total_inodes",
+               "statvfs")
     if not db_mounts:
         return _unknown_diag(
             key, host, ("statvfs", "mountinfo"), "No filesystem statistics were reported for database paths.", sources
         )
     numbers = []
     full_mounts = []
+    missing_mounts = []
+    missing_paths = []
+    known_inodes = []
     min_free_pct = None
     min_mount_label = None
     for d, roles in db_mounts:
         free_b = _num(d.get("free_bytes"))
         total_b = _num(d.get("total_bytes"))
         free_inodes = _num(d.get("free_inodes"))
+        total_inodes = _num(d.get("total_inodes"))
+        # statfs(2): "Fields that are undefined for a particular filesystem
+        # are set to 0"; btrfs allocates inodes dynamically and never sets
+        # f_files or f_ffree (fs/btrfs/super.c btrfs_statfs after the zeroing
+        # in fs/statfs.c). Zero total inodes means there is no inode limit to
+        # judge, not that inodes ran out.
+        no_inode_table = total_inodes == 0
+        if no_inode_table:
+            free_inodes = None
         label = _disk_label(d)
         role_text = ", ".join(roles)
-        if free_b is None or total_b is None or total_b <= 0:
-            mount = str(d.get("mount") or "")
-            return _unknown_diag(
-                key,
-                host,
-                ("statvfs",),
-                "Free space for %s (%s) was not reported." % (label, role_text),
-                sources,
-                exact=(mount,) if mount else (),
-            )
-        pct = 100.0 * free_b / total_b
-        if min_free_pct is None or pct < min_free_pct:
-            min_free_pct = pct
-            min_mount_label = "%s (%s)" % (label, role_text)
-        numbers.append(
-            health._number_item(
-                "free_%s" % "_".join(roles),
-                "%s [%s]" % (label, role_text),
-                pct,
-                "%",
-                "%s free of %s (%.1f%%)%s" % (
-                    _bytes_text(free_b),
-                    _bytes_text(total_b),
+        mount = str(d.get("mount") or "")
+        bytes_ok = free_b is not None and total_b is not None and total_b > 0
+        if bytes_ok:
+            pct = 100.0 * free_b / total_b
+            if min_free_pct is None or pct < min_free_pct:
+                min_free_pct = pct
+                min_mount_label = "%s (%s)" % (label, role_text)
+            numbers.append(
+                health._number_item(
+                    "free_%s" % "_".join(roles),
+                    "%s [%s]" % (label, role_text),
                     pct,
-                    "" if free_inodes is None else ", %s free inodes" % _count_text(free_inodes),
-                ),
+                    "%",
+                    "%s free of %s (%.1f%%), %s" % (
+                        _bytes_text(free_b),
+                        _bytes_text(total_b),
+                        pct,
+                        "no fixed inode limit" if no_inode_table else "free_inodes unknown" if free_inodes is None
+                        else "%s free inodes" % _count_text(free_inodes),
+                    ),
+                )
             )
-        )
+        elif free_inodes is not None:
+            numbers.append(
+                health._number_item(
+                    "free_inodes_%s" % "_".join(roles),
+                    "%s [%s] free inodes" % (label, role_text),
+                    free_inodes,
+                    "",
+                )
+            )
+        if free_inodes is not None:
+            known_inodes.append("%s: %s free inodes" % (label, _count_text(free_inodes)))
+        missing_fields = []
+        if free_b is None:
+            missing_fields.append("free_bytes")
+        if total_b is None or total_b <= 0:
+            missing_fields.append("total_bytes")
+        if free_inodes is None and not no_inode_table:
+            missing_fields.append("free_inodes")
+        if missing_fields:
+            missing_mounts.append((label, role_text, missing_fields))
+            if mount:
+                missing_paths.append(mount)
         if free_b == 0 or (free_inodes is not None and free_inodes == 0):
             full_mounts.append((label, role_text, free_b, free_inodes))
     if full_mounts:
@@ -1203,6 +1311,42 @@ def _check_disk_free_space(host):
             "text": "Free space or purge old binary logs (PURGE BINARY LOGS) immediately, or expand the filesystem.",
             "caveat": "On ext4, statvfs f_bavail hits zero while 5% root-reserved blocks remain; mysqld still fails with ENOSPC.",
         }
+    elif missing_mounts:
+        missing_kinds = []
+        for _, _, mfields in missing_mounts:
+            for field in mfields:
+                if field not in missing_kinds:
+                    missing_kinds.append(field)
+        known_parts = []
+        if min_free_pct is not None:
+            known_parts.append("tightest known space %.1f%% free on %s" % (min_free_pct, min_mount_label))
+        elif known_inodes:
+            known_parts.extend(known_inodes)
+        missing_desc = "; ".join("%s (%s) missing %s" % (lbl, rtxt, ", ".join(mf)) for lbl, rtxt, mf in missing_mounts)
+        unreadable = _unreadable_text(host, ("statvfs",), "", exact=tuple(missing_paths))
+        if known_parts:
+            verdict = "Known %s; %s (unknown)." % ("; ".join(known_parts), missing_desc)
+        else:
+            verdict = "Missing filesystem counters: %s (unknown)." % missing_desc
+        if unreadable:
+            verdict += " " + unreadable
+        if min_free_pct is not None:
+            headline = "Unknown (%.1f%% free, %s unknown)" % (min_free_pct, ", ".join(missing_kinds))
+        else:
+            headline = "Unknown (missing %s)" % ", ".join(missing_kinds)
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            headline,
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: missing %s." % ", ".join(missing_kinds),
+            value=min_free_pct,
+            unit="%" if min_free_pct is not None else "",
+            numbers=numbers,
+            sources=sources,
+        )
     else:
         status = "ok"
         headline = "%.1f%% min free (%s)" % (min_free_pct, min_mount_label)
@@ -1310,33 +1454,45 @@ def _check_listen_overflows(host):
     port = _num(listen.get("port"))
     settings = [_kernel_setting(host, "net.core.somaxconn")]
     sources = ("network.listen_overflows", "network.listen_drops", "/proc/net/netstat")
-    if overflows is None:
+    if overflows is None and drops is None:
         return _unknown_diag(
-            key, host, ("/proc/net/netstat", "netstat"), "ListenOverflows was not reported.", sources, settings=settings
+            key,
+            host,
+            ("/proc/net/netstat", "netstat"),
+            "ListenOverflows and ListenDrops were not reported.",
+            sources,
+            settings=settings,
         )
-    numbers = [health._number_item("listen_overflows", "Listen queue overflows", overflows, "")]
+    numbers = []
+    if overflows is not None:
+        numbers.append(health._number_item("listen_overflows", "Listen queue overflows", overflows, ""))
     if drops is not None:
         numbers.append(health._number_item("listen_drops", "Listen socket drops", drops, ""))
     if queue is not None:
         numbers.append(
             health._number_item("listen_queue", "Current accept queue%s" % (" (port %d)" % int(port) if port else ""), queue, "")
         )
-    if overflows > 0:
+    if overflows is not None and overflows > 0:
         status = "problem"
         headline = "%s listen overflow%s" % (_count_text(overflows), "" if overflows == 1 else "s")
         verdict = "%s TCP listen-queue overflow%s occurred (accept queue full; incoming SYN packets dropped)." % (
             _count_text(overflows),
             "" if overflows == 1 else "s",
         )
+        if drops is None:
+            verdict += " listen_drops was not reported (unknown)."
         rec = {
             "text": "Raise net.core.somaxconn and mysqld's back_log (requires mysqld restart), and check why accept() "
                     "stalled (for example thread creation or authentication).",
             "caveat": "ListenOverflows is host-wide across all listening sockets on the host.",
         }
     elif drops is not None and drops > 0:
+        # Known drops are judged even when ListenOverflows is missing.
+        over = "0" if overflows == 0 else "unknown"
         status = "watch"
-        headline = "0 overflows, %s drop%s" % (_count_text(drops), "" if drops == 1 else "s")
-        verdict = "Zero ListenOverflows, but %s ListenDrop%s occurred on listening sockets." % (
+        headline = "%s overflows, %s drop%s" % (over, _count_text(drops), "" if drops == 1 else "s")
+        verdict = "ListenOverflows %s, and %s ListenDrop%s occurred on listening sockets." % (
+            over,
             _count_text(drops),
             "" if drops == 1 else "s",
         )
@@ -1345,6 +1501,33 @@ def _check_listen_overflows(host):
                     "on allocation failures or socket-state drops.",
             "caveat": "ListenDrops is host-wide across all listening sockets.",
         }
+    elif overflows is None or drops is None:
+        missing = []
+        known = []
+        if overflows is None:
+            missing.append("listen_overflows")
+        else:
+            known.append("listen_overflows=%s" % _count_text(overflows))
+        if drops is None:
+            missing.append("listen_drops")
+        else:
+            known.append("listen_drops=%s" % _count_text(drops))
+        unreadable = _unreadable_text(host, ("/proc/net/netstat", "netstat"), "", exact=())
+        verdict = "Known %s; %s was not reported (unknown)." % (", ".join(known), ", ".join(missing))
+        if unreadable:
+            verdict += " " + unreadable
+        return health._diagnostic(
+            key,
+            RULES[key]["title"],
+            "unknown",
+            "Unknown (%s missing)" % ", ".join(missing),
+            verdict,
+            RULES[key]["why"] + " " + RULES[key]["caveat"],
+            "Not judged: missing %s." % ", ".join(missing),
+            numbers=numbers,
+            settings=settings,
+            sources=sources,
+        )
     else:
         status = "ok"
         headline = "0 overflows"
@@ -1529,7 +1712,7 @@ def _check_memory_budget_vs_host(host, sql):
         heap_sz = _read_nonneg("max_heap_table_size")
         if tmp_sz is not None and heap_sz is not None:
             session_bytes += min(tmp_sz, heap_sz)
-    elif temp_engine == "TEMPTABLE" and (not any(vt) or vt >= (8, 0, 16)):
+    elif temp_engine == "TEMPTABLE" and "temptable_max_ram" in variables:
         tt_ram = _read_nonneg("temptable_max_ram")
         if tt_ram is not None:
             global_bytes += tt_ram
@@ -1545,11 +1728,11 @@ def _check_memory_budget_vs_host(host, sql):
         health._number_item("ceiling_bytes", "Effective memory ceiling (%s)" % ceiling_label, ceiling, "B"),
         health._number_item("buffer_pool_bytes", "innodb_buffer_pool_size", bp, "B") if bp is not None else None,
         health._number_item("global_bytes", "Configured global buffers", global_bytes, "B"),
-        health._number_item("session_bytes", "Per-connection upper-bound scenario", session_bytes, "B", estimate=True),
+        health._number_item("session_bytes", "Per-connection sizing estimate", session_bytes, "B", estimate=True),
         health._number_item("max_connections", "max_connections", max_conn, "") if max_conn is not None else None,
         health._number_item(
             "budget_max_bytes",
-            "Pessimistic upper bound at max_connections",
+            "Sizing estimate at max_connections",
             budget_max,
             "B",
             estimate=True,
@@ -1559,7 +1742,7 @@ def _check_memory_budget_vs_host(host, sql):
         numbers.append(
             health._number_item(
                 "budget_connected_bytes",
-                "Scenario at current Threads_connected (%s)" % _count_text(connected),
+                "Sizing estimate at current Threads_connected (%s)" % _count_text(connected),
                 global_bytes + session_bytes * connected,
                 "B",
                 estimate=True,
@@ -1569,7 +1752,7 @@ def _check_memory_budget_vs_host(host, sql):
         numbers.append(
             health._number_item(
                 "budget_peak_bytes",
-                "Scenario at Max_used_connections (%s)" % _count_text(peak_conn),
+                "Sizing estimate at Max_used_connections (%s)" % _count_text(peak_conn),
                 global_bytes + session_bytes * peak_conn,
                 "B",
                 estimate=True,
@@ -1582,14 +1765,15 @@ def _check_memory_budget_vs_host(host, sql):
     if cg_high is not None and cg_high > 0:
         numbers.append(health._number_item("cgroup_high_bytes", "cgroup memory.high", cg_high, "B"))
 
-    # Even with incomplete session vars, if global buffers alone exceed the ceiling, flag problem.
+    # Global buffers alone exceeding the ceiling is a warning, not an OOM prediction.
     if bp is not None and global_bytes > ceiling:
         pct = 100.0 * global_bytes / ceiling
         return _diag_from_rule(
             key,
-            "problem",
-            "Global buffers %s > %s" % (_bytes_text(global_bytes), _bytes_text(ceiling)),
-            "Configured global buffers alone (%s, %.0f%% of %s %s) exceed the memory ceiling%s." % (
+            "watch",
+            "Global-buffer sizing estimate %s > %s" % (_bytes_text(global_bytes), _bytes_text(ceiling)),
+            "Configured global buffers alone (%s, %.0f%% of %s %s) exceed the memory ceiling; this sizing estimate "
+            "does not establish that the server will run out of memory%s." % (
                 _bytes_text(global_bytes),
                 pct,
                 ceiling_label,
@@ -1601,8 +1785,9 @@ def _check_memory_budget_vs_host(host, sql):
             numbers=numbers,
             settings=settings,
             recommendation={
-                "text": "Lower innodb_buffer_pool_size (or global caches) or increase %s." % ceiling_label,
-                "caveat": "Shrinking the buffer pool can increase disk reads.",
+                "text": "Lower innodb_buffer_pool_size (or the other global buffers) or raise %s." % ceiling_label,
+                "caveat": "The buffer pool fills as data is read, so a warm server can reach this size; shrinking "
+                          "it can increase disk reads.",
             },
             sources=sources,
         )
@@ -1624,9 +1809,9 @@ def _check_memory_budget_vs_host(host, sql):
     pct_max = 100.0 * budget_max / ceiling
     if budget_max > ceiling:
         status = "watch"
-        headline = "%s upper bound (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))
+        headline = "%s sizing estimate (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))
         verdict = (
-            "Pessimistic upper bound (memory budget at max_connections: %s, %.0f%% of %s %s) exceeds the limit; "
+            "Sizing estimate at max_connections (%s, %.0f%% of %s %s) exceeds the limit; "
             "configured global buffers alone (%s) fit." % (
                 _bytes_text(budget_max),
                 pct_max,
@@ -1638,14 +1823,13 @@ def _check_memory_budget_vs_host(host, sql):
         rec = {
             "text": "Check Max_used_connections, measured mysqld RSS, and memory PSI before changing settings; lower "
                     "max_connections or oversized per-session buffers if connections burst together.",
-            "caveat": "This pessimistic upper bound assumes all max_connections hold per-session buffers simultaneously and does "
-                      "not prove the host will run out of memory.",
+            "caveat": "This sizing estimate is not an upper bound and does not prove the server will run out of memory.",
         }
     else:
         status = "ok"
-        headline = "%s upper bound (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))
+        headline = "%s sizing estimate (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))
         verdict = (
-            "Pessimistic upper bound (memory budget at max_connections: %s, %.0f%% of %s %s) fits inside the ceiling "
+            "Sizing estimate at max_connections (%s, %.0f%% of %s %s) is below the ceiling "
             "(global buffers %s)." % (
                 _bytes_text(budget_max),
                 pct_max,
@@ -1661,12 +1845,22 @@ def _check_memory_budget_vs_host(host, sql):
     )
 
 
+def _f1_engine_identity(variables):
+    """The engine as Health names it (product_identity), or None without a
+    version string. Distribution builds are MySQL too: Ubuntu's
+    version_comment is "(Ubuntu)" and RHEL's "Source distribution"."""
+    engine, version, vt = _engine_identity(variables)
+    if not version:
+        engine = None
+    return engine, version, vt
+
+
 def _check_open_files_limit_vs_os(host, sql):
     key = "open_files_limit_vs_os"
     s = _dict(sql)
     variables = _dict(s.get("variables"))
     status_map = _dict(s.get("status"))
-    engine, version, _ = _engine_identity(variables)
+    engine, version, vt = _f1_engine_identity(variables)
     mysqld = _dict(_dict(host).get("mysqld"))
     limits = _dict(mysqld.get("limits"))
     of = _dict(limits.get("open_files"))
@@ -1696,12 +1890,31 @@ def _check_open_files_limit_vs_os(host, sql):
             "SQL open_files_limit was not reported.",
             sources, settings=settings
         )
-    # Server target formula from M/sql/mysqld.cc:10751-10763 and Ma/sql/mysqld.cc:4194-4196.
+    # Current values cannot reconstruct the original startup request: both engines
+    # can reduce connection/cache settings and replace open_files_limit at startup.
+    # Base formulas: mysql-server 9.7.0 sql/mysqld.cc:10751-10763;
+    # mariadb-server 13.0.1 sql/mysqld.cc:4170-4196 (optional pool FDs excluded).
     target = None
-    if max_conn is not None and table_cache is not None:
-        target = max(10 + max_conn + table_cache * 2, max_conn * 5, 5000 if engine == "mysql" else 0)
-    elif max_conn is not None:
-        target = max(max_conn * 5, 5000 if engine == "mysql" else 0)
+    missing = []
+    if engine is None:
+        missing.append("engine identity (version/version_comment)")
+    if vt == (0, 0, 0):
+        missing.append("readable version")
+    for name, value in (("max_connections", max_conn), ("table_open_cache", table_cache)):
+        if value is None:
+            missing.append(name)
+    if engine == "mariadb":
+        extra = _num(variables.get("extra_max_connections"))
+        instances = _num(variables.get("table_open_cache_instances"))
+        for name, value in (("extra_max_connections", extra), ("table_open_cache_instances", instances)):
+            settings.append(_sql_setting(variables, name, engine, version))
+            if value is None:
+                missing.append(name)
+        if not missing:
+            target = max(30 + max_conn + extra + table_cache * 2 * instances,
+                         (max_conn + extra) * 5, var_limit)
+    elif engine == "mysql" and not missing:
+        target = max(10 + max_conn + table_cache * 2, max_conn * 5, var_limit or 5000)
 
     open_files_cur = _num(status_map.get("Open_files"))
     innodb_files = _num(status_map.get("Innodb_num_open_files"))
@@ -1712,7 +1925,7 @@ def _check_open_files_limit_vs_os(host, sql):
         health._number_item("os_hard", "OS RLIMIT_NOFILE hard", hard, ""),
     ]
     if target is not None:
-        numbers.append(health._number_item("server_target", "Calculated server file target", target, ""))
+        numbers.append(health._number_item("server_target", "Calculated base file target from current SQL values", target, ""))
     if open_files_cur is not None:
         accounted = open_files_cur + (innodb_files or 0) + (connected or 0)
         numbers.append(health._number_item("accounted_fds", "SQL-accounted open descriptors", accounted, ""))
@@ -1729,29 +1942,38 @@ def _check_open_files_limit_vs_os(host, sql):
             "text": "Raise LimitNOFILE in the systemd unit (or limits.conf) and restart mysqld so RLIMIT_NOFILE covers open_files_limit.",
             "caveat": "Requires a server restart for mysqld to open with the new process limit.",
         }
-    elif hard > 0 and ((target is not None and var_limit < target and soft >= hard) or (soft <= 1024 and hard <= 1024)):
-        status = "watch"
-        headline = "Capped at OS hard limit %s" % _count_text(hard)
-        verdict = "OS hard RLIMIT_NOFILE (%s) capped open_files_limit (%s)%s." % (
-            _count_text(hard),
-            _count_text(var_limit),
-            " below the server's calculated target (%s)" % _count_text(target) if target is not None and var_limit < target else "",
+    elif target is None:
+        status = "unknown"
+        headline = "File target unknown"
+        verdict = "SQL open_files_limit (%s) fits within OS soft RLIMIT_NOFILE (%s), but the target is unknown." % (
+            _count_text(var_limit), _count_text(soft),
         )
+        rec = None
+    elif var_limit < target:
+        status = "watch"
+        headline = "%s below calculated target %s" % (_count_text(var_limit), _count_text(target))
+        verdict = "Effective open_files_limit (%s) is below the calculated base target (%s); OS soft %s, hard %s." % (
+            _count_text(var_limit), _count_text(target), _count_text(soft), _count_text(hard),
+        )
+        if target > hard:
+            verdict += " If a request above the hard limit fails, the server keeps its original soft limit."
         rec = {
-            "text": "Raise LimitNOFILE in the systemd unit drop-in above %s and restart mysqld." % (
-                _count_text(target) if target is not None else "1024"
-            ),
+            "text": "Review LimitNOFILE in the systemd unit (or limits.conf) so it covers at least %s, then restart mysqld."
+                    % _count_text(target),
             "caveat": "Requires a server restart; max_connections or table_open_cache may also have been downsized at startup.",
         }
     else:
         status = "ok"
-        headline = "%s matches OS soft %s" % (_count_text(var_limit), _count_text(soft))
-        verdict = "SQL open_files_limit (%s) fits within OS RLIMIT_NOFILE (soft %s, hard %s)." % (
+        headline = "%s within OS soft %s" % (_count_text(var_limit), _count_text(soft))
+        verdict = "SQL open_files_limit (%s) fits within OS RLIMIT_NOFILE (soft %s, hard %s) and meets the calculated base target (%s)." % (
             _count_text(var_limit),
             _count_text(soft),
             _count_text(hard),
+            _count_text(target),
         )
         rec = None
+    if missing:
+        verdict += " Target unknown: missing " + ", ".join(missing) + "."
     return _diag_from_rule(
         key, status, headline, verdict, value=var_limit, unit="", numbers=numbers, settings=settings,
         recommendation=rec, sources=sources
@@ -1762,7 +1984,7 @@ def _check_back_log_vs_somaxconn(host, sql):
     key = "back_log_vs_somaxconn"
     s = _dict(sql)
     variables = _dict(s.get("variables"))
-    engine, version, _ = _engine_identity(variables)
+    engine, version, vt = _f1_engine_identity(variables)
     back_log = _num(variables.get("back_log"))
     somaxconn = _num(_dict(_dict(host).get("kernel")).get("net.core.somaxconn"))
     net = _dict(_dict(host).get("network"))
@@ -1783,13 +2005,64 @@ def _check_back_log_vs_somaxconn(host, sql):
             "SQL back_log was not reported.",
             sources, settings=settings
         )
+    # mysql-server 5.7.44/8.0.2 use the capped /5 formula; 8.0.3 changes
+    # autosizing to max_connections. DEFAULT(10000) first appears in 9.4.0.
+    # A positive runtime value can be compared even if its default is unknown.
+    max_conn = _num(variables.get("max_connections"))
+    default = None
+    autosized = None
+    default_reason = "engine identity or readable supported version is missing"
+    if engine == "mariadb" and vt >= (10, 11, 0):
+        if max_conn is not None:
+            autosized = min(900, 50 + int(max_conn) // 5)
+            default = autosized
+        else:
+            default_reason = "max_connections was not reported"
+    elif engine == "mysql" and (vt[:2] == (5, 7) or vt >= (8, 0, 0)):
+        if max_conn is not None:
+            autosized = (min(900, 50 + int(max_conn) // 5) if vt < (8, 0, 3)
+                         else min(max_conn, 65535))
+        if vt >= (9, 4, 0):
+            default = 10000
+        else:
+            default = autosized
+        if max_conn is None:
+            default_reason = "max_connections was not reported"
+    raw_back_log = back_log
+    if back_log == 0:
+        if autosized is None:
+            return _unknown_diag(
+                key, host, (), "Cannot resolve back_log=0: " + default_reason + ".",
+                sources, settings=settings
+            )
+        back_log = autosized
+    # The shared setting catalog is not sufficiently version-specific here.
+    settings[0]["default"] = str(int(default)) if default is not None else None
+    if default is None:
+        default_note = " The version's back_log default is unknown: " + default_reason + "."
+    elif back_log == default:
+        default_note = " back_log matches the %s %s default (%s)." % (
+            "MariaDB" if engine == "mariadb" else "MySQL", _safe_text(version), _count_text(default),
+        )
+        if back_log > somaxconn and overflows == 0:
+            default_note += " This is a default-versus-kernel configuration fact; raise net.core.somaxconn to use the full backlog."
+    else:
+        default_note = " The %s %s default back_log is %s; this value differs." % (
+            "MariaDB" if engine == "mariadb" else "MySQL", _safe_text(version), _count_text(default),
+        )
+    if raw_back_log == 0:
+        default_note += " Reported back_log=0 autosizes to %s." % _count_text(back_log)
     effective = min(back_log, somaxconn)
     numbers = [
-        health._number_item("back_log", "SQL back_log", back_log, ""),
+        health._number_item("back_log", "SQL back_log", raw_back_log, ""),
         health._number_item("somaxconn", "OS net.core.somaxconn", somaxconn, ""),
         health._number_item("effective_backlog", "Effective listen backlog min(back_log, somaxconn)", effective, ""),
         health._number_item("listen_overflows", "ListenOverflows", overflows, ""),
     ]
+    if default is not None:
+        numbers.append(health._number_item("default_back_log", "Version default backlog after autosizing", default, ""))
+    if raw_back_log == 0:
+        numbers.append(health._number_item("autosized_back_log", "Autosized backlog", back_log, ""))
     if queue is not None:
         numbers.append(health._number_item("listen_queue", "Current listen queue", queue, ""))
     if overflows > 0:
@@ -1830,7 +2103,7 @@ def _check_back_log_vs_somaxconn(host, sql):
         rec = {
             "text": "Raise net.core.somaxconn to at least %s and restart mysqld so the socket uses the full back_log."
                     % _count_text(back_log),
-            "caveat": "With 0 listen overflows today, the cap has not dropped connections in this window.",
+            "caveat": "No listen overflows were observed in this window; that alone does not establish connection health.",
         }
     else:
         status = "ok"
@@ -1840,6 +2113,7 @@ def _check_back_log_vs_somaxconn(host, sql):
             _count_text(somaxconn),
         )
         rec = None
+    verdict += default_note
     return _diag_from_rule(
         key, status, headline, verdict, value=effective, unit="", numbers=numbers, settings=settings,
         recommendation=rec, sources=sources
@@ -1851,13 +2125,12 @@ def _check_threads_running_vs_cpus(host, sql):
     s = _dict(sql)
     variables = _dict(s.get("variables"))
     status_map = _dict(s.get("status"))
-    engine, version, _ = _engine_identity(variables)
+    engine, version, vt = _f1_engine_identity(variables)
     threads = _num(status_map.get("Threads_running"))
-    workers = (_num(variables.get("slave_parallel_threads")) or 0) if engine == "mariadb" else 0
     cpus = _num(_dict(_dict(host).get("host")).get("cpus"))
     procs_running = _num(_dict(_dict(host).get("cpu")).get("procs_running"))
     settings = [_sql_setting(variables, "slave_parallel_threads", engine, version)]
-    sources = ("Threads_running", "host.cpus", "cpu.procs_running", "/proc/stat")
+    sources = ("Threads_running", "Slaves_running", "slave_parallel_threads", "host.cpus", "cpu.procs_running", "/proc/stat")
     if cpus is None or cpus <= 0 or procs_running is None:
         return _unknown_diag(
             key, host, ("/proc/stat", "/proc/cpuinfo"),
@@ -1870,73 +2143,75 @@ def _check_threads_running_vs_cpus(host, sql):
             "SQL Threads_running was not reported.",
             sources, settings=settings
         )
-    effective_threads = max(0, threads - workers) if workers else threads
+    if engine is None or vt == (0, 0, 0):
+        return _unknown_diag(
+            key, host, (), "Thread accounting is unknown: engine identity or readable version is missing.",
+            sources, settings=settings
+        )
+    workers = 0
+    slaves_running = None
+    if engine == "mariadb":
+        configured_workers = _num(variables.get("slave_parallel_threads"))
+        slaves_running = _num(status_map.get("Slaves_running"))
+        # mariadb-server 13.0.1 sql/slave.cc:5225-5226 and
+        # sql/rpl_parallel.cc:1960-1964: pool lifetime follows replica SQL threads.
+        if slaves_running != 0 and configured_workers != 0:
+            missing = []
+            if slaves_running is None:
+                missing.append("Slaves_running")
+            if configured_workers is None:
+                missing.append("slave_parallel_threads")
+            if missing:
+                return _unknown_diag(
+                    key, host, (), "MariaDB worker adjustment is unknown: missing " + ", ".join(missing) + ".",
+                    sources, settings=settings
+                )
+            if slaves_running > 0:
+                workers = configured_workers
+    if workers > threads:
+        return _unknown_diag(
+            key, host, (), "MariaDB slave_parallel_threads exceeds sampled Threads_running; the worker adjustment is unknown.",
+            sources, settings=settings
+        )
+    effective_threads = threads - workers
     numbers = [
         health._number_item("threads_running", "Threads_running", threads, ""),
         health._number_item("procs_running", "Host procs_running", procs_running, ""),
         health._number_item("cpus", "Logical CPUs", cpus, ""),
     ]
+    if slaves_running is not None:
+        numbers.append(health._number_item("slaves_running", "MariaDB Slaves_running", slaves_running, ""))
     if workers:
-        numbers.append(health._number_item("slave_parallel_threads", "MariaDB slave_parallel_threads (always counted)", workers, ""))
-        numbers.append(health._number_item("effective_threads", "Threads_running minus parallel workers", effective_threads, ""))
+        numbers.append(health._number_item("slave_parallel_threads", "MariaDB configured parallel workers (Slaves_running > 0)", workers, ""))
+        numbers.append(health._number_item("effective_threads", "Threads_running minus parallel workers (estimate)", effective_threads, ""))
 
     db_high = effective_threads > cpus
     os_high = procs_running > cpus
-    if db_high and os_high:
-        status = "problem"
-        headline = "%s DB / %s OS runnable on %s CPUs" % (_count_text(effective_threads), _count_text(procs_running), _count_text(cpus))
-        verdict = (
-            "Both active Threads_running (%s) and OS procs_running (%s) exceed %s logical CPUs: threads are contending for CPU." % (
-                _count_text(effective_threads),
-                _count_text(procs_running),
-                _count_text(cpus),
-            )
+    status = "watch" if db_high or os_high else "ok"
+    headline = "%s DB counted / %s host runnable on %s CPUs" % (
+        _count_text(effective_threads), _count_text(procs_running), _count_text(cpus),
+    )
+    label = "Threads_running minus parallel workers (estimate)" if workers else "Threads_running"
+    verdict = (
+        "Single-sample comparison: %s (%s) %s %s logical CPUs; host procs_running (%s) %s that CPU count. "
+        "Threads_running includes waiting sessions, and host runnable tasks include other processes. "
+        "This sample does not establish sustained CPU pressure or attribute it to database threads." % (
+            label, _count_text(effective_threads), "exceeds" if db_high else "does not exceed", _count_text(cpus),
+            _count_text(procs_running), "exceeds" if os_high else "does not exceed",
         )
+    )
+    if workers:
+        verdict += " Subtracted %s configured parallel workers because Slaves_running is %s; replica I/O and SQL threads remain counted." % (
+            _count_text(workers), _count_text(slaves_running),
+        )
+    elif engine == "mariadb" and slaves_running == 0:
+        verdict += " Slaves_running is 0, so no parallel workers were subtracted."
+    rec = None
+    if status == "watch":
         rec = {
-            "text": "Inspect Running queries and Top statements (or record a CPU profile) to find expensive queries "
-                    "or connection bursts.",
-            "caveat": "Both Threads_running and procs_running are point-in-time snapshots (Threads_running includes Health's session).",
+            "text": "Repeat the samples and compare host CPU PSI and per-thread CPU measurements before diagnosing CPU pressure.",
+            "caveat": "SQL and host counters are separate point-in-time reads; Threads_running also includes Health's own session.",
         }
-    elif db_high:
-        status = "watch"
-        headline = "%s DB running, %s OS runnable on %s CPUs" % (_count_text(effective_threads), _count_text(procs_running), _count_text(cpus))
-        verdict = (
-            "Threads_running (%s) exceeds %s CPUs while OS procs_running (%s) fits in CPUs: sessions are mostly waiting "
-            "(locks, I/O, or network) rather than saturating CPU." % (
-                _count_text(effective_threads),
-                _count_text(cpus),
-                _count_text(procs_running),
-            )
-        )
-        rec = {
-            "text": "Open Locks, InnoDB, or I/O views to see what active sessions are waiting on.",
-            "caveat": "MySQL/MariaDB count lock-waiting and I/O-waiting threads as Threads_running.",
-        }
-    elif os_high:
-        status = "watch"
-        headline = "%s DB running, %s OS runnable on %s CPUs" % (_count_text(effective_threads), _count_text(procs_running), _count_text(cpus))
-        verdict = (
-            "OS procs_running (%s) exceeds %s CPUs while DB Threads_running (%s) does not: background DB work or other "
-            "processes are queueing for CPU." % (
-                _count_text(procs_running),
-                _count_text(cpus),
-                _count_text(effective_threads),
-            )
-        )
-        rec = {
-            "text": "Check host CPU PSI and per-thread CPU breakdown to identify what is keeping the run queue above %s CPUs."
-                    % _count_text(cpus),
-            "caveat": "procs_running is a point-in-time sample across all processes on the host.",
-        }
-    else:
-        status = "ok"
-        headline = "%s DB / %s OS on %s CPUs" % (_count_text(effective_threads), _count_text(procs_running), _count_text(cpus))
-        verdict = "Both DB Threads_running (%s) and OS procs_running (%s) fit within %s logical CPUs." % (
-            _count_text(effective_threads),
-            _count_text(procs_running),
-            _count_text(cpus),
-        )
-        rec = None
     return _diag_from_rule(
         key, status, headline, verdict, value=effective_threads, unit="", numbers=numbers, settings=settings,
         recommendation=rec, sources=sources

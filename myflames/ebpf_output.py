@@ -20,6 +20,16 @@ class EbpfOutputError(ValueError):
 
 _TYPES = {"attached_probes", "map", "hist", "stats", "printf",
           "lost_events", "error", "time"}
+# JSON events without a "data" member that newer bpftrace versions print
+# (R1 fact sheet: helper_error from 0.17, msg from 0.20; runtime_error,
+# warnf and errorf from 0.26). Kept as one text "error" or "warning" event.
+_MESSAGE_TYPES = {"helper_error": "error", "runtime_error": "error", "errorf": "error", "warnf": "warning"}
+# The SSH transport merges stderr into stdout, and bpftrace prints parse,
+# semantic and attach errors there as plain text in every supported version
+# (src/log.h). Such lines are kept as "stderr" events, capped in length and
+# count, never parsed as JSON.
+_TEXT_LINE_CAP = 500
+_TEXT_LINES_MAX = 50
 _THREAD_DEFAULTS = ("start_thread", "clone", "clone3")
 
 
@@ -63,11 +73,24 @@ def read_events(text, version, cap=8 << 20):
     if size > cap:
         raise EbpfOutputError("bpftrace output exceeds the size limit.")
     events = []
+    text_lines = 0
     for line in text.splitlines():
         if not line.strip():
             continue
+        if not line.lstrip().startswith("{"):
+            text_lines += 1
+            if text_lines <= _TEXT_LINES_MAX:
+                events.append({"type": "stderr", "name": None, "data": line.strip()[:_TEXT_LINE_CAP]})
+            continue
         try:
             item = json.loads(line)
+            if isinstance(item, dict) and item.get("type") in _MESSAGE_TYPES:
+                message = item.get("msg")
+                if not isinstance(message, str):
+                    message = "bpftrace reported %s." % str(item.get("helper") or item["type"])[:80]
+                events.append({"type": _MESSAGE_TYPES[item["type"]], "name": None,
+                               "data": message[:_TEXT_LINE_CAP]})
+                continue
             if not isinstance(item, dict) or item.get("type") not in _TYPES or "data" not in item:
                 raise ValueError()
             typ = item["type"]
