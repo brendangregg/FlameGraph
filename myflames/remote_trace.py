@@ -267,11 +267,20 @@ def _prove(workspace, target, remote, conn, run_read, hide=()):
               'start_time': _start_time(remote, pid), 'pid_source': source}
     if source == 'pid_file':
         # Without Performance Schema a refresh cannot ask SQL for the PID, so
-        # it re-checks the facts this proof matched: SQL @@hostname and SQL
-        # now minus Uptime (the server's start), see _cached_readiness.
+        # it re-checks what SQL reported at this proof: the full @@hostname and
+        # @@version (one digest) and SQL now minus Uptime (the server's start),
+        # see _cached_readiness.
         proved['sql_boot'] = _sql_boot(sql)
-        proved['sql_hostname'] = remote_service._hostname_label(sql.get('hostname'))
+        proved['sql_identity'] = _sql_identity(sql)
     return proved
+
+
+def _sql_identity(sql):
+    """Digest of the full SQL @@hostname (case-folded) and exact @@version, or None."""
+    host, version = sql.get('hostname'), sql.get('version')
+    if not isinstance(host, str) or not host.strip() or not isinstance(version, str) or not version.strip():
+        return None
+    return hashlib.sha256(json.dumps([host.strip().casefold(), version.strip()]).encode('utf-8')).hexdigest()
 
 
 def _sql_boot(sql):
@@ -280,9 +289,10 @@ def _sql_boot(sql):
 
 
 def _sql_still_proved(conn, proof):
-    """True when SQL still reports the hostname and start time a pid-file
-    proof matched (within the 10 s the proof allows); never reads files."""
-    if proof.get('sql_boot') is None or proof.get('sql_hostname') is None:
+    """True when SQL still reports the full hostname, the exact version and
+    the start time a pid-file proof saw (within the 10 s the proof allows);
+    never reads files."""
+    if proof.get('sql_boot') is None or proof.get('sql_identity') is None:
         return False
     try:
         rows = conn.query_rows(remote_service.SQL_IDENTITY)
@@ -296,7 +306,7 @@ def _sql_still_proved(conn, proof):
                      and str(uptime_rows[0][0]).lower() == 'uptime' else None)
     boot = _sql_boot(sql)
     return (boot is not None and abs(boot - proof['sql_boot']) <= 10
-            and remote_service._hostname_label(sql.get('hostname')) == proof['sql_hostname'])
+            and _sql_identity(sql) == proof['sql_identity'])
 
 
 def _paths(conn):
@@ -368,11 +378,36 @@ def _restore_bpftrace_facts(redacted, original):
         view['path'] = path
 
 
+def _redacted_proof(raw, secrets):
+    """Redact a proof's text, then restore its SQL identity digest (64 hex
+    characters, never a secret) so a short secret cannot change it."""
+    proof = _redact_value(raw, secrets)
+    digest = raw.get('sql_identity') if isinstance(raw, dict) else None
+    if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
+        proof['sql_identity'] = digest
+    return proof
+
+
+def _same_proof(planned, current):
+    """Plan and run must prove the same process; the SQL server start (now
+    minus Uptime, whole seconds read by two statements) may move by 2 s."""
+    if not isinstance(planned, dict) or not isinstance(current, dict):
+        return False
+    if ({k: v for k, v in planned.items() if k != 'sql_boot'}
+            != {k: v for k, v in current.items() if k != 'sql_boot'}):
+        return False
+    a, b = planned.get('sql_boot'), current.get('sql_boot')
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(a - b) <= 2
+
+
 def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
     from . import host_metrics
     all_secrets = _secrets_tuple(extra_secrets) + _secrets_tuple(secret)
-    proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret), hide=all_secrets),
-                          all_secrets)
+    proof = _redacted_proof(_prove(workspace, target, remote, conn, _runner(workspace, target, secret),
+                                   hide=all_secrets),
+                            all_secrets)
     _current(workspace, target)
     raw_ebpf = host_metrics.readiness(remote, _runner(workspace, target, secret), user=target['ssh'].get('user'))
     ebpf = _redact_value(raw_ebpf, all_secrets)
@@ -858,10 +893,10 @@ def _execute(workspace, job, audit):
                 if event.is_set():
                     _refuse('Cancelled before SSH started; nothing was run.', 'cancelled')
                 _current(workspace, target)
-                proof = _redact_value(_prove(workspace, target, remote, conn, _runner(workspace, target, secret, event),
-                                             hide=known),
-                                      known)
-                if proof != details['proof']:
+                proof = _redacted_proof(_prove(workspace, target, remote, conn,
+                                               _runner(workspace, target, secret, event), hide=known),
+                                        known)
+                if not _same_proof(details['proof'], proof):
                     _refuse('The PID or its start time changed. Review again; nothing was run.', 'pid_changed')
                 if hashlib.sha256(pre['program'].encode('utf-8')).hexdigest() != details['program_sha256']:
                     _refuse('The reviewed program changed; nothing was run.')

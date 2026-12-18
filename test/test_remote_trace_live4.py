@@ -112,12 +112,19 @@ class PidFileProofRefreshTests(TraceHarness):
 
     def test_refresh_refuses_when_sql_now_reports_another_server(self):
         self._host_read(open_session=True)
-        for change in ('hostname', 'uptime', 'no_uptime'):
+        host = self.default_sql['identity'][0][1]
+        for change in ('hostname', 'domain', 'version', 'uptime', 'no_uptime'):
             with self.subTest(change=change):
                 identity = [list(r) for r in self.default_sql['identity']]
                 uptime = [list(r) for r in self.default_sql['uptime']]
                 if change == 'hostname':
                     self.default_sql['identity'][0][1] = 'other.example'
+                elif change == 'domain':
+                    # Same first label, another domain: RR5 (Codex) showed the
+                    # short label alone let another server pass.
+                    self.default_sql['identity'][0][1] = host.split('.')[0] + '.other-domain.example'
+                elif change == 'version':
+                    self.default_sql['identity'][0][3] = '11.4.6-MariaDB'
                 elif change == 'uptime':
                     self.default_sql['uptime'] = [['Uptime', '40']]
                 else:
@@ -129,6 +136,38 @@ class PidFileProofRefreshTests(TraceHarness):
                 self.assertEqual(caught.exception.code, 'needs_check')
                 self.assertNotIn(self.pid_file, self.small_reads)
                 self.default_sql['identity'], self.default_sql['uptime'] = identity, uptime
+
+    def test_run_allows_a_one_second_start_tick_and_refuses_a_larger_move(self):
+        # RR5 (Gemini): plan and run each read UNIX_TIMESTAMP() and Uptime in
+        # two statements, so the server start they compute can tick by 1 s.
+        uptime = int(self.default_sql['uptime'][0][1])
+        plan = self.planned()
+        self.assertEqual(self.workspace.remote_traces['plans'][plan['token']]['details']['proof']['pid_source'],
+                         'pid_file')
+        self.default_sql['uptime'] = [['Uptime', str(uptime - 1)]]
+        result = self.finish(self.start(plan))
+        self.assertEqual(result['state'], 'done', result)
+        self.default_sql['uptime'] = [['Uptime', str(uptime)]]
+        plan = self.planned()
+        self.default_sql['uptime'] = [['Uptime', str(uptime - 5)]]
+        result = self.finish(self.start(plan))
+        self.assertNotEqual(result['state'], 'done', result)
+        self.assertIn('PID or its start time changed', json.dumps(result))
+
+    def test_short_secret_inside_the_identity_digest_keeps_refresh_working(self):
+        first = self._host_read(open_session=True)
+        digest = first['readiness']['proof']['sql_identity']
+        self.assertRegex(digest, r'^[0-9a-f]{64}$')
+        # A one-character session password that occurs in the digest: the
+        # click and the refresh both redact with it.
+        original = self._conn_dict
+        self._conn_dict = lambda *args, **kwargs: original(*args, password=digest[0], **kwargs)
+        explicit = self._host_read(open_session=True)
+        stored = remote_trace._registry(self.workspace)['proofs'][self.profile['id']]['proof']
+        self.assertEqual(stored['sql_identity'], digest, 'the stored proof keeps the digest')
+        with mock.patch.object(galera_host, 'run', side_effect=AssertionError('SSH sign-in forbidden')):
+            cached = self._host_read(open_session=False)
+        self.assertEqual(cached['readiness']['checked_at'], explicit['readiness']['checked_at'])
 
     def test_performance_schema_proof_still_needs_the_sql_pid(self):
         self.default_sql['main_pid'] = [[str(self.proc_pid)]]
