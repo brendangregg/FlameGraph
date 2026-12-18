@@ -134,6 +134,7 @@
         "apps/workspace/src/fileGlyphs.generated.ts",
         "apps/workspace/src/fonts.ts",
         "apps/workspace/src/fonts/*",
+        "apps/workspace/src/hostTypes.ts",
         "apps/workspace/src/icons.generated.ts",
         "apps/workspace/src/kit.css",
         "apps/workspace/src/kit.tsx",
@@ -954,6 +955,9 @@
         "test/test_remote_verify_ack.py",
         "test/test_sftp.py",
         "test/test_sftp_jobs.py",
+        "test/test_sftp_listdir_bounds.py",
+        "test/test_sftp_pseudo.py",
+        "test/test_sftp_read_head.py",
         "test/test_windows_ssh.py"
       ],
       "suites": [
@@ -1029,6 +1033,74 @@
         "import-csv-live.mjs",
         "import-csv-unit.mjs",
         "import-csv.mjs"
+      ]
+    },
+    "host": {
+      "layer": "feature",
+      "description": "Host metrics over SFTP, host checks in Health and the report, and reviewed eBPF recordings.",
+      "depends": [
+        "clusters",
+        "config",
+        "files",
+        "health",
+        "plans",
+        "remote",
+        "waits",
+        "workload"
+      ],
+      "python": [
+        "myflames/ebpf_catalog.py",
+        "myflames/ebpf_output.py",
+        "myflames/host_metrics.py",
+        "myflames/host_rules.py",
+        "myflames/remote_trace.py"
+      ],
+      "workspace": [
+        "apps/workspace/src/Host.tsx",
+        "apps/workspace/src/Recordings.tsx",
+        "apps/workspace/src/host.css",
+        "apps/workspace/src/hostFold.ts",
+        "apps/workspace/src/hostLink.ts"
+      ],
+      "scripts": [],
+      "tests": [
+        "test/test_ebpf_arch.py",
+        "test/test_ebpf_catalog.py",
+        "test/test_ebpf_catalog_cat1.py",
+        "test/test_ebpf_catalog_cat2.py",
+        "test/test_ebpf_catalog_out2.py",
+        "test/test_ebpf_live_fixtures.py",
+        "test/test_ebpf_output.py",
+        "test/test_ebpf_output_out1.py",
+        "test/test_host_metrics.py",
+        "test/test_host_metrics_fxm1.py",
+        "test/test_host_metrics_fxm2.py",
+        "test/test_host_metrics_hm3.py",
+        "test/test_host_rules.py",
+        "test/test_host_rules_f1.py",
+        "test/test_host_rules_f2.py",
+        "test/test_host_rules_f3.py",
+        "test/test_host_rules_f4.py",
+        "test/test_host_rules_fxa.py",
+        "test/test_host_rules_fxb.py",
+        "test/test_host_rules_fxc.py",
+        "test/test_host_rules_sql_inputs.py",
+        "test/test_host_rules_summary.py",
+        "test/test_host_rv3g.py",
+        "test/test_host_rv4.py",
+        "test/test_remote_trace.py",
+        "test/test_remote_trace_secfix.py",
+        "test/test_remote_trace_secfix2.py",
+        "test/test_report_host.py",
+        "test/test_sftp_listdir_bounds.py",
+        "test/test_sftp_pseudo.py",
+        "test/test_sftp_read_head.py",
+        "test/test_ui_host_api.py",
+        "test/test_ui_host_secfix.py"
+      ],
+      "suites": [
+        "host-fold.mjs",
+        "host-recordings.mjs"
       ]
     },
     "indexes": {
@@ -1488,15 +1560,9 @@
         "myflames/remote_service.py"
       ],
       "workspace": [
-        "apps/workspace/src/Host.tsx",
-        "apps/workspace/src/Recordings.tsx",
         "apps/workspace/src/RemoteActionSheet.tsx",
         "apps/workspace/src/RemoteSettings.tsx",
         "apps/workspace/src/ServiceView.tsx",
-        "apps/workspace/src/host.css",
-        "apps/workspace/src/hostFold.ts",
-        "apps/workspace/src/hostLink.ts",
-        "apps/workspace/src/hostTypes.ts",
         "apps/workspace/src/remoteApi.ts",
         "apps/workspace/src/remoteInline.tsx",
         "apps/workspace/src/service.css"
@@ -1529,8 +1595,6 @@
         "connections-remote-actions-unit.mjs",
         "connections-ssh.mjs",
         "files-connections.mjs",
-        "host-fold.mjs",
-        "host-recordings.mjs",
         "remote-service-actions-unit.mjs",
         "remote-service.mjs"
       ]
@@ -1611,6 +1675,7 @@
         "test/test_mysql57_views.py",
         "test/test_percona.py",
         "test/test_report.py",
+        "test/test_report_host.py",
         "test/test_request_secrets_readers.py",
         "test/test_reviewed_writes_e1.py",
         "test/test_sensitive_workload_text.py",
@@ -2048,7 +2113,9 @@
       "description": "Test selection, module map and test runner tooling (their changes run everything through rules.full_run)",
       "python": [],
       "workspace": [],
-      "scripts": ["scripts/check_python_receipts.py"],
+      "scripts": [
+        "scripts/check_python_receipts.py"
+      ],
       "tests": [
         "test/test_affected.py",
         "test/test_check_fast.py",
