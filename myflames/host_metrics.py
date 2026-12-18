@@ -159,13 +159,15 @@ class _Reader(object):
     def __init__(self, remote, pid, clock, budget_s):
         self.remote, self.pid, self.clock = remote, pid, clock
         self.deadline = clock() + budget_s
-        self.unreadable, self.notes, self._seen = [], [], set()
+        self.unreadable, self.notes, self._seen, self.times = [], [], set(), {}
 
     def note(self, text):
         if text not in self.notes:
             self.notes.append(text)
 
     def fail(self, path, reason):
+        if isinstance(path, str) and len(path) > 200:  # paths from SQL can be long: keep entries short
+            path = path[:197] + '...'
         if (path, reason) not in self._seen:
             self._seen.add((path, reason))
             self.unreadable.append({'path': path, 'reason': reason})
@@ -188,18 +190,26 @@ class _Reader(object):
         """Return the file text, or None with an ``unreadable`` entry."""
         if not self._gate(path, ALLOWED):
             return None
+        before = self.clock()
         try:
             data = self.remote.read_pseudo(path, FILE_LIMIT)
         except Exception as exc:  # SftpError and transport errors: never an exception for the caller.
             self.fail(path, _reason(exc))
             return None
+        finally:
+            self.times[path] = (before + self.clock()) / 2.0
         return data.decode('utf-8', 'replace')
 
     def listing(self, path):
         if not self._gate(path, ALLOWED_LISTINGS):
             return None
+        timeout_s = self.deadline - self.clock()
+        if timeout_s <= 0:
+            self.fail(path, 'deadline')
+            return None
         try:
-            return [item['name'] for item in self.remote.listdir(path)]
+            return [item['name'] for item in self.remote.listdir(path, limit=MAX_THREADS + 1,
+                                                                   timeout_s=timeout_s)]
         except Exception as exc:
             self.fail(path, _reason(exc))
             return None
@@ -230,11 +240,14 @@ class _Reader(object):
         if self.clock() >= self.deadline:
             self.fail(path, 'deadline')
             return None
+        before = self.clock()
         try:
             return self.remote.statvfs(path)
         except Exception as exc:
             self.fail(path, _reason(exc))
             return None
+        finally:
+            self.times['statvfs:' + path] = (before + self.clock()) / 2.0
 
     def realpath(self, path):
         """SFTP REALPATH of a folder from SQL, within the sample budget; None
@@ -269,7 +282,7 @@ class _Reader(object):
 
 def _reason(exc):
     reason = getattr(exc, 'reason', None)
-    if reason in ('missing', 'permission', 'too_large', 'not_regular', 'changed', 'unsupported', 'io'):
+    if reason in ('missing', 'permission', 'too_large', 'not_regular', 'changed', 'unsupported', 'io', 'deadline'):
         return reason
     return 'io'
 
@@ -752,6 +765,7 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
     sample['disks'] = _read_disks(reader, mounts or [], own_mounts, _role_paths(paths))
 
     sample['threads'], sample['threads_truncated'] = _read_threads(reader, base, sample['proc'])
+    sample['times'] = dict(reader.times)
     sample['unreadable'] = reader.finish()
     sample['notes'] = list(reader.notes)
     sample['t_end'] = clock()
@@ -848,6 +862,7 @@ def _read_disks(reader, mounts, own_mounts, roles):
         device = parent or name
         view = _fxm1_view(mounts, own_mounts, mount)
         row = {'device': device, 'partition': name if parent else None, 'name': name, 'mount': mount,
+               'identity': {'major_minor': item['dev'], 'name': name},
                'fs_type': item['fs_type'], 'mount_options': item['options'], 'roles': grouped[mount]['roles'],
                'stats': diskstats[name]['f'] if name else None, 'queue': {}, 'vfs': None,
                'filesystem_view': view}
@@ -871,15 +886,16 @@ def _read_threads(reader, base, proc):
     names = reader.listing(base + '/task')
     if names is None:
         return {}, False
+    truncated = sum(1 for name in names if name not in ('.', '..')) > MAX_THREADS
     tids = sorted(int(n) for n in names if re.fullmatch(r'[0-9]{1,10}', n))
-    truncated = len(tids) > MAX_THREADS
     tids = tids[:MAX_THREADS]
     threads = {}
     for tid in tids:
         text = reader.read('%s/task/%d/stat' % (base, tid))
         parsed = parse_pid_stat(text) if text is not None else None
         if parsed is not None:
-            threads[tid] = {'name': parsed['comm'], 'ticks': parsed['utime'] + parsed['stime'],
+            threads[tid] = {'name': parsed['comm'], 'starttime': parsed['starttime'],
+                            'ticks': parsed['utime'] + parsed['stime'],
                             'majflt': parsed['majflt'], 'vol': None, 'invol': None}
     for tid in tids:
         if tid not in threads:
@@ -899,6 +915,21 @@ def _delta(first, second):
     if first is None or second is None or second < first:
         return None
     return second - first
+
+
+def _fxm2_elapsed(first, second, source, fallback_seconds):
+    """Elapsed time between one counter source's midpoint read timestamps."""
+    first_time = (first.get('times') or {}).get(source)
+    second_time = (second.get('times') or {}).get(source)
+    if first_time is None or second_time is None:
+        return fallback_seconds
+    elapsed = second_time - first_time
+    return elapsed if elapsed > 0 else None
+
+
+def _fxm2_rate(first, second, source, first_value, second_value, fallback_seconds, scale=1.0, digits=1):
+    return _rate(first_value, second_value, _fxm2_elapsed(first, second, source, fallback_seconds),
+                 scale=scale, digits=digits)
 
 
 def _rate(first, second, seconds, scale=1.0, digits=1):
@@ -996,10 +1027,11 @@ def _mysqld(first, second, seconds, restarted):
            'io': None}
     a, b = first.get('io'), second.get('io')
     if a and b and not restarted:
-        out['io'] = {'read_bytes_per_s': _rate(a['read_bytes'], b['read_bytes'], seconds),
-                     'write_bytes_per_s': _rate(a['write_bytes'], b['write_bytes'], seconds),
-                     'read_syscalls_per_s': _rate(a['syscr'], b['syscr'], seconds),
-                     'write_syscalls_per_s': _rate(a['syscw'], b['syscw'], seconds)}
+        source = '/proc/%d/io' % second['pid']
+        out['io'] = {'read_bytes_per_s': _fxm2_rate(first, second, source, a['read_bytes'], b['read_bytes'], seconds),
+                     'write_bytes_per_s': _fxm2_rate(first, second, source, a['write_bytes'], b['write_bytes'], seconds),
+                     'read_syscalls_per_s': _fxm2_rate(first, second, source, a['syscr'], b['syscr'], seconds),
+                     'write_syscalls_per_s': _fxm2_rate(first, second, source, a['syscw'], b['syscw'], seconds)}
     return out
 
 
@@ -1010,7 +1042,7 @@ def _cpu(first, second, seconds):
     a, b = _section(first, second, 'stat')
     if b is not None:
         out['procs_running'], out['procs_blocked'] = b['procs_running'], b['procs_blocked']
-        out['context_switches_per_s'] = _rate(a['ctxt'], b['ctxt'], seconds)
+        out['context_switches_per_s'] = _fxm2_rate(first, second, '/proc/stat', a['ctxt'], b['ctxt'], seconds)
         if a['cpu'] and b['cpu']:
             diffs = [_delta(x, y) for x, y in zip(a['cpu'], b['cpu'])]
             total = sum(diffs) if None not in diffs else 0
@@ -1030,14 +1062,16 @@ def _pressure(first, second, seconds):
             row = {'some_avg10': None, 'some_pct': None, 'full_avg10': None, 'full_pct': None}
         if b and 'some' in b:
             row['some_avg10'] = b['some']['avg10']
-            if a and 'some' in a and seconds:
+            elapsed = _fxm2_elapsed(first, second, '/proc/pressure/' + resource, seconds)
+            if a and 'some' in a and elapsed:
                 diff = _delta(a['some']['total'], b['some']['total'])
-                row['some_pct'] = None if diff is None else round(min(100.0, diff / (seconds * 1e6) * 100.0), 1)
+                row['some_pct'] = None if diff is None else round(min(100.0, diff / (elapsed * 1e6) * 100.0), 1)
         if resource != 'cpu' and b and 'full' in b:  # cpu full is undefined at the system level (psi.rst).
             row['full_avg10'] = b['full']['avg10']
-            if a and 'full' in a and seconds:
+            elapsed = _fxm2_elapsed(first, second, '/proc/pressure/' + resource, seconds)
+            if a and 'full' in a and elapsed:
                 diff = _delta(a['full']['total'], b['full']['total'])
-                row['full_pct'] = None if diff is None else round(min(100.0, diff / (seconds * 1e6) * 100.0), 1)
+                row['full_pct'] = None if diff is None else round(min(100.0, diff / (elapsed * 1e6) * 100.0), 1)
         out[resource] = row
     return out
 
@@ -1047,15 +1081,18 @@ def _memory(first, second, seconds, notes):
     a, b = first.get('proc'), second.get('proc')
     major = None
     if a and b and a['starttime'] == b['starttime']:
-        major = _rate(a['majflt'], b['majflt'], seconds)
+        major = _fxm2_rate(first, second, '/proc/%d/stat' % second['pid'], a['majflt'], b['majflt'], seconds)
     notes.append('major_faults_per_s counts the server process only; swap_in_per_s and swap_out_per_s are '
                  'host-wide pages per second (/proc/vmstat pswpin, pswpout).')
     v1, v2 = first.get('vmstat') or {}, second.get('vmstat') or {}
-    swap_in = _rate(v1.get('pswpin'), v2.get('pswpin'), seconds)
-    swap_out = _rate(v1.get('pswpout'), v2.get('pswpout'), seconds)
+    swap_in_pages = _delta(v1.get('pswpin'), v2.get('pswpin'))
+    swap_out_pages = _delta(v1.get('pswpout'), v2.get('pswpout'))
+    swap_in = _fxm2_rate(first, second, '/proc/vmstat', v1.get('pswpin'), v2.get('pswpin'), seconds)
+    swap_out = _fxm2_rate(first, second, '/proc/vmstat', v1.get('pswpout'), v2.get('pswpout'), seconds)
     thp = second.get('thp') or {}
     return {'total_bytes': meminfo.get('MemTotal'), 'available_bytes': meminfo.get('MemAvailable'),
             'swap_total_bytes': meminfo.get('SwapTotal'), 'swap_free_bytes': meminfo.get('SwapFree'),
+            'swap_in_pages': swap_in_pages, 'swap_out_pages': swap_out_pages,
             'swap_in_per_s': swap_in, 'swap_out_per_s': swap_out, 'major_faults_per_s': major,
             'thp': {'enabled': thp.get('enabled'), 'defrag': thp.get('defrag')}}
 
@@ -1066,17 +1103,29 @@ def _cgroup(first, second, seconds):
            'cpu': {'periods_per_s': None, 'ancestors': []},
            'memory': {'current_bytes': None, 'max_bytes': None, 'high_bytes': None,
                       'events': {'oom': None, 'oom_kill': None, 'max': None, 'high': None}}}
-    out['cpu'].update(_fxm1_throttling(a if a.get('path') == b.get('path') else None, b, seconds))
+    leaf_path = '/sys/fs/cgroup' + (b.get('path') or '') + '/cpu.stat'
+    leaf_seconds = _fxm2_elapsed(first, second, leaf_path, seconds)
+    out['cpu'].update(_fxm1_throttling(a if a.get('path') == b.get('path') else None, b, leaf_seconds))
     if b.get('cpu_stat') and a.get('cpu_stat') and a.get('path') == b.get('path'):
         s1, s2 = a['cpu_stat'], b['cpu_stat']
-        out['cpu']['periods_per_s'] = _rate(s1.get('nr_periods'), s2.get('nr_periods'), seconds)
+        out['cpu']['periods_per_s'] = _fxm2_rate(first, second, leaf_path, s1.get('nr_periods'),
+                                                  s2.get('nr_periods'), seconds)
     value, state, source, unknown = _fxm1_effective(b.get('levels'), 'cpu_max')
     out['cpu'].update({'max': value, 'max_state': state, 'max_source': source, 'unknown_levels': unknown})
+    # cpu.max state of the leaf alone: a level with no quota cannot throttle itself (cgroup-v2.rst:134-141,
+    # 455-475). The root cgroup has no cpu.max; an unknown path is unknown.
+    leaf_levels = b.get('levels') or []
+    if leaf_levels:
+        out['cpu']['leaf_max_state'] = leaf_levels[0]['cpu_max']['state']
+    else:
+        out['cpu']['leaf_max_state'] = 'unlimited' if b.get('path') == '/' else 'unknown'
     previous = {level['path']: level for level in a.get('levels') or []}
     for level in (b.get('levels') or [])[1:]:
         ancestor = {'path': level['path'], 'max': level['cpu_max']['value'],
                     'max_state': level['cpu_max']['state']}
-        ancestor.update(_fxm1_throttling(previous.get(level['path']), level, seconds))
+        source = '/sys/fs/cgroup' + level['path'] + '/cpu.stat'
+        ancestor.update(_fxm1_throttling(previous.get(level['path']), level,
+                                         _fxm2_elapsed(first, second, source, seconds)))
         out['cpu']['ancestors'].append(ancestor)
     for key in ('max', 'high'):
         value, state, source, unknown = _fxm1_effective(b.get('levels'), 'memory_' + key)
@@ -1094,6 +1143,8 @@ def _network(first, second, seconds, notes):
     a, b = first.get('net') or {}, second.get('net') or {}
     out_segs = _delta(a.get('out_segs'), b.get('out_segs'))
     retrans = _delta(a.get('retrans_segs'), b.get('retrans_segs'))
+    snmp = '/proc/%d/net/snmp' % second['pid']
+    snmp_seconds = _fxm2_elapsed(first, second, snmp, seconds)
     listen = second.get('listen') or {'port': None, 'queue': None}
     notes.append('The listen queue is the current accept queue length; the kernel does not expose the backlog '
                  'limit, so compare it with min(back_log, net.core.somaxconn).')
@@ -1101,8 +1152,8 @@ def _network(first, second, seconds, notes):
             'listen_overflows': _delta(a.get('listen_overflows'), b.get('listen_overflows')),
             'listen_drops': _delta(a.get('listen_drops'), b.get('listen_drops')),
             'listen_overflows_total': b.get('listen_overflows'), 'listen_drops_total': b.get('listen_drops'),
-            'retrans_segs_per_s': _rate(a.get('retrans_segs'), b.get('retrans_segs'), seconds, digits=2),
-            'out_segs_per_s': _rate(a.get('out_segs'), b.get('out_segs'), seconds),
+            'retrans_segs_per_s': _rate(a.get('retrans_segs'), b.get('retrans_segs'), snmp_seconds, digits=2),
+            'out_segs_per_s': _rate(a.get('out_segs'), b.get('out_segs'), snmp_seconds),
             'retrans_pct': round(100.0 * retrans / out_segs, 4) if retrans is not None and out_segs else None,
             'listen': {'port': listen['port'], 'queue': listen['queue'], 'backlog_limit': None}}
 
@@ -1114,20 +1165,33 @@ def _threads(first, second, seconds, restarted):
     rows, groups = [], {}
     for tid, now in b.items():
         before = a.get(tid)
-        group = groups.setdefault(now['name'], {'name': now['name'], 'threads': 0, 'cpu_pct': 0.0})
+        group = groups.setdefault(now['name'], {'name': now['name'], 'threads': 0,
+                                                 'measured': 0, 'cpu_pct': None})
         group['threads'] += 1
-        if before is None or before['name'] != now['name'] or not seconds:
+        if (before is None or before['name'] != now['name']
+                or before.get('starttime') is None or now.get('starttime') is None
+                or before.get('starttime') != now.get('starttime')):
             continue
+        stat_path = '/proc/%d/task/%s/stat' % (second['pid'], tid)
+        thread_seconds = _fxm2_elapsed(first, second, stat_path, seconds)
         ticks = _delta(before['ticks'], now['ticks'])
-        cpu = None if ticks is None else round(100.0 * ticks / CLOCK_TICKS_PER_S / seconds, 1)
+        cpu = None if ticks is None or not thread_seconds else round(
+            100.0 * ticks / CLOCK_TICKS_PER_S / thread_seconds, 1)
         if cpu is not None:
-            group['cpu_pct'] = round(group['cpu_pct'] + cpu, 1)
+            group['cpu_pct'] = round((group['cpu_pct'] or 0.0) + cpu, 1)
+            group['measured'] += 1
+        status_path = '/proc/%d/task/%s/status' % (second['pid'], tid)
+        status_seconds = _fxm2_elapsed(first, second, status_path, seconds)
         rows.append({'tid': int(tid), 'name': now['name'], 'cpu_pct': cpu,
-                     'voluntary_switches_per_s': _rate(before['vol'], now['vol'], seconds),
-                     'involuntary_switches_per_s': _rate(before['invol'], now['invol'], seconds),
+                     'voluntary_switches_per_s': _rate(before['vol'], now['vol'], status_seconds),
+                     'involuntary_switches_per_s': _rate(before['invol'], now['invol'], status_seconds),
                      'major_faults': _delta(before['majflt'], now['majflt'])})
+    for group in groups.values():
+        if group['measured'] == 0:
+            group['cpu_pct'] = None
     rows.sort(key=lambda r: (-(r['cpu_pct'] if r['cpu_pct'] is not None else -1.0), r['tid']))
-    by_name = sorted(groups.values(), key=lambda g: (-g['cpu_pct'], -g['threads'], g['name']))
+    by_name = sorted(groups.values(), key=lambda g: (-(g['cpu_pct'] if g['cpu_pct'] is not None else -1.0),
+                                                       -g['threads'], g['name']))
     return rows[:TOP_THREADS], by_name[:TOP_THREAD_NAMES]
 
 
@@ -1152,20 +1216,29 @@ def _disks(first, second, seconds, notes):
         item['total_inodes'] = vfs.get('total_inodes')
         item['filesystem_view'] = row.get('filesystem_view')
         s2, s1 = row.get('stats'), (old or {}).get('stats')
-        if s2 and s1 and len(s1) >= 11 and len(s2) >= 11 and seconds:
+        identity_changed = old is not None and old.get('identity') != row.get('identity')
+        if identity_changed:
+            notes.append('The device at mount %s changed between samples, so its disk rates and latency are unknown.'
+                         % row['mount'])
+        if s2 and len(s2) >= 9:
+            item['in_flight'] = s2[8]
+        else:
+            item['in_flight'] = None
+        disk_seconds = _fxm2_elapsed(first, second, '/proc/diskstats', seconds)
+        if not identity_changed and old is not None and s2 and s1 and len(s1) >= 11 and len(s2) >= 11 and disk_seconds:
             ios_r, ios_w = _delta(s1[0], s2[0]), _delta(s1[4], s2[4])
-            item['reads_per_s'] = _rate(s1[0], s2[0], seconds)
-            item['writes_per_s'] = _rate(s1[4], s2[4], seconds)
-            item['read_kib_per_s'] = _rate(s1[2], s2[2], seconds, SECTOR_BYTES / 1024.0)
-            item['write_kib_per_s'] = _rate(s1[6], s2[6], seconds, SECTOR_BYTES / 1024.0)
+            item['reads_per_s'] = _rate(s1[0], s2[0], disk_seconds)
+            item['writes_per_s'] = _rate(s1[4], s2[4], disk_seconds)
+            item['read_kib_per_s'] = _rate(s1[2], s2[2], disk_seconds, SECTOR_BYTES / 1024.0)
+            item['write_kib_per_s'] = _rate(s1[6], s2[6], disk_seconds, SECTOR_BYTES / 1024.0)
             ms_r, ms_w = _delta(s1[3], s2[3]), _delta(s1[7], s2[7])
-            # Average time per completed request; zero when nothing completed.
-            item['read_await_ms'] = None if ios_r is None or ms_r is None else round(ms_r / float(ios_r), 2) if ios_r else 0.0
-            item['write_await_ms'] = None if ios_w is None or ms_w is None else round(ms_w / float(ios_w), 2) if ios_w else 0.0
+            # Await is defined only when at least one request completed in the window.
+            item['read_await_ms'] = None if not ios_r or ms_r is None else round(ms_r / float(ios_r), 2)
+            item['write_await_ms'] = None if not ios_w or ms_w is None else round(ms_w / float(ios_w), 2)
             busy = _delta(s1[9], s2[9])
-            item['util_pct'] = None if busy is None else round(min(100.0, busy / (seconds * 1000.0) * 100.0), 1)
+            item['util_pct'] = None if busy is None else round(min(100.0, busy / (disk_seconds * 1000.0) * 100.0), 1)
             weighted = _delta(s1[10], s2[10])
-            item['queue_depth'] = None if weighted is None else round(weighted / (seconds * 1000.0), 2)
+            item['queue_depth'] = None if weighted is None else round(weighted / (disk_seconds * 1000.0), 2)
         elif s2 and len(s2) < 11:
             notes.append('The kernel gave only a short counter line for %s, so its latency and utilization are empty.'
                          % row['name'])

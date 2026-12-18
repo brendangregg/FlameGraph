@@ -73,11 +73,12 @@ class FakeRemote(object):
             raise sftp.SftpError('missing', code=2, reason='missing')
         return snap['files'][path].encode('utf-8')
 
-    def listdir(self, path):
+    def listdir(self, path, limit=None, timeout_s=None):
         self.listings.append(path)
         if path not in self.current['dirs']:
             raise sftp.SftpError('missing', code=2, reason='missing')
-        return [{'name': n} for n in self.current['dirs'][path]]
+        names = self.current['dirs'][path]
+        return [{'name': n} for n in (names if limit is None else names[:limit])]
 
     def lstat(self, path):
         self.lstats.append(path)
@@ -242,6 +243,7 @@ class TestCgroupAncestors(unittest.TestCase):
         cpu, memory = report['cgroup']['cpu'], report['cgroup']['memory']
         self.assertEqual(cpu['max'], {'quota_us': 50000, 'period_us': 100000, 'cpus': 0.5})
         self.assertEqual((cpu['max_state'], cpu['max_source'], cpu['unknown_levels']), ('limit', PARENT, []))
+        self.assertEqual(cpu['leaf_max_state'], 'unlimited')  # the quota is set on the parent only
         self.assertEqual((memory['max_bytes'], memory['max_state'], memory['max_source']),
                          (4000000000, 'limit', PARENT))
         self.assertEqual((memory['high_bytes'], memory['high_state'], memory['high_source']),
@@ -267,6 +269,7 @@ class TestCgroupAncestors(unittest.TestCase):
         self.assertEqual(cpu['max_state'], 'unknown')
         self.assertIsNone(cpu['max_source'])
         self.assertEqual(cpu['unknown_levels'], [LEAF])
+        self.assertEqual(cpu['leaf_max_state'], 'unknown')
         self.assertIn({'path': CG + LEAF + '/cpu.max', 'reason': 'permission'}, report['unreadable'])
 
     def test_missing_controller_is_unlimited_and_not_unreadable(self):
@@ -274,6 +277,7 @@ class TestCgroupAncestors(unittest.TestCase):
         cpu = report['cgroup']['cpu']
         self.assertIsNone(cpu['max'])
         self.assertEqual(cpu['max_state'], 'unlimited')
+        self.assertEqual(cpu['leaf_max_state'], 'unlimited')
         self.assertIsNone(cpu['max_source'])
         self.assertEqual(cpu['unknown_levels'], [])
         self.assertEqual(report['unreadable'], [])
@@ -549,3 +553,11 @@ class TestPrivateMountNamespace(unittest.TestCase):
 
     def test_overlong_sql_folder_is_ignored(self):
         self.assertEqual(hm._role_paths({'datadir': '/' + 'a' * 5000}), {})
+
+    def test_unreadable_entries_keep_long_paths_short(self):
+        reader = hm._Reader(None, 1, lambda: 0.0, 1.0)
+        reader.fail('/' + 'b' * 4000, 'unmapped')
+        reader.fail('/' + 'b' * 4000, 'unmapped')
+        self.assertEqual(len(reader.unreadable), 1)
+        self.assertEqual(len(reader.unreadable[0]['path']), 200)
+        self.assertTrue(reader.unreadable[0]['path'].endswith('...'))

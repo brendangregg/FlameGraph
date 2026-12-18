@@ -81,11 +81,12 @@ class FakeRemote(object):
             raise sftp.SftpError('missing', code=2, reason='missing')
         return snap['files'][path].encode('utf-8')
 
-    def listdir(self, path):
+    def listdir(self, path, limit=None, timeout_s=None):
         self.listings.append(path)
         if path not in self.current['dirs']:
             raise sftp.SftpError('missing', code=2, reason='missing')
-        return [{'name': n} for n in self.current['dirs'][path]]
+        names = self.current['dirs'][path]
+        return [{'name': n} for n in (names if limit is None else names[:limit])]
 
     def lstat(self, path):
         self.lstats.append(path)
@@ -211,7 +212,7 @@ class TestPlainVm(unittest.TestCase):
         self.assertEqual(threads[1301]['involuntary_switches_per_s'], 8.0)
         self.assertEqual(threads[1301]['major_faults'], 1)
         groups = {g['name']: g for g in self.report['threads_by_name']}
-        self.assertEqual(groups['connection'], {'name': 'connection', 'threads': 2, 'cpu_pct': 60.0})
+        self.assertEqual(groups['connection'], {'name': 'connection', 'threads': 2, 'measured': 2, 'cpu_pct': 60.0})
         self.assertEqual(self.report['mysqld']['threads'], 4)
         self.assertFalse(self.report['mysqld']['threads_truncated'])
 
@@ -310,8 +311,9 @@ class TestBudgetAndLimits(unittest.TestCase):
 
     def test_thread_cap_is_4096_and_deadline_entries_are_summarized(self):
         class Many(FakeRemote):
-            def listdir(self, path):
-                return [{'name': str(n)} for n in range(1, 5001)]
+            def listdir(self, path, limit=None, timeout_s=None):
+                names = [str(n) for n in range(1, 5001)]
+                return [{'name': n} for n in (names if limit is None else names[:limit])]
 
             def read_pseudo(self, path, limit=65536):
                 if '/task/' in path:

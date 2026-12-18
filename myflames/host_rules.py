@@ -3825,9 +3825,7 @@ def _host_metrics_list(host, diagnostics):
             m["why"] = (d.get("verdict") or "") + " Rule: " + meta["rule"] + "."
         return m
 
-    rss = None
-    if _num(mysqld.get("rss_anon_bytes")) is not None or _num(mysqld.get("rss_file_bytes")) is not None:
-        rss = (_num(mysqld.get("rss_anon_bytes")) or 0) + (_num(mysqld.get("rss_file_bytes")) or 0)
+    rss, _from_vmrss = _fxa_mysqld_rss_total(mysqld)  # VmRSS, or anon + file + shmem when all are known
 
     dd_await = None
     r_ms, w_ms = _num(dd.get("read_await_ms")), _num(dd.get("write_await_ms"))
