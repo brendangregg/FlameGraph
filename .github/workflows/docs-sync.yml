@@ -45,13 +45,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           # Full history: check_release_verification.py tests evidence commits
           # against HEAD's ancestors and diffs them against HEAD.
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
       - name: CHANGELOG entry for user-facing changes
@@ -120,13 +120,13 @@ jobs:
             exit 1
           fi
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           # Read the generator and page from this run's commit, so a manual
           # sync of an older tag uses the selected branch's current notes.
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
       - name: Release notes are the release notes page
@@ -136,7 +136,7 @@ jobs:
             exit 1
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/current.md"
-          if python3 - "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/current.md" <<'EOF'
+          if python3 -I - "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/current.md" <<'EOF'
           import sys
           notes, current = (open(p, encoding="utf-8").read().replace("\r\n", "\n").strip() for p in sys.argv[1:])
           sys.exit(0 if notes == current else 1)
@@ -154,7 +154,18 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
           # Releases from 3.7.0 carry the Windows install evidence; older tags
           # have none, and the check skips it for them.
-          if python3 -c 'import sys; v=tuple(int(p) for p in sys.argv[1].split(".")[:3]); sys.exit(0 if v >= (3, 7, 0) else 1)' "$VERSION"; then
+          if python3 -I -c 'import re, sys; v=tuple(int(p) for p in re.split(r"[-+]", sys.argv[1], maxsplit=1)[0].split(".")); sys.exit(0 if v >= (3, 7, 3) else 1)' "$VERSION"; then
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              --pattern windows-install-evidence.json --pattern linux-install-evidence.json \
+              --pattern linux-signing-evidence.json --pattern linux-signing-evidence.json.asc \
+              --dir "$RUNNER_TEMP/evidence"
+            python3 scripts/check_release_assets.py "$VERSION" "$RUNNER_TEMP/release.json" \
+              --evidence "$RUNNER_TEMP/evidence/windows-install-evidence.json" --commit "$commit" \
+              --linux-evidence "$RUNNER_TEMP/evidence/linux-install-evidence.json" \
+              --linux-signing-evidence "$RUNNER_TEMP/evidence/linux-signing-evidence.json" \
+              --linux-signing-evidence-sig "$RUNNER_TEMP/evidence/linux-signing-evidence.json.asc"
+          elif python3 -I -c 'import re, sys; v=tuple(int(p) for p in re.split(r"[-+]", sys.argv[1], maxsplit=1)[0].split(".")); sys.exit(0 if v >= (3, 7, 0) else 1)' "$VERSION"; then
             commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
               --pattern windows-install-evidence.json --dir "$RUNNER_TEMP/evidence"

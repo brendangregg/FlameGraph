@@ -1678,6 +1678,83 @@ and adds an AppArmor profile only where AppArmor is enabled and
   verifies `.rpm` metadata and `Recommends` (`libsecret`, `zenity`), and
   uploads all three packages, their `.sha256` files, and
   `linux-install-evidence.json` as `myflames-linux-x64`.
+- **Signing.** The Linux desktop workflow uses two release jobs, `sign` and
+  `verify-signed`, only for manual dispatch with `sign: true` on `master` in
+  `vgrippa/myflames`. Both have read-only repository permissions and pin
+  actions to commit SHAs. The owner must configure the `linux-release`
+  environment with deployment branches limited to `master`, the owner as
+  required reviewer, and administrators not allowed to bypass protection.
+  Store `LINUX_RELEASE_GPG_KEY` (armored private key) and
+  `LINUX_RELEASE_GPG_PASSPHRASE` (which may be empty) only as environment
+  secrets, never as repository secrets. Only `sign` uses this environment.
+  It requires `apps/desktop/build-resources/linux/myflames-release-key.asc`
+  and verifies the unsigned packages against the install evidence before
+  reading secrets. It imports the private key into a fresh private keyring
+  without passing either secret environment variable to GnuPG or its agent.
+  The committed file must contain exactly one public primary key and no
+  secret material. The secret primary fingerprint must match it exactly; in
+  both the committed public listing and the secret listing, the primary key must
+  not be revoked, invalid, disabled (`d` validity or `D` capability), or
+  expired, and at least one usable signing key is required (the primary or a
+  subkey with `s` capability that is not revoked, invalid, disabled, or
+  expired, and in the secret listing is not a `#` stub). Expired or revoked old
+  signing subkeys are ignored, and `gpg --local-user` with the primary
+  fingerprint selects the newest usable signing subkey.
+  The job signs the rpm, the deb's origin, the AppImage with a detached
+  armored signature, and the sorted `myflames-VERSION-linux-x64-SHA256SUMS`
+  list. AppImage bytes stay unchanged; each package's `.sha256` describes
+  its signed bytes. A public-only keyring (imported and exported with
+  `--no-autostart`) verifies all signatures. Deb
+  verification requires exactly `debian-binary`, `control.tar` (optionally
+  compressed), `data.tar` (optionally compressed), then `_gpgorigin`. Rpm
+  verification requires an OK header signature and payload SHA256 digest,
+  with every indented status ending in `: OK`.
+
+  After those checks pass, `sign` writes `linux-signing-evidence.json`,
+  signs it as `linux-signing-evidence.json.asc`, and verifies that signature
+  with the public-only keyring. Evidence records the commit, primary key
+  fingerprint, SHA256 of the exact install-evidence bytes, each package's
+  `unsigned_sha256` and `signed_sha256`, the AppImage and checksum-list
+  signature digests, and every preceding step ID's passing result.
+  It then stops the private agent, removes the private keyring and clears
+  `GNUPGHOME`; final cleanup runs even after failure. `sign` uploads those 12
+  files (the three packages, their `.sha256` files, the AppImage `.asc`,
+  `SHA256SUMS` and its `.asc`, the unchanged install evidence, and signing
+  evidence with its `.asc`) as `myflames-linux-x64-signed-unverified` with a
+  1-day retention period.
+
+  `verify-signed` runs after `sign` on a separate runner with no environment
+  or secrets. It downloads `myflames-linux-x64-signed-unverified`, verifies the
+  evidence, checksum-list and AppImage signatures against the committed public
+  key, and runs `sha256sum --check --strict`. It then installs the signed deb's
+  dependencies, installs and queries the deb, removes it, and queries the
+  signed rpm. Only after all checks and installs pass does it upload the same 12
+  files as `myflames-linux-x64-signed`; this job writes no evidence.
+
+  `scripts/check_release_assets.py` requires these Linux files from 3.7.3,
+  including prereleases and versions with build suffixes. The release
+  machine needs GnuPG (`gpg` and `gpgv`). Supply downloaded files with
+  `--linux-evidence`, `--linux-signing-evidence` and
+  `--linux-signing-evidence-sig`, alongside `--commit` and the Windows
+  `--evidence`. The checker verifies the evidence signature over the exact
+  bytes with a fresh public-only keyring (in a short `/tmp/mfg-*` homedir on
+  POSIX hosts) from the committed key, without network access. It runs `gpgv`
+  with `--weak-digest SHA1` and `--status-fd 1`, requires exactly one
+  `VALIDSIG` record and no `BADSIG`, `ERRSIG`, `EXPKEYSIG`, `REVKEYSIG`, or
+  `EXPSIG` records, verifies from `--with-colons --import-options show-only`
+  that the primary key is not revoked, invalid, disabled, or expired now,
+  verifies that the `VALIDSIG` signing key (primary or subkey) is listed, not
+  revoked, invalid, disabled, or expired, judged now and at the signature's
+  creation time (which the signer chooses, so never that time alone), has
+  `s` capability, and
+  verifies that the `VALIDSIG` primary
+  fingerprint matches the committed primary fingerprint in uppercase hex. It
+  binds the install evidence's exact SHA256 to the signed evidence, and also
+  checks GitHub asset digests, tag commit, passing steps, unsigned and signed
+  package hashes, checksum lines and signature hashes. AppImage signed and
+  unsigned hashes must agree. Duplicate asset names fail for every release
+  version. The docs-sync release job downloads all three Linux evidence files
+  and supplies them to this checker.
 - **Contributor lab scenarios (`scripts/lab/linux`).** `scripts/lab/linux`
   provisions x86_64 cloud-image VMs (Ubuntu 22.04/24.04, Debian 12, Rocky 9,
   and current Fedora) into `db`, `desktop`, and `runner` roles. Its

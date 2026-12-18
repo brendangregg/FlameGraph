@@ -1,10 +1,15 @@
 name: Linux desktop
 
-# Builds and smoke-tests the unsigned Linux x64 packages. Releases attach these
-# packages and their checksums; signing is handled by a later release lane.
+# Builds and smoke-tests Linux x64 packages. Protected manual runs sign the
+# same run's packages for release after the unsigned checks pass.
 
 on:
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign Linux release packages (master only)
+        type: boolean
+        default: false
   push:
     branches: [master]
     paths:
@@ -41,13 +46,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22"
           cache: npm
@@ -79,13 +84,13 @@ jobs:
           docker run --rm -i -v "$PWD:/src" -w /src \
             -e PYTHON_URL -e PYTHON_SHA256 \
             -e BUILD_UID="$(id -u)" -e BUILD_GID="$(id -g)" \
-            rockylinux:9 bash -se <<'EOF'
+            rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4 bash -se <<'EOF'
           test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
           dnf install -y ca-certificates curl-minimal tar gzip gcc gcc-c++ make git binutils
           curl --fail --location --retry 3 "$PYTHON_URL" -o /tmp/python.tar.gz
           printf '%s  %s\n' "$PYTHON_SHA256" /tmp/python.tar.gz | sha256sum --check --strict
           tar -xzf /tmp/python.tar.gz -C /opt
-          /opt/python/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
+          /opt/python/bin/python3 -I -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
           /opt/python/bin/python3 -m venv local/desktop-build-venv
           local/desktop-build-venv/bin/python -m pip install --require-hashes -r apps/desktop/requirements-build.txt
           git config --global --add safe.directory /src
@@ -108,7 +113,7 @@ jobs:
       - name: MySQL client archive digest
         id: mysql-client
         run: echo "sha256=$(node -p "require('./apps/desktop/mysql-client.lock.json').archives['linux-x64'].sha256")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: apps/desktop/build/mysql-client-cache
           key: mysql-client-linux-x64-${{ steps.mysql-client.outputs.sha256 }}
@@ -159,7 +164,7 @@ jobs:
           fi
           chmod +x "${images[0]}"
           # Check the ELF runtime, not just the configured toolset version.
-          python3 - "${images[0]}" <<'EOF'
+          python3 -I - "${images[0]}" <<'EOF'
           import subprocess, sys
           with open(sys.argv[1], "rb") as image:
               header = image.read(11)
@@ -215,7 +220,7 @@ jobs:
           STEP_APPIMAGE_SMOKE: ${{ steps.appimage-smoke.outcome }}
           STEP_RPM_VERIFY: ${{ steps.rpm-verify.outcome }}
         run: |
-          python3 - <<'EOF'
+          python3 -I - <<'EOF'
           import glob, hashlib, json, os
           packages = sorted(glob.glob("myflames-*-linux-x64.AppImage") +
                             glob.glob("myflames-*-linux-x64.deb") +
@@ -245,7 +250,7 @@ jobs:
           if any(value != "pass" for value in evidence["steps"].values()):
               raise SystemExit(1)
           EOF
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: myflames-linux-x64
           path: |
@@ -257,9 +262,382 @@ jobs:
             apps/desktop/dist/myflames-*-linux-x64.rpm.sha256
             apps/desktop/dist/linux-install-evidence.json
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: linux-smoke-screenshot
           path: apps/desktop/smoke-results/desktop.png
           if-no-files-found: ignore
+
+  sign:
+    needs: packages
+    if: github.repository == 'vgrippa/myflames' && github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/master'
+    environment: linux-release
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the committed release public key
+        run: |
+          if [ ! -f apps/desktop/build-resources/linux/myflames-release-key.asc ]; then
+            echo '::error::The myflames release public key is not committed yet (apps/desktop/build-resources/linux/myflames-release-key.asc)'
+            exit 1
+          fi
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: myflames-linux-x64
+          path: signed-linux
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - name: Install signing tools
+        run: sudo apt-get update && sudo apt-get install -y rpm debsigs gnupg
+      - name: Verify unsigned package evidence
+        id: unsigned-verify
+        working-directory: signed-linux
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib
+          version = json.loads(pathlib.Path('../apps/desktop/package.json').read_text())['version']
+          names = [f'myflames-{version}-linux-x64.{ext}' for ext in ('AppImage', 'deb', 'rpm')]
+          evidence = json.loads(pathlib.Path('linux-install-evidence.json').read_text())
+          expected = {'unpacked_smoke', 'deb_install', 'deb_verify', 'deb_smoke',
+                      'deb_remove', 'appimage_smoke', 'rpm_verify'}
+          if (evidence.get('commit') != os.environ['GITHUB_SHA']
+                  or set(evidence.get('steps', {})) != expected
+                  or any(value != 'pass' for value in evidence['steps'].values())):
+              raise SystemExit('Unsigned Linux install evidence must pass on this commit')
+          digests = {name: hashlib.file_digest(open(name, 'rb'), 'sha256').hexdigest() for name in names}
+          if evidence.get('packages') != digests:
+              raise SystemExit('Unsigned packages do not match the Linux install evidence')
+          with open(os.environ['GITHUB_ENV'], 'a') as out:
+              out.write(f'LINUX_RELEASE_BASE=myflames-{version}-linux-x64\n')
+          PY
+      - name: Import and match the release key
+        id: key-import
+        env:
+          LINUX_RELEASE_GPG_KEY: ${{ secrets.LINUX_RELEASE_GPG_KEY }}
+          LINUX_RELEASE_GPG_PASSPHRASE: ${{ secrets.LINUX_RELEASE_GPG_PASSPHRASE }}
+        run: |
+          umask 077
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          chmod 0700 "$GNUPGHOME"
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          if [ -z "$LINUX_RELEASE_GPG_KEY" ]; then
+            echo '::error::LINUX_RELEASE_GPG_KEY is not configured in the linux-release environment'
+            exit 1
+          fi
+          # Read secrets in Python so neither value is a command argument or log output.
+          python3 -I - <<'PY'
+          import os, pathlib, subprocess
+          home = pathlib.Path(os.environ['GNUPGHOME'])
+          # The agent inherits the import process environment, never either secret.
+          gpg_env = {name: value for name, value in os.environ.items()
+                     if name not in ('LINUX_RELEASE_GPG_KEY', 'LINUX_RELEASE_GPG_PASSPHRASE')}
+          passphrase = home / 'passphrase'
+          passphrase.write_text(os.environ['LINUX_RELEASE_GPG_PASSPHRASE'], encoding='utf-8')
+          passphrase.chmod(0o600)
+          (home / 'gpg.conf').write_text(
+              f'batch\npinentry-mode loopback\npassphrase-file {passphrase}\n', encoding='utf-8')
+          subprocess.run(['gpg', '--batch', '--import'],
+                         input=os.environ['LINUX_RELEASE_GPG_KEY'].encode(), env=gpg_env, check=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          PY
+          unset LINUX_RELEASE_GPG_KEY LINUX_RELEASE_GPG_PASSPHRASE
+          gpg --with-colons --import-options show-only --import \
+            apps/desktop/build-resources/linux/myflames-release-key.asc > "$GNUPGHOME/public.colons"
+          gpg --with-colons --list-secret-keys > "$GNUPGHOME/secret.colons"
+          python3 -I - <<'PY'
+          import os, pathlib, re, time
+          home = pathlib.Path(os.environ['GNUPGHOME'])
+          now = time.time()
+          def primary_fingerprints(name, kind):
+              records = [line.split(':') for line in (home / name).read_text().splitlines()]
+              if kind == 'pub' and any(fields[0] in ('sec', 'ssb') for fields in records):
+                  raise SystemExit('The committed release key must contain public key material only')
+              if sum(fields[0] == kind for fields in records) != 1:
+                  raise SystemExit('Expected exactly one release primary key')
+              sub_kind = 'sub' if kind == 'pub' else 'ssb'
+              fingerprints, primary, usable = [], False, False
+              for fields in records:
+                  if fields[0] in (kind, sub_kind):
+                      primary = fields[0] == kind
+                      validity = fields[1] if len(fields) > 1 else ''
+                      expiry = fields[6] if len(fields) > 6 else ''
+                      caps = fields[11] if len(fields) > 11 else ''
+                      stub = len(fields) > 14 and fields[14] == '#'
+                      expired = bool(expiry) and (not expiry.isdigit() or int(expiry) <= now)
+                      if primary:
+                          if validity in ('r', 'i', 'd', 'e') or 'D' in caps or expired:
+                              raise SystemExit('The release primary key is revoked, disabled or expired')
+                      if ('s' in caps and 'D' not in caps and validity not in ('r', 'i', 'd', 'e')
+                              and not expired and (kind == 'pub' or not stub)):
+                          usable = True
+                  elif fields[0] == 'fpr' and primary:
+                      fingerprints.append(fields[9] if len(fields) > 9 else '')
+                      primary = False
+              if not usable:
+                  raise SystemExit('The release signing key has no usable signing key')
+              return fingerprints
+          public = primary_fingerprints('public.colons', 'pub')
+          secret = primary_fingerprints('secret.colons', 'sec')
+          if (len(public) != 1 or not re.fullmatch(r'[0-9A-F]{40}|[0-9A-F]{64}', public[0])
+                  or secret != public):
+              raise SystemExit('The release secret key must match the single committed public key fingerprint')
+          with open(os.environ['GITHUB_ENV'], 'a') as out:
+              out.write(f'LINUX_RELEASE_FPR={public[0]}\n')
+          PY
+      - name: Sign rpm
+        id: rpm-sign
+        working-directory: signed-linux
+        run: |
+          rpmsign --define "_gpg_name $LINUX_RELEASE_FPR" --define "_gpg_path $GNUPGHOME" \
+            --define '__gpg /usr/bin/gpg' --addsign "$LINUX_RELEASE_BASE.rpm"
+      - name: Sign deb origin
+        id: deb-sign
+        working-directory: signed-linux
+        run: debsigs --sign=origin --default-key="$LINUX_RELEASE_FPR" "$LINUX_RELEASE_BASE.deb"
+      - name: Sign AppImage
+        id: appimage-sign
+        working-directory: signed-linux
+        run: gpg --local-user "$LINUX_RELEASE_FPR" --armor --detach-sign "$LINUX_RELEASE_BASE.AppImage"
+      - name: Write and sign package checksums
+        id: checksums
+        working-directory: signed-linux
+        run: |
+          for extension in AppImage deb rpm; do
+            sha256sum "$LINUX_RELEASE_BASE.$extension" > "$LINUX_RELEASE_BASE.$extension.sha256"
+          done
+          LC_ALL=C sort -k2 "$LINUX_RELEASE_BASE.AppImage.sha256" "$LINUX_RELEASE_BASE.deb.sha256" \
+            "$LINUX_RELEASE_BASE.rpm.sha256" > "$LINUX_RELEASE_BASE-SHA256SUMS"
+          gpg --local-user "$LINUX_RELEASE_FPR" --armor --detach-sign "$LINUX_RELEASE_BASE-SHA256SUMS"
+      - name: Prepare public-only verification keyrings
+        id: public-keyring
+        run: |
+          umask 077
+          LINUX_VERIFY_HOME=$(mktemp -d)
+          echo "LINUX_VERIFY_HOME=$LINUX_VERIFY_HOME" >> "$GITHUB_ENV"
+          chmod 0700 "$LINUX_VERIFY_HOME"
+          gpg --homedir "$LINUX_VERIFY_HOME" --batch --no-options --no-autostart --import \
+            apps/desktop/build-resources/linux/myflames-release-key.asc
+          gpg --homedir "$LINUX_VERIFY_HOME" --batch --no-options --no-autostart --export > "$LINUX_VERIFY_HOME/trusted.gpg"
+          mkdir "$LINUX_VERIFY_HOME/rpmdb"
+          rpmkeys --dbpath "$LINUX_VERIFY_HOME/rpmdb" --import apps/desktop/build-resources/linux/myflames-release-key.asc
+      - name: Verify AppImage signature
+        id: appimage-verify
+        working-directory: signed-linux
+        run: |
+          gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
+            "$LINUX_RELEASE_BASE.AppImage.asc" "$LINUX_RELEASE_BASE.AppImage"
+      - name: Verify signed checksums
+        id: checksums-verify
+        working-directory: signed-linux
+        run: |
+          gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
+            "$LINUX_RELEASE_BASE-SHA256SUMS.asc" "$LINUX_RELEASE_BASE-SHA256SUMS"
+          sha256sum --check --strict "$LINUX_RELEASE_BASE-SHA256SUMS"
+      - name: Verify rpm signature
+        id: rpm-verify
+        working-directory: signed-linux
+        run: |
+          LC_ALL=C rpmkeys --dbpath "$LINUX_VERIFY_HOME/rpmdb" -K --verbose "$LINUX_RELEASE_BASE.rpm" \
+            > "$LINUX_VERIFY_HOME/rpm-check.txt"
+          cat "$LINUX_VERIFY_HOME/rpm-check.txt"
+          python3 -I - <<'PY'
+          import os, pathlib, re
+          lines = (pathlib.Path(os.environ['LINUX_VERIFY_HOME']) / 'rpm-check.txt').read_text().splitlines()
+          statuses = [line for line in lines if line[:1].isspace()]
+          if (not any(re.fullmatch(r'\s+Header .*Signature.*: OK', line) for line in statuses)
+                  or not any(re.fullmatch(r'\s+Payload SHA256 digest: OK', line) for line in statuses)
+                  or any(not line.endswith(': OK') for line in statuses)):
+              raise SystemExit('Every rpm signature and digest status must be OK')
+          PY
+      - name: Verify deb origin signature
+        id: deb-verify
+        working-directory: signed-linux
+        run: |
+          python3 -I - <<'PY'
+          import os, pathlib, subprocess
+          home = pathlib.Path(os.environ['LINUX_VERIFY_HOME'])
+          package = os.environ['LINUX_RELEASE_BASE'] + '.deb'
+          members = subprocess.check_output(['ar', 't', package], text=True).splitlines()
+          # Only these four members, in this order, constitute a signed deb.
+          if (len(members) != 4 or members[0] != 'debian-binary'
+                  or not (members[1] == 'control.tar' or members[1].startswith('control.tar.'))
+                  or not (members[2] == 'data.tar' or members[2].startswith('data.tar.'))
+                  or members[3] != '_gpgorigin'):
+              raise SystemExit('Expected exactly the three deb payload members followed by _gpgorigin')
+          payload = members[:3]
+          with (home / 'deb-payload').open('wb') as out:
+              for member in payload:
+                  subprocess.run(['ar', 'p', package, member], stdout=out, check=True)
+          with (home / 'deb-origin.sig').open('wb') as out:
+              subprocess.run(['ar', 'p', package, '_gpgorigin'], stdout=out, check=True)
+          subprocess.run(['gpgv', '--homedir', str(home), '--keyring', str(home / 'trusted.gpg'),
+                          str(home / 'deb-origin.sig'), str(home / 'deb-payload')], check=True)
+          PY
+      - name: Write signing evidence
+        id: signing-evidence
+        working-directory: signed-linux
+        env:
+          SIGNING_STEPS: ${{ toJSON(steps) }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib
+          outcomes = json.loads(os.environ['SIGNING_STEPS'])
+          expected = ('unsigned-verify', 'key-import', 'rpm-sign', 'deb-sign', 'appimage-sign',
+                      'checksums', 'public-keyring', 'appimage-verify', 'checksums-verify',
+                      'rpm-verify', 'deb-verify')
+          install_bytes = pathlib.Path('linux-install-evidence.json').read_bytes()
+          install = json.loads(install_bytes)
+          base = os.environ.get('LINUX_RELEASE_BASE', '')
+          evidence = {
+              'commit': os.environ['GITHUB_SHA'],
+              'key_fingerprint': os.environ['LINUX_RELEASE_FPR'],
+              'install_evidence_sha256': hashlib.sha256(install_bytes).hexdigest(),
+              'packages': {name: {'unsigned_sha256': digest,
+                                   'signed_sha256': hashlib.file_digest(open(name, 'rb'), 'sha256').hexdigest()}
+                           for name, digest in install['packages'].items()},
+              'signatures': {name: hashlib.file_digest(open(name, 'rb'), 'sha256').hexdigest()
+                             for name in (base + '.AppImage.asc', base + '-SHA256SUMS.asc')},
+              'steps': {name.replace('-', '_'): 'pass' if outcomes.get(name, {}).get('outcome') == 'success'
+                        else 'fail' for name in expected},
+          }
+          pathlib.Path('linux-signing-evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
+          if any(value != 'pass' for value in evidence['steps'].values()):
+              raise SystemExit('Linux signing evidence contains failed steps')
+          PY
+          gpg --local-user "$LINUX_RELEASE_FPR" --armor --detach-sign linux-signing-evidence.json
+          gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
+            linux-signing-evidence.json.asc linux-signing-evidence.json
+      - name: Remove the private keyring after signing evidence
+        id: private-keyring
+        run: |
+          # All signatures, including the evidence, have been verified.
+          GNUPGHOME="$GNUPGHOME" gpgconf --kill gpg-agent
+          if [ -n "${GNUPGHOME:-}" ] && [ -d "$GNUPGHOME" ]; then rm -rf -- "$GNUPGHOME"; fi
+          test ! -e "$GNUPGHOME"
+          echo "GNUPGHOME=" >> "$GITHUB_ENV"
+      - name: Remove signing keyrings and stop agents
+        if: always()
+        run: |
+          cleanup_status=0
+          for keyring in "${GNUPGHOME:-}" "${LINUX_VERIFY_HOME:-}"; do
+            if [ -n "$keyring" ] && [ -d "$keyring" ]; then
+              GNUPGHOME="$keyring" gpgconf --kill gpg-agent || cleanup_status=1
+              python3 -I - "$keyring" <<'PY' || cleanup_status=1
+          import shutil, sys
+          shutil.rmtree(sys.argv[1])
+          PY
+            fi
+          done
+          exit "$cleanup_status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: myflames-linux-x64-signed-unverified
+          retention-days: 1
+          path: |
+            signed-linux/myflames-*-linux-x64.AppImage
+            signed-linux/myflames-*-linux-x64.AppImage.sha256
+            signed-linux/myflames-*-linux-x64.AppImage.asc
+            signed-linux/myflames-*-linux-x64.deb
+            signed-linux/myflames-*-linux-x64.deb.sha256
+            signed-linux/myflames-*-linux-x64.rpm
+            signed-linux/myflames-*-linux-x64.rpm.sha256
+            signed-linux/myflames-*-linux-x64-SHA256SUMS
+            signed-linux/myflames-*-linux-x64-SHA256SUMS.asc
+            signed-linux/linux-install-evidence.json
+            signed-linux/linux-signing-evidence.json
+            signed-linux/linux-signing-evidence.json.asc
+          if-no-files-found: error
+
+  verify-signed:
+    needs: sign
+    if: github.repository == 'vgrippa/myflames' && github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: myflames-linux-x64-signed-unverified
+          path: signed-linux
+      - name: Install verification tools
+        run: sudo apt-get update && sudo apt-get install -y rpm gnupg
+      - name: Prepare signed package verification
+        run: |
+          umask 077
+          LINUX_VERIFY_HOME=$(mktemp -d)
+          echo "LINUX_VERIFY_HOME=$LINUX_VERIFY_HOME" >> "$GITHUB_ENV"
+          gpg --homedir "$LINUX_VERIFY_HOME" --batch --no-options --no-autostart --import \
+            apps/desktop/build-resources/linux/myflames-release-key.asc
+          gpg --homedir "$LINUX_VERIFY_HOME" --batch --no-options --no-autostart --export > "$LINUX_VERIFY_HOME/trusted.gpg"
+          python3 -I - <<'PY'
+          import json, os, pathlib
+          version = json.loads(pathlib.Path('apps/desktop/package.json').read_text())['version']
+          with open(os.environ['GITHUB_ENV'], 'a') as out:
+              out.write(f'LINUX_RELEASE_BASE=myflames-{version}-linux-x64\n')
+          PY
+      - name: Verify signed release files
+        working-directory: signed-linux
+        run: |
+          gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
+            linux-signing-evidence.json.asc linux-signing-evidence.json
+          gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
+            "$LINUX_RELEASE_BASE-SHA256SUMS.asc" "$LINUX_RELEASE_BASE-SHA256SUMS"
+          gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
+            "$LINUX_RELEASE_BASE.AppImage.asc" "$LINUX_RELEASE_BASE.AppImage"
+          sha256sum --check --strict "$LINUX_RELEASE_BASE-SHA256SUMS"
+      - name: Install and remove signed deb
+        id: deb-install
+        working-directory: signed-linux
+        run: |
+          sudo apt-get satisfy -y "$(dpkg-deb -f "$LINUX_RELEASE_BASE.deb" Depends)"
+          sudo dpkg -i "$LINUX_RELEASE_BASE.deb"
+          dpkg -s myflames
+          sudo dpkg -r myflames
+      - name: Query signed rpm
+        id: rpm-query
+        working-directory: signed-linux
+        run: rpm -qip "$LINUX_RELEASE_BASE.rpm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: myflames-linux-x64-signed
+          path: |
+            signed-linux/myflames-*-linux-x64.AppImage
+            signed-linux/myflames-*-linux-x64.AppImage.sha256
+            signed-linux/myflames-*-linux-x64.AppImage.asc
+            signed-linux/myflames-*-linux-x64.deb
+            signed-linux/myflames-*-linux-x64.deb.sha256
+            signed-linux/myflames-*-linux-x64.rpm
+            signed-linux/myflames-*-linux-x64.rpm.sha256
+            signed-linux/myflames-*-linux-x64-SHA256SUMS
+            signed-linux/myflames-*-linux-x64-SHA256SUMS.asc
+            signed-linux/linux-install-evidence.json
+            signed-linux/linux-signing-evidence.json
+            signed-linux/linux-signing-evidence.json.asc
+          if-no-files-found: error
+      - name: Remove verification keyring
+        if: always()
+        run: |
+          if [ -n "${LINUX_VERIFY_HOME:-}" ] && [ -d "$LINUX_VERIFY_HOME" ]; then
+            python3 -I - "$LINUX_VERIFY_HOME" <<'PY'
+          import shutil, sys
+          shutil.rmtree(sys.argv[1])
+          PY
+          fi

@@ -134,6 +134,21 @@ class TestAppUpdate(unittest.TestCase):
                 self.assertEqual(result['update_checksum_url'], result['update_asset_url'] + '.sha256')
                 self.assertEqual(result['asset_name'], 'myflames-99.0.0-linux-x64.AppImage')
 
+    def test_linux_signatures_checksums_and_evidence_are_never_update_assets(self):
+        appimage = {'name': 'myflames-99.0.0-linux-x64.AppImage'}
+        names = (appimage['name'] + '.asc', appimage['name'] + '.sha256',
+                 'myflames-99.0.0-linux-x64-SHA256SUMS',
+                 'myflames-99.0.0-linux-x64-SHA256SUMS.asc',
+                 'linux-install-evidence.json', 'linux-signing-evidence.json')
+        for name in names:
+            with self.subTest(name=name):
+                auxiliary = {'name': name}
+                self.assertFalse(app_update._valid_update_name(name, '99.0.0', 'linux'))
+                self.assertIsNone(match_asset_for_platform([auxiliary], 'linux', 'x64'))
+                self.assertIsNone(app_update._update_asset([auxiliary], 'linux', 'x64', '99.0.0'))
+                self.assertIs(match_asset_for_platform([auxiliary, appimage], 'linux', 'x64'), appimage)
+                self.assertIs(app_update._update_asset([auxiliary, appimage], 'linux', 'x64', '99.0.0'), appimage)
+
     def test_linux_update_asset_refuses_other_architectures_packages_and_versions(self):
         appimage = 'myflames-99.0.0-linux-x64.AppImage'
         self.assertTrue(app_update._valid_update_name(appimage, '99.0.0', 'linux'))

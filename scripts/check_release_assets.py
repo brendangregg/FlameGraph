@@ -21,6 +21,17 @@ its recorded commit must be the tag commit and its sha256 must be the attached
 installer's digest (the "digest" field the GitHub API puts on each asset), so
 the installer on the release is the one that passed the CI install checks.
 
+From 3.7.3, Linux releases also carry myflames-VERSION-linux-x64.AppImage,
+myflames-VERSION-linux-x64.deb and myflames-VERSION-linux-x64.rpm, each with
+its .sha256, plus myflames-VERSION-linux-x64.AppImage.asc,
+myflames-VERSION-linux-x64-SHA256SUMS and its .asc, linux-install-evidence.json
+and linux-signing-evidence.json with its detached .asc signature.
+Pass the downloaded files with --linux-evidence, --linux-signing-evidence
+and --linux-signing-evidence-sig. GnuPG verifies the signing evidence against
+the committed public key. Their raw bytes must match the
+GitHub asset digests; their commit and passing steps bind the installed unsigned
+packages to the signed release packages and their checksum files.
+
 When apps/desktop/mysql-client.lock.json pins a bundled client, the release
 also needs its source.archive file and that file's .sha256, as promised in
 NOTICE. The source filename must match the pinned MySQL version. When the lock
@@ -38,7 +49,12 @@ import argparse
 import collections
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
+import time
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -62,11 +78,47 @@ EVIDENCE_STEPS = (
 # Releases before 3.7.0 carry no install evidence; a re-sync of their tags
 # checks the installers without it.
 EVIDENCE_SINCE = (3, 7, 0)
+LINUX_SINCE = (3, 7, 3)
+LINUX_INSTALL_EVIDENCE = "linux-install-evidence.json"
+LINUX_SIGNING_EVIDENCE = "linux-signing-evidence.json"
+LINUX_SIGNING_EVIDENCE_SIG = LINUX_SIGNING_EVIDENCE + ".asc"
+LINUX_PUBLIC_KEY = "apps/desktop/build-resources/linux/myflames-release-key.asc"
+LINUX_INSTALL_STEPS = (
+    "unpacked_smoke", "deb_install", "deb_verify", "deb_smoke", "deb_remove",
+    "appimage_smoke", "rpm_verify",
+)
+LINUX_SIGNING_STEPS = (
+    "unsigned_verify", "key_import", "rpm_sign", "deb_sign", "appimage_sign",
+    "checksums", "public_keyring", "appimage_verify", "checksums_verify",
+    "rpm_verify", "deb_verify",
+)
+
+
+def numeric_version(version):
+    """Compare release thresholds using only the numeric major.minor.patch."""
+    return tuple(int(part) for part in re.split(r"[-+]", version, maxsplit=1)[0].split("."))
+
+
+def needs_linux(version):
+    """Older releases retain their original asset requirements."""
+    return numeric_version(version) >= LINUX_SINCE
+
+
+def linux_packages(version):
+    return [f"myflames-{version}-linux-x64.{extension}" for extension in ("AppImage", "deb", "rpm")]
+
+
+def linux_assets(version):
+    base = f"myflames-{version}-linux-x64"
+    return [name for package in linux_packages(version) for name in (package, package + ".sha256")] + [
+        base + ".AppImage.asc", base + "-SHA256SUMS", base + "-SHA256SUMS.asc",
+        LINUX_INSTALL_EVIDENCE, LINUX_SIGNING_EVIDENCE, LINUX_SIGNING_EVIDENCE_SIG,
+    ]
 
 
 def needs_evidence(version):
     """True for releases that must carry the Windows install evidence."""
-    return tuple(int(part) for part in version.split(".")[:3]) >= EVIDENCE_SINCE
+    return numeric_version(version) >= EVIDENCE_SINCE
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -256,16 +308,270 @@ def check_windows_evidence(by_name, installer, evidence, commit):
     return problems
 
 
-def check(release, version, root=None, evidence=None, commit=None):
+def _gpg_homedir():
+    """Create a short GnuPG home directory under /tmp on POSIX hosts."""
+    parent = "/tmp" if os.name == "posix" and os.path.isdir("/tmp") else None
+    return Path(tempfile.mkdtemp(prefix="mfg-", dir=parent))
+
+
+def _valid_gpg_expiry(raw_expiry, cutoff):
+    """Return True when a GnuPG colon expiry field is empty or strictly after cutoff."""
+    if not raw_expiry:
+        return True
+    if not raw_expiry.isdigit():
+        return False
+    return int(raw_expiry) > cutoff
+
+
+def _parse_gpgv_status(status_text):
+    """Return (signer_fpr, sig_timestamp, primary_fpr) from gpgv --status-fd 1, or None."""
+    refused = {
+        "BADSIG", "ERRSIG", "EXPKEYSIG", "REVKEYSIG", "EXPSIG",
+        "NO_PUBKEY", "FAILURE", "NODATA", "BADARMOR", "SIGEXPIRED",
+    }
+    validsigs = []
+    for line in status_text.splitlines():
+        if not line.startswith("[GNUPG:] "):
+            continue
+        fields = line[len("[GNUPG:] "):].split()
+        if not fields:
+            continue
+        if fields[0] in refused:
+            return None
+        if fields[0] == "VALIDSIG":
+            validsigs.append(fields)
+    if len(validsigs) != 1:
+        return None
+    fields = validsigs[0]
+    if len(fields) < 11:
+        return None
+    signer_fpr, sig_ts_raw, primary_fpr = fields[1], fields[3], fields[-1]
+    fpr_re = r"[0-9A-F]{40}|[0-9A-F]{64}"
+    if (not re.fullmatch(fpr_re, signer_fpr) or not re.fullmatch(fpr_re, primary_fpr)
+            or not sig_ts_raw.isdigit() or int(sig_ts_raw) <= 0):
+        return None
+    return signer_fpr, int(sig_ts_raw), primary_fpr
+
+
+def verify_linux_evidence_signature(public_key, evidence_bytes, signature_bytes):
+    """Return the committed primary fingerprint after verifying exact bytes.
+
+    A fresh public-only keyring, no user options, and no agent or network are
+    used. False means an invalid signature; setup failures raise ValueError.
+    This is the single GnuPG boundary injectable by check()'s unit tests.
+    """
+    if not shutil.which("gpg") or not shutil.which("gpgv"):
+        raise ValueError("GnuPG (gpg and gpgv) is needed to check the Linux signing evidence")
+    home = _gpg_homedir()
+    try:
+        gpg = ["gpg", "--batch", "--no-options", "--homedir", str(home), "--no-autostart"]
+        try:
+            shown = subprocess.run(gpg + ["--with-colons", "--import-options", "show-only",
+                                          "--import", str(public_key)],
+                                   check=True, capture_output=True, timeout=30).stdout.decode("utf-8")
+            records = [line.split(":") for line in shown.splitlines()]
+            if (sum(record[0] == "pub" for record in records) != 1
+                    or any(record[0] in ("sec", "ssb") for record in records)):
+                raise ValueError("The committed Linux public key must contain exactly one public primary key")
+            keys, primary_record, current_record, primary_fpr = {}, None, None, None
+            for record in records:
+                if record[0] in ("pub", "sub"):
+                    current_record = record
+                    if record[0] == "pub":
+                        primary_record = record
+                elif record[0] == "fpr" and current_record is not None:
+                    fpr = record[9] if len(record) > 9 else ""
+                    if current_record is primary_record:
+                        primary_fpr = fpr
+                    if fpr and fpr not in keys:
+                        keys[fpr] = current_record
+                    current_record = None
+            if not primary_fpr or not re.fullmatch(r"[0-9A-F]{40}|[0-9A-F]{64}", primary_fpr):
+                raise ValueError("The committed Linux public key has no single primary fingerprint")
+            now = time.time()
+            primary_validity = primary_record[1] if len(primary_record) > 1 else ""
+            primary_expiry = primary_record[6] if len(primary_record) > 6 else ""
+            primary_caps = primary_record[11] if len(primary_record) > 11 else ""
+            if (primary_validity in ("r", "i", "d", "e") or "D" in primary_caps
+                    or not _valid_gpg_expiry(primary_expiry, now)):
+                return False
+            subprocess.run(gpg + ["--import", str(public_key)], check=True, capture_output=True, timeout=30)
+            keyring = home / "trusted.gpg"
+            keyring.write_bytes(subprocess.run(gpg + ["--export"], check=True,
+                                              capture_output=True, timeout=30).stdout)
+            evidence = home / LINUX_SIGNING_EVIDENCE
+            signature = home / LINUX_SIGNING_EVIDENCE_SIG
+            evidence.write_bytes(evidence_bytes)
+            signature.write_bytes(signature_bytes)
+            verified = subprocess.run(
+                ["gpgv", "--homedir", str(home), "--keyring", str(keyring),
+                 "--weak-digest", "SHA1", "--status-fd", "1", str(signature), str(evidence)],
+                capture_output=True, timeout=30,
+            )
+            if verified.returncode != 0:
+                return False
+            parsed = _parse_gpgv_status(verified.stdout.decode("utf-8", "replace"))
+            if parsed is None:
+                return False
+            signer_fpr, sig_ts, validsig_primary = parsed
+            if validsig_primary != primary_fpr:
+                return False
+            signer_record = keys.get(signer_fpr)
+            if signer_record is None:
+                return False
+            signer_validity = signer_record[1] if len(signer_record) > 1 else ""
+            signer_expiry = signer_record[6] if len(signer_record) > 6 else ""
+            signer_caps = signer_record[11] if len(signer_record) > 11 else ""
+            # The signer must be unexpired now: the signature's own creation time is chosen
+            # by the signer, so an expired key could backdate it. A signature dated after
+            # the key's expiry is refused too.
+            if (signer_validity in ("r", "i", "d", "e") or "s" not in signer_caps
+                    or "D" in signer_caps or not _valid_gpg_expiry(signer_expiry, max(now, sig_ts))):
+                return False
+            return primary_fpr
+        except FileNotFoundError as exc:
+            raise ValueError("GnuPG (gpg and gpgv) is needed to check the Linux signing evidence") from exc
+        except (OSError, subprocess.SubprocessError, UnicodeError, IndexError) as exc:
+            raise ValueError("Cannot verify the Linux signing evidence with the committed public key") from exc
+    finally:
+        shutil.rmtree(str(home), ignore_errors=True)
+
+
+def check_linux_evidence(by_name, version, install_bytes, signing_bytes, signature_bytes, commit,
+                         root, verify_linux_signature):
+    """Bind exact downloaded evidence bytes, installed packages and signed assets.
+
+    Comparing raw evidence bytes with GitHub's digests also rejects locally
+    edited evidence, including edits that leave otherwise plausible JSON.
+    """
+    problems = []
+    for name in linux_assets(version):
+        asset = by_name.get(name)
+        if asset is None:
+            problems.append(f"Missing release file {name}.")
+        else:
+            if asset.get("state", "uploaded") != "uploaded":
+                problems.append(f"{name} is not fully uploaded (state {asset.get('state')!r}).")
+            if asset_digest(asset) is None:
+                problems.append(f"The release JSON carries no sha256 digest for {name}.")
+
+    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+        problems.append(f"The Linux tag commit must be the full 40-hex SHA (--commit); got {commit!r}.")
+
+    def read_evidence(name, raw, expected_steps, option):
+        if not isinstance(raw, bytes):
+            problems.append(f"{name} was not checked: pass {option} with the downloaded evidence file.")
+            return {}
+        if asset_digest(by_name.get(name)) != hashlib.sha256(raw).hexdigest():
+            problems.append(f"{name} bytes do not match the attached evidence asset digest.")
+        try:
+            document = json.loads(raw)
+        except (ValueError, UnicodeError):
+            problems.append(f"{name} is not valid JSON.")
+            return {}
+        if not isinstance(document, dict):
+            problems.append(f"{name} is not a JSON object.")
+            return {}
+        if document.get("commit") != commit:
+            problems.append(f"{name} records commit {document.get('commit')!r}, not the tag commit {commit}.")
+        steps = document.get("steps")
+        if not isinstance(steps, dict):
+            problems.append(f"{name} steps is not a JSON object.")
+        else:
+            for step in expected_steps:
+                if step not in steps:
+                    problems.append(f"{name} is missing step {step}.")
+            for step, outcome in steps.items():
+                if outcome != "pass":
+                    problems.append(f"{name} step {step} did not pass (outcome {outcome!r}).")
+        if not isinstance(document.get("packages"), dict):
+            problems.append(f"{name} packages is not a JSON object.")
+            document["packages"] = {}
+        return document
+
+    install = read_evidence(LINUX_INSTALL_EVIDENCE, install_bytes, LINUX_INSTALL_STEPS, "--linux-evidence")
+    signing = read_evidence(LINUX_SIGNING_EVIDENCE, signing_bytes, LINUX_SIGNING_STEPS, "--linux-signing-evidence")
+    public_key = root / LINUX_PUBLIC_KEY
+    committed_fingerprint = None
+    if not public_key.is_file():
+        problems.append(f"The committed Linux release public key is missing: {public_key}")
+    if not isinstance(signature_bytes, bytes):
+        problems.append(f"{LINUX_SIGNING_EVIDENCE_SIG} was not checked: pass --linux-signing-evidence-sig "
+                        "with the downloaded signature file.")
+    else:
+        if asset_digest(by_name.get(LINUX_SIGNING_EVIDENCE_SIG)) != hashlib.sha256(signature_bytes).hexdigest():
+            problems.append(f"{LINUX_SIGNING_EVIDENCE_SIG} bytes do not match the attached evidence asset digest.")
+        if public_key.is_file() and isinstance(signing_bytes, bytes):
+            verifier = verify_linux_evidence_signature if verify_linux_signature is None else verify_linux_signature
+            try:
+                committed_fingerprint = verifier(public_key, signing_bytes, signature_bytes)
+                if not committed_fingerprint:
+                    problems.append(f"{LINUX_SIGNING_EVIDENCE_SIG} signature does not verify with the committed public key.")
+            except ValueError as exc:
+                problems.append(str(exc))
+    if (not isinstance(install_bytes, bytes)
+            or signing.get("install_evidence_sha256") != hashlib.sha256(install_bytes).hexdigest()):
+        problems.append(f"{LINUX_SIGNING_EVIDENCE} install_evidence_sha256 does not match the downloaded install evidence.")
+    fingerprint = signing.get("key_fingerprint")
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9A-F]{40}|[0-9A-F]{64}", fingerprint):
+        problems.append(f"{LINUX_SIGNING_EVIDENCE} has no valid primary key_fingerprint.")
+    if committed_fingerprint and fingerprint != committed_fingerprint:
+        problems.append(f"{LINUX_SIGNING_EVIDENCE} key_fingerprint does not match the committed public key.")
+    signatures = signing.get("signatures")
+    if not isinstance(signatures, dict):
+        problems.append(f"{LINUX_SIGNING_EVIDENCE} signatures is not a JSON object.")
+        signatures = {}
+    base = f"myflames-{version}-linux-x64"
+    for name in (base + ".AppImage.asc", base + "-SHA256SUMS.asc"):
+        recorded = signatures.get(name)
+        if not isinstance(recorded, str) or not SHA256_RE.fullmatch(recorded):
+            problems.append(f"{name} has no valid sha256 in the signing evidence signatures.")
+        elif asset_digest(by_name.get(name)) != recorded:
+            problems.append(f"{name} attached digest does not match the signing evidence.")
+    checksum_lines = []
+    for name in sorted(linux_packages(version)):
+        installed = install.get("packages", {}).get(name)
+        recorded = signing.get("packages", {}).get(name)
+        if not isinstance(recorded, dict):
+            problems.append(f"{LINUX_SIGNING_EVIDENCE} has no package record for {name}.")
+            recorded = {}
+        unsigned, signed = recorded.get("unsigned_sha256"), recorded.get("signed_sha256")
+        for label, digest in (("install sha256", installed), ("unsigned_sha256", unsigned), ("signed_sha256", signed)):
+            if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+                problems.append(f"{name} has no valid {label} in the Linux evidence.")
+        if name.endswith(".AppImage") and signed != unsigned:
+            problems.append(f"{name} signed_sha256 must equal unsigned_sha256: its signature is detached.")
+        if installed != unsigned:
+            problems.append(f"{name} unsigned_sha256 does not match the install evidence digest.")
+        if asset_digest(by_name.get(name)) != signed:
+            problems.append(f"{name} attached digest does not match signed_sha256.")
+        if isinstance(signed, str) and SHA256_RE.fullmatch(signed):
+            line = checksum_line(name, signed)
+            checksum_lines.append(line)
+            if asset_digest(by_name.get(name + ".sha256")) != hashlib.sha256(line).hexdigest():
+                problems.append(f"{name}.sha256 digest does not match the signed package checksum line.")
+    sums = f"myflames-{version}-linux-x64-SHA256SUMS"
+    if len(checksum_lines) == 3 and asset_digest(by_name.get(sums)) != hashlib.sha256(b"".join(checksum_lines)).hexdigest():
+        problems.append(f"{sums} digest does not match the sorted signed package checksum lines.")
+    return problems
+
+
+def check(release, version, root=None, evidence=None, commit=None,
+          linux_evidence=None, linux_signing_evidence=None, linux_signing_evidence_sig=None,
+          verify_linux_signature=None):
     """A list of problems with *release* (the GitHub API release object)."""
     version = release_notes.normalize_version(version)
     assets = release.get("assets") if isinstance(release, dict) else None
     if not isinstance(assets, list):
         return ["The release JSON has no assets list."]
-    by_name = {}
+    by_name, duplicates = {}, []
     for asset in assets:
         if isinstance(asset, dict) and isinstance(asset.get("name"), str):
+            if asset["name"] in by_name:
+                duplicates.append(f"Duplicate release asset name {asset['name']}")
             by_name[asset["name"]] = asset
+    if duplicates:
+        return duplicates
     problems = []
     for name in by_name:
         if name.lower().endswith(STORE_PACKAGE_SUFFIXES):
@@ -297,6 +603,10 @@ def check(release, version, root=None, evidence=None, commit=None):
         elif evidence_asset.get("state", "uploaded") != "uploaded":
             problems.append("%s is not fully uploaded (state %r)." % (EVIDENCE_ASSET, evidence_asset.get("state")))
         problems.extend(check_windows_evidence(by_name, required_assets(version)[2], evidence, commit))
+    if needs_linux(version):
+        problems.extend(check_linux_evidence(by_name, version, linux_evidence, linux_signing_evidence,
+                                             linux_signing_evidence_sig, commit, ROOT if root is None else root,
+                                             verify_linux_signature))
     dmg, update = (by_name.get(name) for name in required_assets(version)[:2])
     if dmg is not None and update is not None:
         try:
@@ -318,7 +628,7 @@ def check(release, version, root=None, evidence=None, commit=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check release installers, pinned MySQL source, checksums, the DMG "
-                                                 "before the zip and the Windows install evidence.")
+                                                 "before the zip, Windows install evidence and Linux signing evidence.")
     parser.add_argument("version", help="release version, for example 3.3.4 or v3.3.4")
     parser.add_argument("release_json", help="the release from `gh api repos/OWNER/REPO/releases/tags/TAG` (asset "
                                              "digests required), or - for stdin")
@@ -327,6 +637,11 @@ def main(argv=None):
                         help="the release's windows-install-evidence.json, downloaded from the release "
                              "(required from 3.7.0)")
     parser.add_argument("--commit", help="the full 40-hex SHA of the tag commit (required from 3.7.0)")
+    parser.add_argument("--linux-evidence", type=Path, help="downloaded linux-install-evidence.json (required from 3.7.3)")
+    parser.add_argument("--linux-signing-evidence", type=Path,
+                        help="downloaded linux-signing-evidence.json (required from 3.7.3)")
+    parser.add_argument("--linux-signing-evidence-sig", type=Path,
+                        help="downloaded linux-signing-evidence.json.asc (required from 3.7.3)")
     args = parser.parse_args(argv)
     try:
         version = release_notes.normalize_version(args.version)
@@ -349,7 +664,17 @@ def main(argv=None):
         except (OSError, ValueError) as exc:
             print("check_release_assets: cannot read the evidence JSON: %s" % exc, file=sys.stderr)
             return 1
-    problems = check(release, version, args.root.resolve(), evidence=evidence, commit=args.commit)
+    linux_files, read_problems = {}, []
+    if needs_linux(version):
+        for name in ("linux_evidence", "linux_signing_evidence", "linux_signing_evidence_sig"):
+            path = getattr(args, name)
+            if path is not None:
+                try:
+                    linux_files[name] = path.read_bytes()
+                except OSError as exc:
+                    read_problems.append(f"Cannot read {path}: {exc}")
+    problems = read_problems + check(release, version, args.root.resolve(), evidence=evidence,
+                                    commit=args.commit, **linux_files)
     if problems:
         print("Release %s files are incomplete or out of order:" % version, file=sys.stderr)
         for problem in problems:
@@ -358,6 +683,8 @@ def main(argv=None):
     print("Release %s has every required installer and bundled-client source archive with its .sha256; the DMG came "
           "first%s." % (version, ", and the Windows install evidence matches the tag commit and the attached installer"
                         if needs_evidence(version) else ""))
+    if needs_linux(version):
+        print("Linux install and signing evidence match the tag commit, attached signed packages and checksums.")
     return 0
 
 
