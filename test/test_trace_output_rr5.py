@@ -194,9 +194,12 @@ class ReadinessCapabilityRestorationTests(TraceHarness):
             r_digit = remote_trace.readiness({'connection': self._conn_dict()}, self.workspace)
             h_open = self._host_read(open_session=True)
             h_cached = self._host_read(open_session=False)
+        self.assertEqual(r_digit['state'], 'ready')
         for view in (r_digit['ebpf'], h_open['host']['ebpf'], h_open['readiness']['ebpf'],
                      h_cached['host']['ebpf'], h_cached['readiness']['ebpf']):
-            self.assertEqual(view['bpftrace']['version'], '0.21.0')
+            # RR6 finding 4: host-reported version text is not restored when a
+            # secret spells part of it; the state above stays ready.
+            self.assertEqual(view['bpftrace']['version'], '0.2[redacted].0')
             self.assertEqual(view['bpftrace']['path'], '/usr/bin/bpftrace')
             self.assertEqual(view['sudo']['detail'], 'allowed a [redacted]')
 

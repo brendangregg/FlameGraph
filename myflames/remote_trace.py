@@ -283,20 +283,23 @@ def _prove(workspace, target, remote, conn, run_read, hide=()):
               'start_time': _start_time(remote, pid), 'pid_source': source}
     if source == 'pid_file':
         # Without Performance Schema a refresh cannot ask SQL for the PID, so
-        # it re-checks what SQL reported at this proof: the full @@hostname and
-        # @@version (one digest) and SQL now minus Uptime (the server's start),
-        # see _cached_readiness.
+        # it re-checks what SQL reported at this proof: the full @@hostname,
+        # @@version and @@pid_file value (one digest; the file is never read
+        # again) and SQL now minus Uptime (the server's start), see
+        # _cached_readiness.
         proved['sql_boot'] = _sql_boot(sql)
         proved['sql_identity'] = _sql_identity(sql)
     return proved
 
 
 def _sql_identity(sql):
-    """Digest of the full SQL @@hostname (case-folded) and exact @@version, or None."""
-    host, version = sql.get('hostname'), sql.get('version')
-    if not isinstance(host, str) or not host.strip() or not isinstance(version, str) or not version.strip():
+    """Digest of the full SQL @@hostname (case-folded), the exact @@version and
+    the @@pid_file value SQL reports (never the file), or None."""
+    host, version, pid_file = sql.get('hostname'), sql.get('version'), sql.get('pid_file')
+    if any(not isinstance(v, str) or not v.strip() for v in (host, version, pid_file)):
         return None
-    return hashlib.sha256(json.dumps([host.strip().casefold(), version.strip()]).encode('utf-8')).hexdigest()
+    return hashlib.sha256(json.dumps([host.strip().casefold(), version.strip(), pid_file.strip()])
+                          .encode('utf-8')).hexdigest()
 
 
 def _sql_boot(sql):
@@ -305,9 +308,13 @@ def _sql_boot(sql):
 
 
 def _sql_still_proved(conn, proof):
-    """True when SQL still reports the full hostname, the exact version and
-    the start time a pid-file proof saw (within the 10 s the proof allows);
-    never reads files."""
+    """True when SQL still reports the full hostname, the exact version, the
+    same @@pid_file value and the start time a pid-file proof saw. Both
+    engines compute Uptime as the statement start minus the fixed server start
+    (mysql-server sql/mysqld.cc show_starttime, mariadb-server sql/mysqld.cc
+    show_starttime), so now minus Uptime moves only by the second between the
+    two statements: 2 s, as plan and run allow (_same_proof). Never reads
+    files."""
     if proof.get('sql_boot') is None or proof.get('sql_identity') is None:
         return False
     try:
@@ -321,7 +328,7 @@ def _sql_still_proved(conn, proof):
     sql['uptime'] = (uptime_rows[0][1] if uptime_rows and len(uptime_rows[0]) >= 2
                      and str(uptime_rows[0][0]).lower() == 'uptime' else None)
     boot = _sql_boot(sql)
-    return (boot is not None and abs(boot - proof['sql_boot']) <= 10
+    return (boot is not None and abs(boot - proof['sql_boot']) <= 2
             and _sql_identity(sql) == proof['sql_identity'])
 
 
@@ -406,8 +413,20 @@ _PROOF_PID_SOURCES = frozenset(('performance_schema', 'pid_file'))
 _FAMILY_STATUSES = frozenset(('ok', 'watch', 'problem', 'info', 'unknown'))
 
 
-def _restore_bpftrace_facts(redacted, original):
-    """Restore only validated capability facts after redacting display text."""
+def _holds_secret(text, secrets):
+    """True when any spelling of a known secret occurs in *text*."""
+    forms = remote_actions._secret_forms(_secrets_tuple(secrets))
+    return any(form in text for form in forms)
+
+
+def _restore_bpftrace_facts(redacted, original, secrets=None):
+    """Restore only validated capability facts after redacting display text.
+
+    The bpftrace version is text the host reports: for a shown response
+    (*secrets* given) it is restored only when no known secret spells part of
+    it, so a password equal to a version string never comes back. The fixed
+    codes below are this module's own words and are always restored.
+    """
     from . import host_metrics
     if not isinstance(redacted, dict) or not isinstance(original, dict):
         return
@@ -416,7 +435,8 @@ def _restore_bpftrace_facts(redacted, original):
     if isinstance(raw, dict) and isinstance(view, dict):
         version = raw.get('version')
         path = raw.get('path')
-        if isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version):
+        if (isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version)
+                and (secrets is None or not _holds_secret(version, secrets))):
             view['version'] = version
         if isinstance(path, str) and path in getattr(host_metrics, 'BPFTRACE_PATHS', ()):
             view['path'] = path
@@ -437,15 +457,16 @@ def _restore_bpftrace_facts(redacted, original):
             view_sudo['env_keep'] = env_keep
 
 
-def _restore_readiness_facts(redacted, original):
-    """Restore validated readiness states, eBPF facts, and catalog codes after redacting."""
+def _restore_readiness_facts(redacted, original, secrets=()):
+    """Restore validated readiness states, eBPF facts, and catalog codes after
+    redacting a shown response (*secrets*: the ones it was redacted with)."""
     if not isinstance(redacted, dict) or not isinstance(original, dict):
         return
     state = original.get('state')
     if isinstance(state, str) and state in _READINESS_STATES:
         redacted['state'] = state
     if isinstance(redacted.get('ebpf'), dict) and isinstance(original.get('ebpf'), dict):
-        _restore_bpftrace_facts(redacted['ebpf'], original['ebpf'])
+        _restore_bpftrace_facts(redacted['ebpf'], original['ebpf'], secrets)
     raw_proof = original.get('proof')
     view_proof = redacted.get('proof')
     if isinstance(raw_proof, dict) and isinstance(view_proof, dict):
@@ -494,12 +515,20 @@ def _restore_host_family_facts(redacted, original):
 
 
 def _redacted_proof(raw, secrets):
-    """Redact a proof's text, then restore its SQL identity digest (64 hex
-    characters, never a secret) so a short secret cannot change it."""
+    """Redact a proof's text, then restore its fixed codes (status,
+    pid_source) and SQL identity digest (64 hex characters): this module's
+    own words, never host text, so a short secret cannot change what the
+    refresh, Health and report checks compare."""
     proof = _redact_value(raw, secrets)
-    digest = raw.get('sql_identity') if isinstance(raw, dict) else None
+    if not isinstance(raw, dict):
+        return proof
+    digest = raw.get('sql_identity')
     if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
         proof['sql_identity'] = digest
+    if raw.get('status') in _PROOF_STATUSES:
+        proof['status'] = raw['status']
+    if raw.get('pid_source') in _PROOF_PID_SOURCES:
+        proof['pid_source'] = raw['pid_source']
     return proof
 
 
@@ -517,7 +546,10 @@ def _same_proof(planned, current):
     return abs(a - b) <= 2
 
 
-def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
+def _readiness(workspace, target, remote, conn, secret, extra_secrets=(), shown=True):
+    """Prove the process and read eBPF readiness. The shown answer (default)
+    is redacted for display; plan passes shown=False to use the validated
+    facts (bpftrace version) that display text may hide, never to show them."""
     from . import host_metrics
     all_secrets = _secrets_tuple(extra_secrets) + _secrets_tuple(secret)
     proof = _redacted_proof(_prove(workspace, target, remote, conn, _runner(workspace, target, secret),
@@ -536,8 +568,10 @@ def _readiness(workspace, target, remote, conn, secret, extra_secrets=()):
             'trust': copy.deepcopy(target['trust']), 'identity': target['identity'],
             'ebpf': copy.deepcopy(ebpf), 'checked_at': checked_at}
     raw_ready = _readiness_dict(target, proof, ebpf, checked_at)
+    if not shown:
+        return raw_ready
     ready = _redact_value(raw_ready, all_secrets)
-    _restore_readiness_facts(ready, raw_ready)
+    _restore_readiness_facts(ready, raw_ready, all_secrets)
     return ready
 
 
@@ -574,7 +608,7 @@ def _cached_readiness(workspace, target, remote, conn, extra_secrets=()):
         _refuse('Read host to check this host again.', 'needs_check')
     raw_ready = _readiness_dict(target, cached['proof'], cached['ebpf'], cached['checked_at'])
     ready = _redact_value(raw_ready, extra_secrets)
-    _restore_readiness_facts(ready, raw_ready)
+    _restore_readiness_facts(ready, raw_ready, extra_secrets)
     return ready
 
 
@@ -599,7 +633,7 @@ def readiness(payload, workspace):
             with _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
                 ready = _readiness(workspace, target, remote, conn, secret, known)
             shown = _redact_value(ready, known)
-            _restore_readiness_facts(shown, ready)
+            _restore_readiness_facts(shown, ready, known)
             return shown
     except remote_actions.RemoteActionRefusal as exc:
         return {'state': exc.code, 'reason': _redact_text(str(exc), known), 'proof': None, 'ssh': None,
@@ -669,9 +703,9 @@ def host(payload, workspace):
         family = host_rules.host_family(report, sql)
         shown = _redact_value({'host': report, 'family': family, 'readiness': ready}, known)
         if isinstance(shown.get('host'), dict) and isinstance(shown['host'].get('ebpf'), dict):
-            _restore_bpftrace_facts(shown['host']['ebpf'], report['ebpf'])
+            _restore_bpftrace_facts(shown['host']['ebpf'], report['ebpf'], known)
         _restore_host_family_facts(shown.get('family'), family)
-        _restore_readiness_facts(shown.get('readiness'), ready)
+        _restore_readiness_facts(shown.get('readiness'), ready, known)
         return shown
     except (remote_actions.RemoteActionRefusal, ValueError, ConnectorError) as exc:
         _reraise_redacted(exc, known)
@@ -755,7 +789,9 @@ def plan(payload, workspace):
             known.append(secret)
         with _plan_session(workspace, target) as remote, \
                 _sql(workspace, target, secrets_out=known, extra_secrets=known) as conn:
-            ready = _readiness(workspace, target, remote, conn, secret, known)
+            # Internal facts: every refusal below is redacted on the way out
+            # (_reraise_redacted) and the plan view carries no host version text.
+            ready = _readiness(workspace, target, remote, conn, secret, known, shown=False)
         if ready['state'] != 'ready':
             _refuse(ready['reason'], ready['state'])
         entry = next((e for e in ready['catalog'] if e['id'] == payload['catalog_id']), None)

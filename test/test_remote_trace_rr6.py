@@ -1,0 +1,158 @@
+"""RR6 abuse-case tests: the re-review of the pid-file refresh, readiness
+facts and one-pass redaction (findings 1, 3, 4, 6 and 7)."""
+import unittest
+from unittest import mock
+
+from myflames import dbops, galera_host, host_metrics, remote_actions, remote_service, remote_trace
+from myflames.connector import ConnectorError
+from test_remote_trace import TraceHarness
+import test_redaction_rr5
+import test_remote_trace_secfix
+from test_remote_trace_secfix5_out import _galera_style_result, _stack_map
+
+
+def _strings(value):
+    """Every string inside a JSON-like value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            for text in _strings(key):
+                yield text
+            for text in _strings(item):
+                yield text
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            for text in _strings(item):
+                yield text
+
+
+class EscapedSpellingUnitTests(unittest.TestCase):
+    def test_finding1_backslash_escaped_double_quote_is_a_secret_spelling(self):
+        secret = 'pass"word'
+        escaped = 'pass\\"word'
+        self.assertIn(escaped, dbops.secret_variants(secret))
+        for out in (remote_actions._redact_text('warning: %s end' % escaped, secret),
+                    remote_service._safe('warning: %s end' % escaped, secret),
+                    dbops.redact('warning: %s end' % escaped, secret)):
+            self.assertEqual(out, 'warning: [redacted] end')
+
+    def test_finding3_escaping_a_control_character_cannot_spell_the_secret(self):
+        # The password holds the six characters \u0001; the host text holds
+        # the control character U+0001, which terminal_text escapes into them.
+        secret = 'db1\\u0001evil'
+        for out in (remote_actions._redact_text('host db1\x01evil', secret),
+                    remote_service._safe('host db1\x01evil', secret),
+                    remote_actions._compile_redactor(secret)('host db1\x01evil')):
+            self.assertEqual(out, 'host [redacted]')
+        self.assertEqual(remote_service._safe('db1\x01evil', secret), '[redacted]')
+
+
+class EscapedSpellingRecordingTests(TraceHarness):
+    _configure = test_redaction_rr5.RedactionRR5EndToEndTests._configure
+    _run_real = test_redaction_rr5.RedactionRR5EndToEndTests._run_real
+
+    def test_finding1_recording_note_hides_the_escaped_spelling(self):
+        secret = 'pass"word'
+        self._configure('ssh-rr6-secret', secret)
+        raw = (_stack_map(('104,mysqld,\n\t0x10 work (/app/bin)\n,', 3))
+               + '\nWARNING: value pass\\"word was quoted\n')
+        done = self._run_real(_galera_style_result(raw, 'ssh-rr6-secret', outcome='ok'))
+        self.assertEqual(done['state'], 'done', done)
+        saved = remote_trace.save({'recording_id': done['recording_id']}, self.workspace)
+        for blob in (done, saved, self.store.audit_records()):
+            for text in _strings(blob):
+                self.assertNotIn('pass\\"word', text)
+                self.assertNotIn('pass"word', text)
+        self.assertTrue(any('[redacted]' in text for text in _strings(done)))
+
+
+class ReadinessVersionSecretTests(TraceHarness):
+    _host_read = test_remote_trace_secfix.RemoteTraceSecfixTests._host_read
+
+    def setUp(self):
+        super().setUp()
+        self.metrics.BPFTRACE_PATHS = host_metrics.BPFTRACE_PATHS
+        self.secret = '123.456.789'
+        self.ebpf['bpftrace']['version'] = self.secret
+
+    def _assert_hidden(self, value):
+        for text in _strings(value):
+            self.assertNotIn(self.secret, text)
+
+    def test_finding4_a_password_equal_to_the_version_never_comes_back(self):
+        conn = dict(self._conn_dict(), password=self.secret)
+        with mock.patch.object(remote_trace, '_prove',
+                               return_value={'status': 'proved', 'pid': 104, 'start_time': 333}):
+            shown = remote_trace.readiness({'connection': conn}, self.workspace)
+        self._assert_hidden(shown)
+        self.assertEqual(shown['ebpf']['bpftrace']['version'], '[redacted]')
+        # The capability keeps the validated version internally.
+        stored = remote_trace._registry(self.workspace)['proofs'][self.profile['id']]['ebpf']
+        self.assertEqual(stored['bpftrace']['version'], self.secret)
+
+    def test_finding4_host_reads_hide_it_too(self):
+        original = self._conn_dict
+        self._conn_dict = lambda *args, **kwargs: original(*args, password=self.secret, **kwargs)
+        self._assert_hidden(self._host_read(open_session=True))
+        with mock.patch.object(galera_host, 'run', side_effect=AssertionError('SSH sign-in forbidden')):
+            self._assert_hidden(self._host_read(open_session=False))
+
+
+class PidFileRefreshRR6Tests(TraceHarness):
+    _host_read = test_remote_trace_secfix.RemoteTraceSecfixTests._host_read
+
+    def setUp(self):
+        super().setUp()
+        self.small_reads = []
+        original = self.read_small
+
+        def recording_read_small(path, limit=65536):
+            self.small_reads.append(path)
+            return original(path, limit)
+        self.remote.read_small = recording_read_small
+        self.default_sql['identity'][0][3] = '11.4.5-MariaDB'
+        self.default_sql['main_pid'] = ConnectorError('performance_schema unavailable')
+        self.pid_file = self.default_sql['identity'][0][0]
+
+    def _refresh(self):
+        with mock.patch.object(galera_host, 'run', side_effect=AssertionError('SSH sign-in forbidden')):
+            return self._host_read(open_session=False)
+
+    def test_finding6_another_pid_file_value_needs_a_new_check(self):
+        self._host_read(open_session=True)
+        self.small_reads.clear()
+        self.default_sql['identity'][0][0] = '/run/other/mysqld.pid'
+        with self.assertRaises(remote_actions.RemoteActionRefusal) as caught:
+            self._refresh()
+        self.assertEqual(caught.exception.code, 'needs_check')
+        self.assertEqual(self.small_reads.count(self.pid_file), 0)
+        self.assertEqual(self.small_reads.count('/run/other/mysqld.pid'), 0)
+
+    def test_finding6_server_start_may_tick_one_second_not_five(self):
+        explicit = self._host_read(open_session=True)
+        uptime = int(self.default_sql['uptime'][0][1])
+        self.default_sql['uptime'] = [['Uptime', str(uptime - 1)]]
+        cached = self._refresh()
+        self.assertEqual(cached['readiness']['checked_at'], explicit['readiness']['checked_at'])
+        self.default_sql['uptime'] = [['Uptime', str(uptime - 5)]]
+        with self.assertRaises(remote_actions.RemoteActionRefusal) as caught:
+            self._refresh()
+        self.assertEqual(caught.exception.code, 'needs_check')
+
+    def test_finding7_one_character_secrets_keep_the_proof_codes(self):
+        original = self._conn_dict
+        for secret in ('i', 'o'):
+            with self.subTest(secret=secret):
+                self._conn_dict = lambda *args, s=secret, **kwargs: original(*args, password=s, **kwargs)
+                explicit = self._host_read(open_session=True)
+                stored = remote_trace._registry(self.workspace)['proofs'][self.profile['id']]['proof']
+                self.assertEqual(stored['pid_source'], 'pid_file')
+                self.assertEqual(stored['status'], 'proved')
+                cached = self._refresh()
+                self.assertEqual(cached['readiness']['checked_at'], explicit['readiness']['checked_at'])
+        self._conn_dict = original
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -6859,7 +6859,8 @@ def secret_variants(password):
     for form in (password, normalized, normalized.replace("\n", "\r\n")):
         variants.update((form, form.replace("'", "''"),
                          form.replace("\\", "\\\\").replace("'", "\\'"),
-                         form.replace('"', '""')))
+                         form.replace('"', '""'),
+                         form.replace("\\", "\\\\").replace('"', '\\"')))
     return variants
 
 

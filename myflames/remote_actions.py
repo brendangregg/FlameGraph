@@ -255,7 +255,14 @@ def _redact_with_variants(text, variants, truncated=False):
     for variant in variants:
         if variant in value:
             value = value.replace(variant, dbops.REDACTED)
-    return terminal_text(dbops.redact(value))
+    value = terminal_text(dbops.redact(value))
+    # Escaping a control character (U+0001 becomes the six characters
+    # \u0001) or a generic replacement can spell a secret that the raw text
+    # did not hold, so the literal pass runs once more on the shown text.
+    for variant in variants:
+        if variant in value:
+            value = value.replace(variant, dbops.REDACTED)
+    return value
 
 
 def _compile_redactor(*secrets_to_hide):

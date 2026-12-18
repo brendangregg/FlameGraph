@@ -104,7 +104,10 @@ class ReadinessFactsTests(TraceHarness):
             target = remote_trace._target(self.workspace, self._conn_dict())
             with mock.patch.object(remote_trace, '_prove', return_value={'status': 'proved', 'pid': 104, 'start_time': 333}):
                 ready = remote_trace._readiness(self.workspace, target, self.remote, None, '1')
-            self.assertEqual(ready['ebpf']['bpftrace']['version'], '0.21.0')
+            # RR6 finding 4: the shown version is host text, so a secret in it
+            # stays redacted; the capability (catalog, planned argv) keeps the
+            # validated version internally.
+            self.assertEqual(ready['ebpf']['bpftrace']['version'], '0.2[redacted].0')
             self.assertEqual(ready['ebpf']['bpftrace']['path'], PATH)
             self.assertEqual(ready['ebpf']['bpftrace']['detail'], 'private [redacted] marker')
             self.assertTrue(any(entry['enabled'] for entry in ready['catalog']))
@@ -122,5 +125,6 @@ class ReadinessFactsTests(TraceHarness):
         with mock.patch.object(remote_trace, '_prove', return_value={'status': 'proved', 'pid': 104, 'start_time': 333}):
             shown = remote_trace.readiness({'connection': conn}, self.workspace)
         self.assertEqual(shown['state'], 'ready')
-        self.assertEqual(shown['ebpf']['bpftrace']['version'], '0.21.0')
+        self.assertTrue(any(entry['enabled'] for entry in shown['catalog']))
+        self.assertEqual(shown['ebpf']['bpftrace']['version'], '0.2[redacted].0')
         self.assertEqual(shown['ebpf']['bpftrace']['detail'], 'private [redacted] marker')
