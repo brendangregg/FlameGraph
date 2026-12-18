@@ -246,7 +246,7 @@ def _layout(root):
     return nodes, edges, layout["width"], layout["height"]
 
 
-def _details(node, evidence=None):
+def _details(node, evidence=None, engine=None):
     """Details text of one operator (tooltip, details strip, search text).
 
     A misestimated operator adds the parser's row-estimate line; *evidence*
@@ -265,7 +265,7 @@ def _details(node, evidence=None):
         ("Row estimate", miss.get("text") if miss else None),
         ("Actual loops", d.get("actual_loops")),
         ("Actual first row (ms / loop)", d.get("actual_first_row_ms")),
-        ("Actual last row (ms / loop)", d.get("actual_last_row_ms")),
+        ("CPU time (ms, summed over threads)" if engine == "duckdb" else "Actual last row (ms / loop)", d.get("actual_last_row_ms")),
         ("Total across loops (ms)", node.get("total_time") if measured else None),
         ("Self time across loops (ms)", node.get("self_time") if measured else None),
         ("Estimated optimizer cost", d.get("estimated_total_cost")),
@@ -287,6 +287,8 @@ def _details(node, evidence=None):
 def render_workbench(root, width=1200, title="MySQL Query Plan", unit_display="ms",
                      analysis=None, teach_index_by_folded=None):
     """Produce portable interactive SVG using Workbench 26.7 visual conventions."""
+    if isinstance(root, dict) and root.get("engine") == "duckdb" and title == "MySQL Query Plan":
+        title = "DuckDB Query Plan"
     width = max(720, int(width or 1200))
     nodes, edges, graph_w, graph_h = _layout(root)
     # Add a synthetic output terminal; it is not another measured operator.
@@ -346,7 +348,7 @@ def render_workbench(root, width=1200, title="MySQL Query Plan", unit_display="m
         is_join = kind in ("nested_loop", "hash", "bka")
         label = node.get("short_label") or "Unknown operator"
         miss = _misestimate(d)
-        detail = _details(node, evidence_by_table.get(miss["table"]) if miss else None)
+        detail = _details(node, evidence_by_table.get(miss["table"]) if miss else None, root.get("engine"))
         # The marker is drawn, so its words are in the accessible name too.
         name = label + ", " + miss["label"] if miss else label
         mark_w = mark_width(miss["label"]) if miss else 0

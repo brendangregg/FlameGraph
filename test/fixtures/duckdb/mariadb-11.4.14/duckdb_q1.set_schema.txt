@@ -1,0 +1,55 @@
+run_in_duckdb('SET schema=''duck_lab''; EXPLAIN (FORMAT JSON) SELECT kind, COUNT(*) FROM events GROUP BY kind')
+explain_key	explain_value	
+VARCHAR	VARCHAR	
+[ Rows: 1]
+physical_plan	[
+    {
+        "name": "PROJECTION",
+        "children": [
+            {
+                "name": "HASH_GROUP_BY",
+                "children": [
+                    {
+                        "name": "PROJECTION",
+                        "children": [
+                            {
+                                "name": "SEQ_SCAN",
+                                "children": [],
+                                "extra_info": {
+                                    "Table": "__duckdb.duck_lab.events",
+                                    "Type": "Sequential Scan",
+                                    "Projections": "kind",
+                                    "Estimated Cardinality": "200000"
+                                }
+                            }
+                        ],
+                        "extra_info": {
+                            "Projections": [
+                                "kind",
+                                "kind"
+                            ],
+                            "Estimated Cardinality": "200000"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Groups": "#0",
+                    "Aggregates": [
+                        "__collated_group",
+                        "count_star()"
+                    ],
+                    "Estimated Cardinality": "100000"
+                }
+            }
+        ],
+        "extra_info": {
+            "Projections": [
+                "kind",
+                "count_star()"
+            ],
+            "Estimated Cardinality": "100000"
+        }
+    }
+]
+
+

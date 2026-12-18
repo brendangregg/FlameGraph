@@ -66,6 +66,53 @@ def _human_bytes(n):
     return "{:.1f} TB".format(n)
 
 
+def _is_duckdb_table(entry):
+    """True when a parsed schema entry (or a stats row) is a DuckDB table.
+
+    MariaDB (ha_duckdb) and AliSQL both print ``ENGINE=DUCKDB``; the spelling
+    is compared case-insensitively. The server runs the queries that read such
+    a table inside DuckDB and cannot use an index on it, so InnoDB advice
+    does not apply.
+    """
+    if not isinstance(entry, dict):
+        return False
+    engine = entry.get("engine")
+    return isinstance(engine, str) and engine.strip().upper() == "DUCKDB"
+
+
+def _named_keys(mapping, table):
+    """Keys of a ``{fq or bare name: value}`` map that can name *table*.
+
+    An exact key wins. A bare *table* matches every ``schema.table`` key with
+    that name; a qualified *table* also matches a bare key of the same name.
+    """
+    if not mapping or not isinstance(table, str) or not table:
+        return []
+    if table in mapping:
+        return [table]
+    if "." in table:
+        bare = table.rsplit(".", 1)[-1]
+        return [key for key in mapping if key == bare]
+    return [key for key in mapping if isinstance(key, str) and key.endswith("." + table)]
+
+
+def _duckdb_named(table, schema, stats=None):
+    """True when *table* is a DuckDB table: at least one schema or stats entry
+    that can name it reports an engine, and every such entry is DuckDB. A bare
+    name shared by a DuckDB table and a table of another engine (two schemas)
+    is not treated as DuckDB, so InnoDB advice for the other table is kept."""
+    entries = [(schema or {})[key] for key in _named_keys(schema, table)]
+    entries += [(stats or {})[key] for key in _named_keys(stats, table)]
+    engines = [entry for entry in entries if isinstance(entry, dict) and entry.get("engine")]
+    return bool(engines) and all(_is_duckdb_table(entry) for entry in engines)
+
+
+#: Added to the plan's suggestions when its index suggestions were dropped.
+DUCKDB_INDEX_SENTENCE = (
+    "No index suggestions for DuckDB tables: the server cannot use indexes on them."
+)
+
+
 # ---------------------------------------------------------------------------
 # Rules
 # ---------------------------------------------------------------------------
@@ -92,9 +139,11 @@ def _rule_buffer_pool_vs_data_size(analysis, schema, stats, variables):
     bp = _to_int(variables.get("innodb_buffer_pool_size"))
     if bp <= 0:
         return (None, None)
+    # DuckDB data is not in the buffer pool; its reported sizes mean nothing.
     total = sum(
         _to_int(s.get("data_length")) + _to_int(s.get("index_length"))
-        for s in stats.values()
+        for key, s in stats.items()
+        if not _duckdb_named(key, schema, stats)
     )
     severity = buffer_pool_coverage(bp, total)
     if severity is None:
@@ -442,10 +491,14 @@ def _rule_missing_indexes(analysis, schema, stats, variables):
         cols = tuple((hint.get("columns") or [])[:3])
         if not table or not cols:
             continue
-        # schema keys are either ``table`` or ``schema.table`` — match both.
+        if _duckdb_named(table, schema, stats):
+            continue
+        # schema keys are either ``table`` or ``schema.table``; skip DuckDB
+        # entries so a shared bare name is judged against the InnoDB table.
         parsed = None
-        for key, p in schema.items():
-            if key == table or key.endswith("." + table):
+        for key in _named_keys(schema, table):
+            p = schema[key]
+            if isinstance(p, dict) and p and not _is_duckdb_table(p) and not _duckdb_named(key, schema, stats):
                 parsed = p
                 break
         if not parsed:
@@ -472,6 +525,15 @@ def _rule_engine_innodb(analysis, schema, stats, variables):
         return []
     out = []
     for name, parsed in schema.items():
+        if _is_duckdb_table(parsed):
+            out.append((
+                "DUCKDB_TABLE", "low",
+                "Table {} uses the DuckDB storage engine: queries that read "
+                "it normally run inside DuckDB, and InnoDB advice (buffer "
+                "pool, row locks, indexes) does not apply to it.".format(name),
+                "",
+            ))
+            continue
         engine = (parsed.get("engine") or "").upper()
         if engine and engine not in ("INNODB", "ARIA"):
             out.append((
@@ -668,9 +730,10 @@ def _captured_base_tables(capture):
     return {name: keys[0] for name, keys in names.items() if len(keys) == 1 and keys[0]}
 
 
-def _stale_entries(analysis, freshness, capture=None):
+def _stale_entries(analysis, freshness, capture=None, schema_map=None, stats_map=None):
     """``[(plan table, fq table, entry), ...]`` for each misestimated table
-    with a freshness entry, in misestimate order (worst first)."""
+    with a freshness entry, in misestimate order (worst first). A DuckDB
+    table (per *schema_map* or *stats_map*) has no InnoDB statistics and is skipped."""
     out = []
     base_tables = _captured_base_tables(capture)
     for miss in (analysis or {}).get("misestimates") or []:
@@ -686,7 +749,7 @@ def _stale_entries(analysis, freshness, capture=None):
         key = (table if qualified
                else base_tables.get(table))
         entry = (freshness or {}).get(key)
-        if entry and isinstance(entry, dict):
+        if entry and isinstance(entry, dict) and not _duckdb_named(key, schema_map, stats_map):
             out.append((table, key, entry))
     return out
 
@@ -705,7 +768,7 @@ def _rule_stale_statistics(analysis, schema, stats, variables, context):
         return []
     out = []
     seen = set()
-    for _table, key, entry in _stale_entries(analysis, freshness, context.get("capture")):
+    for _table, key, entry in _stale_entries(analysis, freshness, context.get("capture"), schema, stats):
         if key in seen:
             continue
         seen.add(key)
@@ -715,7 +778,7 @@ def _rule_stale_statistics(analysis, schema, stats, variables, context):
     return out
 
 
-def statistics_evidence(analysis, freshness, capture=None):
+def statistics_evidence(analysis, freshness, capture=None, schema=None, stats=None):
     """The STALE_STATS evidence per misestimated table, for the plan views.
 
     ``{plan table identity: {table, last_update, n_rows, histograms, text,
@@ -729,7 +792,7 @@ def statistics_evidence(analysis, freshness, capture=None):
     engines (ha_innobase::analyze calls info_low with the ANALYZE flag).
     """
     out = {}
-    for table, key, entry in _stale_entries(analysis, freshness or {}, capture):
+    for table, key, entry in _stale_entries(analysis, freshness or {}, capture, schema, stats):
         if table in out:
             continue
         histograms = entry.get("histograms") if isinstance(entry.get("histograms"), list) else []
@@ -853,6 +916,9 @@ def _rule_redundant_indexes(analysis, schema, stats, variables, context):
         # table's default HASH index would look like BTREE here.
         if (parsed.get("engine") or "").upper() in ("MEMORY", "HEAP"):
             continue
+        # The server cannot use an index on a DuckDB table (index_flags is 0).
+        if _is_duckdb_table(parsed):
+            continue
         for index, other, reason in find_redundant_indexes(parsed.get("indexes") or []):
             table = _qualified(fq)
             out.append((
@@ -873,7 +939,11 @@ def _rule_redundant_indexes(analysis, schema, stats, variables, context):
     for hint in analysis.get("index_suggestions") or []:
         key, parsed = _lookup(schema, hint.get("table") or "")
         cols = tuple(c.lower() for c in hint.get("columns") or [])
-        if not parsed or len(cols) < 2:
+        # DROP INDEX advice names one table: a bare name shared by tables in
+        # two schemas has no single target, and DuckDB tables get none.
+        if (not parsed or len(cols) < 2 or _is_duckdb_table(parsed)
+                or len(_named_keys(schema, hint.get("table") or "")) > 1
+                or _duckdb_named(hint.get("table") or "", schema, stats)):
             continue
         for index, sig in ((i, _index_signature(i)) for i in parsed.get("indexes") or []):
             if not sig or (index.get("kind") or "").upper() not in _DROPPABLE_KINDS:
@@ -1041,6 +1111,20 @@ def advise(analysis, schema=None, stats=None, variables=None, freshness=None, ca
     suggestions = []
     findings = []
     context = {"freshness": freshness or {}, "capture": capture or {}}
+    # The server cannot use an index on a DuckDB table: drop the plan's index
+    # suggestions (and their CREATE INDEX text) for those tables.
+    if analysis is not None and (schema or stats) and analysis.get("index_suggestions"):
+        kept = []
+        for hint in analysis["index_suggestions"]:
+            if _duckdb_named(hint.get("table") or "", schema, stats):
+                continue
+            kept.append(hint)
+        if len(kept) != len(analysis["index_suggestions"]):
+            analysis["index_suggestions"] = kept
+            plan_suggestions = list(analysis.get("suggestions") or [])
+            if DUCKDB_INDEX_SENTENCE not in plan_suggestions:
+                plan_suggestions.append(DUCKDB_INDEX_SENTENCE)
+            analysis["suggestions"] = plan_suggestions
     results = [rule(analysis, schema, stats, variables) for rule in _RULES]
     results += [rule(analysis, schema, stats, variables, context) for rule in _CONTEXT_RULES]
     # Sort merge passes the capture measured restate the plan's sort warning
@@ -1080,7 +1164,8 @@ def advise(analysis, schema=None, stats=None, variables=None, freshness=None, ca
     analysis["environment_findings"] = findings
     # The same freshness facts per misestimated table, for the plan views'
     # markers, tooltips and the workspace inspector (chart_data).
-    analysis["statistics_evidence"] = statistics_evidence(analysis, context["freshness"], context["capture"])
+    analysis["statistics_evidence"] = statistics_evidence(analysis, context["freshness"], context["capture"],
+                                                      schema, stats)
     analysis["collected_variables"] = dict(variables or {})
     analysis["collected_schema"] = dict(schema or {})
     analysis["collected_stats"] = dict(stats or {})

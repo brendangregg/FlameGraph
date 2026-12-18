@@ -8,7 +8,7 @@ from unittest import mock
 from myflames import extensions, health, locks, param_compare, readiness, schema_versions, watch
 from myflames.perf_common import Server
 from myflames.connector import MySQLConnection
-from _perf_replay import ReplayConn, batch, expanded_preflight_sql
+from _perf_replay import HEALTH_DUCKDB_VARIABLES, ReplayConn, batch, expanded_preflight_sql
 from test_health import FakeConn, FakeTime, IdentityHealthConn, fixture
 from test_extensions import collect
 from test_watch import _watch_conn
@@ -19,11 +19,13 @@ from test_vsql_fix2_fx8a import SchemaReplayConnection
 
 class HealthCodebase(unittest.TestCase):
     def test_shared_replay_alias_accepts_only_the_exact_old_health_request(self):
-        names = tuple(name for name in health.VARIABLES if name != "villagesql_server_version")
+        excluded = ("villagesql_server_version",) + HEALTH_DUCKDB_VARIABLES
+        names = tuple(name for name in health.VARIABLES if name not in excluded)
         original = health.HEALTH_TAG + ("SHOW GLOBAL VARIABLES WHERE Variable_name IN (%s)"
                                      % ", ".join("'%s'" % name for name in names))
         response = "version\t8.4.11\nversion_comment\tSource distribution\n"
         expanded = original[:-1] + ", 'villagesql_server_version')"
+        current = expanded[:-1] + ", " + ", ".join("'%s'" % name for name in HEALTH_DUCKDB_VARIABLES) + ")"
         self.assertEqual(expanded_preflight_sql(original, response), expanded)
         for sql, text in ((original.replace("health*/", "other*/"), response),
                           (original.replace("'version', ", ""), response),
@@ -32,8 +34,10 @@ class HealthCodebase(unittest.TestCase):
             with self.subTest(sql=sql, response=text):
                 self.assertEqual(expanded_preflight_sql(sql, text), sql)
         conn = ReplayConn([[original, response]])
-        self.assertEqual(conn.run(expanded), response)
-        self.assertEqual(conn.seen, {original: 1, expanded: 1})
+        self.assertEqual(conn.run(current), response)
+        self.assertEqual(conn.seen, {original: 1, current: 1})
+        with self.assertRaisesRegex(AssertionError, "unexpected SQL"):
+            conn.run(original.replace("'version', ", ""))
 
     def test_codebase_comes_from_existing_variables_read(self):
         for base in ("mysql", "percona"):
@@ -82,7 +86,8 @@ class HealthCodebase(unittest.TestCase):
                     "'binlog_cache_size', 'binlog_stmt_cache_size', 'open_files_limit', 'sort_buffer_size', "
                     "'tmp_table_size', 'max_heap_table_size', 'temptable_max_ram', 'tmp_memory_table_size', "
                     "'tmp_disk_table_size')")
-        expanded = original[:-1] + ", 'villagesql_server_version')"
+        expanded = (original[:-1] + ", 'villagesql_server_version', "
+                    + ", ".join("'%s'" % name for name in HEALTH_DUCKDB_VARIABLES) + ")")
         status_sql = health.HEALTH_TAG + "SHOW GLOBAL STATUS"
         for name in ("mysql-5.7", "mysql-8.4", "mysql-9.7", "mysql-26.7", "percona-8.0", "percona-8.4",
                      "mariadb-11.4", "mariadb-13.0", "readyset-synthetic"):
@@ -102,8 +107,7 @@ class HealthCodebase(unittest.TestCase):
                 calls.extend([status_sql, batch(sample["status"].items())] for sample in data["samples"])
                 clock = FakeTime()
                 conn = ReplayConn(calls, clock=clock)
-                conn.aliases[expanded] = original
-                conn.answers[expanded] = conn.answers[original]
+                self.assertEqual(conn.aliases, {expanded: original})
                 report = health.health_report(conn, 1, sleep=clock.sleep, clock=clock.monotonic)
                 self.assertEqual([sql for sql, _ in conn.calls], expected + [status_sql, status_sql])
                 self.assertNotIn("server_base", report)

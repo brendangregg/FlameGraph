@@ -1,0 +1,228 @@
+{
+  "io": {
+    "total_bytes_read": 0,
+    "total_bytes_written": 0,
+    "total_read_operations": 0,
+    "total_read_time": 0.0,
+    "total_write_operations": 0,
+    "total_write_time": 0.0
+  },
+  "operator": [
+    {
+      "extra_info": {},
+      "intermediate_rows": 0,
+      "intermediate_size_bytes": 0,
+      "name": "RESULT_COLLECTOR",
+      "timing": 0.0,
+      "type": "RESULT_COLLECTOR",
+      "children": [
+        {
+          "extra_info": {},
+          "intermediate_rows": 0,
+          "intermediate_size_bytes": 0,
+          "name": "EXPLAIN_ANALYZE",
+          "timing": 1.25e-07,
+          "type": "EXPLAIN_ANALYZE",
+          "children": [
+            {
+              "extra_info": {
+                "Projections": [
+                  "CAST(#0 AS INTEGER)",
+                  "#1",
+                  "#2"
+                ],
+                "Estimated Cardinality": "223"
+              },
+              "intermediate_rows": 200,
+              "intermediate_size_bytes": 4000,
+              "name": "PROJECTION",
+              "timing": 1.75e-06,
+              "type": "PROJECTION",
+              "children": [
+                {
+                  "extra_info": {
+                    "Groups": "#0",
+                    "Aggregates": [
+                      "count_star()",
+                      "sum(#1)"
+                    ],
+                    "Estimated Cardinality": "223"
+                  },
+                  "intermediate_rows": 200,
+                  "intermediate_size_bytes": 3400,
+                  "name": "PERFECT_HASH_GROUP_BY",
+                  "timing": 0.0074348460000000244,
+                  "type": "PERFECT_HASH_GROUP_BY",
+                  "children": [
+                    {
+                      "extra_info": {
+                        "Projections": [
+                          "product",
+                          "value"
+                        ],
+                        "Estimated Cardinality": "1511487"
+                      },
+                      "intermediate_rows": 2000000,
+                      "intermediate_size_bytes": 18000000,
+                      "name": "PROJECTION",
+                      "timing": 6.350999999999994e-05,
+                      "type": "PROJECTION",
+                      "children": [
+                        {
+                          "extra_info": {
+                            "Projections": [
+                              "#0",
+                              "CAST(#1 AS UTINYINT)"
+                            ],
+                            "Estimated Cardinality": "1511487"
+                          },
+                          "intermediate_rows": 2000000,
+                          "intermediate_size_bytes": 18000000,
+                          "name": "PROJECTION",
+                          "timing": 0.00035633400000000014,
+                          "type": "PROJECTION",
+                          "children": [
+                            {
+                              "extra_info": {
+                                "Join Type": "INNER",
+                                "Conditions": "customer_id = customer_id",
+                                "Estimated Cardinality": "1511487"
+                              },
+                              "intermediate_rows": 2000000,
+                              "intermediate_size_bytes": 24000000,
+                              "name": "HASH_JOIN",
+                              "timing": 0.008116572999999998,
+                              "type": "HASH_JOIN",
+                              "children": [
+                                {
+                                  "extra_info": {
+                                    "Table": "__duckdb.duck_lab.events",
+                                    "Type": "Sequential Scan",
+                                    "Projections": [
+                                      "customer_id",
+                                      "value"
+                                    ],
+                                    "Dynamic Filters": "optional: customer_id IN PRF(customer_id)",
+                                    "Estimated Cardinality": "200000"
+                                  },
+                                  "intermediate_rows": 200000,
+                                  "intermediate_size_bytes": 2400000,
+                                  "name": "SEQ_SCAN",
+                                  "row_groups_scanned": 2,
+                                  "rows_scanned": 200000,
+                                  "timing": 0.0004057909999999999,
+                                  "total_row_groups_to_scan": 2,
+                                  "type": "TABLE_SCAN"
+                                },
+                                {
+                                  "extra_info": {
+                                    "Table": "__duckdb.duck_lab.sales_fact",
+                                    "Type": "Sequential Scan",
+                                    "Projections": [
+                                      "customer_id",
+                                      "product"
+                                    ],
+                                    "Estimated Cardinality": "50000"
+                                  },
+                                  "intermediate_rows": 50000,
+                                  "intermediate_size_bytes": 400000,
+                                  "name": "SEQ_SCAN",
+                                  "row_groups_scanned": 1,
+                                  "rows_scanned": 50000,
+                                  "timing": 0.00016812400000000002,
+                                  "total_row_groups_to_scan": 1,
+                                  "type": "TABLE_SCAN"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "optimizer": {
+    "aggregate_function_rewriter": 7.166e-06,
+    "aggregate_reuse": 6.333e-06,
+    "build_side_probe_side": 1.025e-05,
+    "column_lifetime": 5.625e-06,
+    "common_aggregate": 1.583e-06,
+    "common_subexpressions": 1.875e-06,
+    "common_subplan": 8.15e-05,
+    "cte_filter_pusher": 8.33e-07,
+    "cte_inlining": 1.084e-06,
+    "deliminator": 1.625e-06,
+    "duplicate_groups": 2.666e-06,
+    "empty_result_pullup": 7.5e-07,
+    "expression_rewriter": 1e-05,
+    "extension": 3.459e-06,
+    "filter_pullup": 1.625e-06,
+    "filter_pushdown": 4.3e-05,
+    "grouping_sets": 5e-07,
+    "in_clause": 7.91e-07,
+    "join_elimination": 7.958e-06,
+    "join_filter_pushdown": 9.7375e-05,
+    "join_order": 0.000129125,
+    "late_materialization": 1.125e-06,
+    "limit_pushdown": 7.91e-07,
+    "outer_join_simplification": 3.959e-06,
+    "partial_aggregate_pushdown": 2.8041e-05,
+    "partitioned_execution": 1.25e-06,
+    "projection_placement": 1.2417e-05,
+    "projection_pullup": 2.833e-06,
+    "redundant_order_keys": 4.667e-06,
+    "regex_range": 6.25e-07,
+    "reorder_filter": 1.083e-06,
+    "row_group_pruner": 7.5e-07,
+    "row_number_rewriter": 8.75e-07,
+    "sampling_pushdown": 4.58e-07,
+    "scalar_fn_pushdown": 5e-07,
+    "self_join_aggregate": 1.75e-06,
+    "statistics_propagation": 0.000286167,
+    "top_n": 5.42e-07,
+    "top_n_window_elimination": 3.708e-06,
+    "total_time": 0.000842125,
+    "type_pushdown": 1.042e-06,
+    "unnest_rewriter": 1.542e-06,
+    "unused_columns": 1.1833e-05,
+    "window_self_join": 9.58e-07
+  },
+  "parser": {
+    "total_time": 0.000233041
+  },
+  "physical_planner": {
+    "column_binding": 4.875e-06,
+    "create_plan": 0.000142666,
+    "resolve_types": 5e-07,
+    "total_time": 0.000164958
+  },
+  "planner": {
+    "binding_time": 0.000335709,
+    "total_time": 0.000414209
+  },
+  "query": {
+    "cpu_time": 0.016547053000000023,
+    "sql": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS total FROM \"duck_lab\".\"events\" e JOIN \"duck_lab\".\"sales_fact\" s ON s.customer_id = e.customer_id GROUP BY s.product",
+    "total_intermediate_rows": 6250400,
+    "total_intermediate_size_bytes": 62807400,
+    "total_row_groups_scanned": 3,
+    "total_row_groups_to_scan": 3,
+    "total_rows_scanned": 250000,
+    "total_time": 0.013708334
+  },
+  "system": {
+    "blocked_thread_time": 0.0012350000000000002,
+    "peak_buffer_memory": 9167448,
+    "peak_streaming_buffer_size": 0,
+    "peak_temp_dir_size": 0,
+    "total_bytes_spilled": 0,
+    "total_memory_allocated": 4194304
+  }
+}

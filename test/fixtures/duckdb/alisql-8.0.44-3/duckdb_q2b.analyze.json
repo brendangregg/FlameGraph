@@ -1,0 +1,197 @@
+{
+  "total_bytes_written": 0,
+  "total_bytes_read": 0,
+  "system_peak_temp_dir_size": 0,
+  "system_peak_buffer_memory": 44425216,
+  "rows_returned": 0,
+  "wal_replay_entry_count": 0,
+  "result_set_size": 0,
+  "query_name": "EXPLAIN (ANALYZE, FORMAT JSON) SELECT s.product, COUNT(*) AS n, SUM(e.value) AS total FROM duckdb.duck_lab.events e JOIN duckdb.duck_lab.sales_fact s ON s.customer_id = e.customer_id GROUP BY s.product",
+  "waiting_to_attach_latency": 0.0,
+  "write_to_wal_latency": 0.0,
+  "latency": 0.011777167,
+  "extra_info": {},
+  "total_memory_allocated": 4194304,
+  "cumulative_cardinality": 6250400,
+  "cpu_time": 0.01654391900000001,
+  "commit_local_storage_latency": 0.0,
+  "cumulative_rows_scanned": 250000,
+  "checkpoint_latency": 0.0,
+  "blocked_thread_time": 0.0,
+  "attach_replay_wal_latency": 0.0,
+  "attach_load_storage_latency": 0.0,
+  "children": [
+    {
+      "system_peak_temp_dir_size": 0,
+      "system_peak_buffer_memory": 0,
+      "result_set_size": 0,
+      "operator_timing": 1.25e-07,
+      "operator_name": "EXPLAIN_ANALYZE",
+      "extra_info": {},
+      "cumulative_cardinality": 6250400,
+      "cpu_time": 0.01654391900000001,
+      "operator_rows_scanned": 0,
+      "cumulative_rows_scanned": 250000,
+      "operator_cardinality": 0,
+      "operator_type": "EXPLAIN_ANALYZE",
+      "children": [
+        {
+          "system_peak_temp_dir_size": 0,
+          "system_peak_buffer_memory": 0,
+          "result_set_size": 4000,
+          "operator_timing": 2.125e-06,
+          "operator_name": "PROJECTION",
+          "extra_info": {
+            "Projections": [
+              "__internal_decompress_integral_integer(#0, 1)",
+              "#1",
+              "#2"
+            ],
+            "Estimated Cardinality": "1125"
+          },
+          "cumulative_cardinality": 6250400,
+          "cpu_time": 0.01654379400000001,
+          "operator_rows_scanned": 0,
+          "cumulative_rows_scanned": 250000,
+          "operator_cardinality": 200,
+          "operator_type": "PROJECTION",
+          "children": [
+            {
+              "system_peak_temp_dir_size": 0,
+              "system_peak_buffer_memory": 0,
+              "result_set_size": 3400,
+              "operator_timing": 0.005753826999999995,
+              "operator_name": "PERFECT_HASH_GROUP_BY",
+              "extra_info": {
+                "Groups": "#0",
+                "Aggregates": [
+                  "count_star()",
+                  "sum(#1)"
+                ]
+              },
+              "cumulative_cardinality": 6250200,
+              "cpu_time": 0.016541669000000012,
+              "operator_rows_scanned": 0,
+              "cumulative_rows_scanned": 250000,
+              "operator_cardinality": 200,
+              "operator_type": "PERFECT_HASH_GROUP_BY",
+              "children": [
+                {
+                  "system_peak_temp_dir_size": 0,
+                  "system_peak_buffer_memory": 0,
+                  "result_set_size": 18000000,
+                  "operator_timing": 7.774999999999986e-05,
+                  "operator_name": "PROJECTION",
+                  "extra_info": {
+                    "Projections": [
+                      "product",
+                      "value"
+                    ],
+                    "Estimated Cardinality": "1409244"
+                  },
+                  "cumulative_cardinality": 6250000,
+                  "cpu_time": 0.010787842000000016,
+                  "operator_rows_scanned": 0,
+                  "cumulative_rows_scanned": 250000,
+                  "operator_cardinality": 2000000,
+                  "operator_type": "PROJECTION",
+                  "children": [
+                    {
+                      "system_peak_temp_dir_size": 0,
+                      "system_peak_buffer_memory": 0,
+                      "result_set_size": 18000000,
+                      "operator_timing": 0.00027688100000000204,
+                      "operator_name": "PROJECTION",
+                      "extra_info": {
+                        "Projections": [
+                          "#0",
+                          "__internal_compress_integral_utinyint(#1, 1)"
+                        ],
+                        "Estimated Cardinality": "1409244"
+                      },
+                      "cumulative_cardinality": 4250000,
+                      "cpu_time": 0.010710092000000017,
+                      "operator_rows_scanned": 0,
+                      "cumulative_rows_scanned": 250000,
+                      "operator_cardinality": 2000000,
+                      "operator_type": "PROJECTION",
+                      "children": [
+                        {
+                          "system_peak_temp_dir_size": 0,
+                          "system_peak_buffer_memory": 0,
+                          "result_set_size": 24000000,
+                          "operator_timing": 0.010258088000000014,
+                          "operator_name": "HASH_JOIN",
+                          "extra_info": {
+                            "Join Type": "INNER",
+                            "Conditions": "customer_id = customer_id",
+                            "Estimated Cardinality": "1409244"
+                          },
+                          "cumulative_cardinality": 2250000,
+                          "cpu_time": 0.010433211000000015,
+                          "operator_rows_scanned": 0,
+                          "cumulative_rows_scanned": 250000,
+                          "operator_cardinality": 2000000,
+                          "operator_type": "HASH_JOIN",
+                          "children": [
+                            {
+                              "system_peak_temp_dir_size": 0,
+                              "system_peak_buffer_memory": 0,
+                              "result_set_size": 2400000,
+                              "operator_timing": 0.000137289,
+                              "operator_name": "SEQ_SCAN",
+                              "extra_info": {
+                                "Table": "duckdb.duck_lab.events",
+                                "Type": "Sequential Scan",
+                                "Projections": [
+                                  "customer_id",
+                                  "value"
+                                ],
+                                "Dynamic Filters": "optional: customer_id>=1 AND optional: customer_id<=5000",
+                                "Estimated Cardinality": "200000"
+                              },
+                              "cumulative_cardinality": 200000,
+                              "cpu_time": 0.000137289,
+                              "operator_rows_scanned": 200000,
+                              "cumulative_rows_scanned": 200000,
+                              "operator_cardinality": 200000,
+                              "operator_type": "TABLE_SCAN",
+                              "children": []
+                            },
+                            {
+                              "system_peak_temp_dir_size": 0,
+                              "system_peak_buffer_memory": 0,
+                              "result_set_size": 400000,
+                              "operator_timing": 3.7834000000000004e-05,
+                              "operator_name": "SEQ_SCAN",
+                              "extra_info": {
+                                "Table": "duckdb.duck_lab.sales_fact",
+                                "Type": "Sequential Scan",
+                                "Projections": [
+                                  "customer_id",
+                                  "product"
+                                ],
+                                "Estimated Cardinality": "50000"
+                              },
+                              "cumulative_cardinality": 50000,
+                              "cpu_time": 3.7834000000000004e-05,
+                              "operator_rows_scanned": 50000,
+                              "cumulative_rows_scanned": 50000,
+                              "operator_cardinality": 50000,
+                              "operator_type": "TABLE_SCAN",
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

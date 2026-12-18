@@ -53,7 +53,7 @@ def detect_flavor(version, version_comment=""):
 
 #: Product names by flavor; Percona XtraDB Cluster has its own name.
 PRODUCT_NAMES = {"mysql": "MySQL", "mariadb": "MariaDB", "percona": "Percona Server",
-                 "readyset": "Readyset", "villagesql": "VillageSQL"}
+                 "readyset": "Readyset", "villagesql": "VillageSQL", "alisql": "AliSQL"}
 PXC_PRODUCT = "Percona XtraDB Cluster"
 _VILLAGESQL_CODEBASE = re.compile(
     r"^(mysql|percona)-\d+\.\d+_\d+\.\d+\.\d+"
@@ -69,9 +69,9 @@ def product_identity(version, version_comment="", codebase=None):
     """``{"engine", "flavor", "product"}`` from ``@@version`` and ``@@version_comment``.
 
     engine is ``mysql`` or ``mariadb`` (the rules that apply), flavor is
-    ``mysql``, ``percona``, ``mariadb`` or ``readyset``, and product is the
-    name to show: MySQL, Percona Server, Percona XtraDB Cluster, MariaDB or
-    Readyset. An unknown comment is MySQL, as before.
+    ``mysql``, ``percona``, ``mariadb``, ``readyset``, ``villagesql`` or
+    ``alisql``, and product is the name to show: MySQL, Percona Server,
+    Percona XtraDB Cluster, MariaDB, Readyset, VillageSQL or AliSQL. An unknown comment is MySQL, as before.
     """
     if is_readyset_comment(version_comment):
         return {"engine": "mysql", "flavor": "readyset", "product": PRODUCT_NAMES["readyset"]}
@@ -88,6 +88,9 @@ def product_identity(version, version_comment="", codebase=None):
                 "percona" if not codebase and "percona" in comment else None)
         return {"engine": "mysql", "flavor": "villagesql", "product": PRODUCT_NAMES["villagesql"],
                 "base": base}
+    if _ALISQL_MARK.search(str(version or "")):
+        # AliSQL is MySQL 8.0 with a "-alisql" suffix after the numeric version.
+        return {"engine": "mysql", "flavor": "alisql", "product": PRODUCT_NAMES["alisql"]}
     if "percona xtradb cluster" in comment:
         return {"engine": engine, "flavor": "percona", "product": PXC_PRODUCT}
     if "percona server" in comment:
@@ -95,6 +98,10 @@ def product_identity(version, version_comment="", codebase=None):
     return {"engine": engine, "flavor": "mysql", "product": PRODUCT_NAMES["mysql"]}
 
 
+_ALISQL_MARK = re.compile(r"^\s*\d+\.\d+\.\d+\S*?-alisql(?:-|\s|$)", re.I | re.ASCII)
+_ALISQL_VERSION = re.compile(
+    r"^\s*(\d{1,3}\.\d{1,3}\.\d{1,3}(?:-\d{1,6})?)-alisql(?:-[0-9A-Za-z.]{1,40})?\s*$",
+    re.I | re.ASCII)
 _PERCONA_RELEASE = re.compile(r"^\s*\d+\.\d+\.\d+-\d+(?:\.\d+)?\s*$")
 # Capture only a bounded prerelease; consume oversized labels without keeping
 # them so a valid release remains identifiable without a truncated label.
@@ -115,6 +122,15 @@ def villagesql_version(version):
     if prerelease and len(release) + 1 + len(prerelease) <= 48:
         return "%s-%s" % (release, prerelease)
     return release
+
+
+def alisql_version(version):
+    """AliSQL release ("8.0.44-3" for "8.0.44-3-alisql-dev"); None when the shape is not recognized."""
+    text = str(version or "")
+    if len(text) > 96:
+        return None
+    match = _ALISQL_VERSION.match(text)
+    return match.group(1) if match else None
 
 
 def base_version(version):
@@ -153,6 +169,8 @@ def product_name(report):
         return product
     if report.get("flavor") == "villagesql" or villagesql_version(report.get("server_version")):
         return PRODUCT_NAMES["villagesql"]
+    if report.get("flavor") == "alisql" or alisql_version(report.get("server_version")):
+        return PRODUCT_NAMES["alisql"]
     return "MariaDB" if report.get("engine") == "mariadb" else "MySQL"
 
 
@@ -166,6 +184,8 @@ def server_label(report, version_key="server_version"):
         base = report.get("server_base")
         label = PRODUCT_NAMES.get(base) if base in ("mysql", "percona") else None
         return "VillageSQL %s (%s)" % (release or "?", "%s %s" % (label, upstream) if label else upstream)
+    if product_name(report) == PRODUCT_NAMES["alisql"]:
+        return "AliSQL %s" % (alisql_version(version) or "?")
     return "%s %s" % (product_name(report), report.get(version_key) or "?")
 
 
@@ -296,10 +316,59 @@ def unsupported_version_note(version, version_comment=""):
         return None
     name = "MariaDB" if engine == "mariadb" else "MySQL"
     floor = SUPPORTED_MINIMUM[engine]
-    if identity["flavor"] in ("percona", "villagesql"):
+    if identity["flavor"] in ("percona", "villagesql", "alisql"):
         # Percona Server follows MySQL's floor; its release number is part of the version.
         return ("myflames supports MySQL %d.%d or later, including %s %d.%d; this server is %s %s, so "
                 "some results may be missing or wrong." % (floor[0], floor[1], identity["product"], floor[0],
                                                             floor[1], identity["product"], text.strip()))
     return ("myflames supports %s %d.%d or later; this server is %s %s, so some results "
             "may be missing or wrong." % (name, floor[0], floor[1], name, text.strip().split("-")[0]))
+
+
+def duckdb_route(identity):
+    """How a server can run DuckDB: ``mariadb-plugin`` (ha_duckdb), ``alisql`` (duckdb_mode) or None."""
+    identity = identity or {}
+    if identity.get("engine") == "mariadb":
+        return "mariadb-plugin"
+    if identity.get("flavor") == "alisql":
+        return "alisql"
+    return None
+
+
+_DUCKDB_VERSION = re.compile(r"^v?(\d+\.\d+\.\d+)$", re.ASCII)
+
+
+def duckdb_facet_from(route, rows):
+    """``{"route", "enabled", "duckdb_version"}`` from the (name, value) rows of the route's read.
+
+    mariadb-plugin reads ``SHOW GLOBAL STATUS LIKE 'Duckdb_version'`` (a row
+    means the plugin runs); alisql reads ``SHOW GLOBAL VARIABLES LIKE
+    'duckdb_mode'`` (ON means DuckDB is the engine; AliSQL reports no
+    version). An unknown route or shape gives ``enabled`` None.
+    """
+    facet = {"route": route, "enabled": None, "duckdb_version": None}
+    if rows is None:
+        # No answer at all (as opposed to an empty one) is unknown on every route.
+        return facet
+    rows = list(rows)
+    if route == "mariadb-plugin":
+        # No row: the plugin is not loaded. Rows of another shape are an
+        # unknown answer, not evidence either way.
+        if not rows:
+            facet["enabled"] = False
+        for row in rows:
+            if row and len(row) == 2 and str(row[0]).lower() == "duckdb_version":
+                facet["enabled"] = True
+                value = str(row[1]).strip() if row[1] is not None else ""
+                match = _DUCKDB_VERSION.match(value) if len(value) <= 32 else None
+                facet["duckdb_version"] = match.group(1) if match else None
+                break
+    elif route == "alisql":
+        # duckdb_mode is an enum of NONE and ON (AliSQL sql/sys_vars_ext.cc:46-51);
+        # any other value is unknown.
+        for row in rows:
+            if row and len(row) == 2 and str(row[0]).lower() == "duckdb_mode" and row[1] is not None:
+                value = str(row[1]).strip().upper()
+                facet["enabled"] = True if value == "ON" else False if value == "NONE" else None
+                break
+    return facet

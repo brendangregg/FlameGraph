@@ -25,6 +25,9 @@ MARIADB_OFF = ('mariadb-11.4-userstat', 'mariadb-13.0-default')
 SERVERS = MYSQL + MARIADB_PS + MARIADB_OFF
 PASSWORD = 'hunter2-not-real'
 WRITE_WORDS = re.compile(r'\b(UPDATE|SET|INSERT|DELETE|REPLACE|KILL|GRANT|FLUSH|ALTER|CREATE|DROP|TRUNCATE)\b', re.I)
+HEALTH_DUCKDB_VARIABLES = ('duckdb_memory_limit', 'duckdb_max_threads', 'duckdb_threads', 'duckdb_mode')
+INDEXES_DUCKDB_VARIABLES = ('duckdb_dml_in_batch', 'duckdb_mode')
+REPLICATION_DUCKDB_VARIABLES = ('duckdb_dml_in_batch', 'duckdb_mode', 'duckdb_multi_trx_in_batch')
 
 
 def fixture(view, server):
@@ -108,7 +111,8 @@ def expanded_preflight_sql(sql, response='', version=''):
     # preflight list. Alias only that exact old request and this one optional
     # addition; the original recording and response remain unchanged.
     from myflames.health import VARIABLES as health_variables
-    health_names = [name for name in health_variables if name != 'villagesql_server_version']
+    health_names = [name for name in health_variables
+                    if name not in ('villagesql_server_version',) + HEALTH_DUCKDB_VARIABLES]
     if (match.group(1) == '/*myflames:health*/ SHOW GLOBAL VARIABLES WHERE Variable_name IN '
             and names == health_names
             and match.group(2) == ', '.join("'%s'" % name for name in names)):
@@ -120,6 +124,42 @@ def expanded_preflight_sql(sql, response='', version=''):
         return sql
     names = sorted(names + ['villagesql_server_version'])
     return match.group(1) + '(' + ', '.join("'%s'" % name for name in names) + ')'
+
+
+def _show_in_sql(prefix, names):
+    return prefix + '(' + ', '.join("'%s'" % name for name in names) + ')'
+
+
+def expand_replication_variables_sql(sql):
+    """Add replication's optional DuckDB variables to a recorded preflight SHOW."""
+    if ('SHOW GLOBAL VARIABLES' in sql and "'enforce_gtid_consistency'" in sql
+            and 'duckdb_mode' not in sql):
+        added = ', '.join("'%s'" % name for name in REPLICATION_DUCKDB_VARIABLES)
+        return sql.replace("'enforce_gtid_consistency'", added + ", 'enforce_gtid_consistency'")
+    return sql
+
+
+def _duckdb_preflight_alias(sql, answers, version=''):
+    """Return the current statement when *sql* is a pre-DuckDB Health or Indexes read."""
+    from myflames.health import HEALTH_TAG, VARIABLES as health_variables
+    health_prefix = HEALTH_TAG + 'SHOW GLOBAL VARIABLES WHERE Variable_name IN '
+    is_vsql = any('villagesql' in (str(answer or '') + ' ' + version).lower() for answer in answers)
+    if sql.startswith(health_prefix):
+        pre_duckdb = [name for name in health_variables if name not in HEALTH_DUCKDB_VARIABLES]
+        pre_vsql = [name for name in pre_duckdb if name != 'villagesql_server_version']
+        if sql == _show_in_sql(health_prefix, pre_duckdb) or (
+                sql == _show_in_sql(health_prefix, pre_vsql) and not is_vsql):
+            return _show_in_sql(health_prefix, health_variables)
+        return None
+    from myflames.perf_common import PREFLIGHT_VARIABLES
+    indexes_prefix = '/*myflames:indexes*/ SHOW GLOBAL VARIABLES WHERE Variable_name IN '
+    if sql.startswith(indexes_prefix):
+        names = sorted(set(PREFLIGHT_VARIABLES))
+        pre_vsql = [name for name in names if name != 'villagesql_server_version']
+        if sql == _show_in_sql(indexes_prefix, names) or (
+                sql == _show_in_sql(indexes_prefix, pre_vsql) and not is_vsql):
+            return _show_in_sql(indexes_prefix, sorted(names + list(INDEXES_DUCKDB_VARIABLES)))
+    return None
 
 
 class ReplayConn(object):
@@ -141,6 +181,15 @@ class ReplayConn(object):
         # merge with an expanded statement that was itself recorded live.
         recorded_sql = set(self.answers)
         for sql in tuple(self.answers):
+            # Synthetic aliases only for exact pre-DuckDB Health and Indexes
+            # variable lists. Unknown SHOW names are omitted; no other alias is
+            # permitted, and no unseen intermediate alias is left behind.
+            expanded = _duckdb_preflight_alias(sql, self.answers[sql], version)
+            if expanded is not None:
+                if expanded not in recorded_sql:
+                    self.aliases[expanded] = sql
+                    self.answers[expanded] = self.answers[sql]
+                continue
             # Older non-VillageSQL recordings predate the optional codebase
             # name in preflight's existing SHOW. SHOW omits unknown names, so
             # this exact expanded request has the same recorded response.

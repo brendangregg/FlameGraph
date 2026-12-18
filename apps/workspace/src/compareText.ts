@@ -77,6 +77,16 @@ export function severityText(severity: string): string {
   return ({ critical: "Critical", warn: "Warning", warning: "Warning", info: "Note" } as Record<string, string>)[severity] || words(severity);
 }
 
+const TIMING_BASES: Record<string, string> = {
+  cpu_summed_over_threads: "CPU time (summed over threads)",
+  wall: "Wall time",
+};
+
+/** Timing measurement basis in words, or "" when unknown. */
+export function timingBasisText(basis: string | null | undefined): string {
+  return basis ? TIMING_BASES[basis] || words(basis) : "";
+}
+
 /** The pair's title: one name when both sides carry the same label. */
 export function pairTitle(before: string | null | undefined, after: string | null | undefined): string {
   if (!before) return after || "Added operator";

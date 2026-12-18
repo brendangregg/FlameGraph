@@ -16,9 +16,10 @@ import uuid
 from .connector import MySQLConnection, ConnectorError, client_environment, MAX_STDOUT_BYTES, MAX_STDERR_BYTES, _client_text
 from .connection_groups import ProfileReadError
 from .collectors import (_SQLTokenScanner, collect_schema, collect_stats, collect_stats_freshness,
-                         collect_session_variables, extract_table_names)
+                         collect_session_variables, extract_table_names, extract_table_references)
+from .perf_common import literal
 from .parser import parse_explain
-from .server_info import parse_version_tuple, unsupported_version_note
+from .server_info import parse_version_tuple, unsupported_version_note, product_identity, duckdb_route
 
 # Cleanup has its own small budgets, independent of a capture's SQL timeout.
 # A broken client must not hold a pipe, a credential file or shutdown forever.
@@ -308,6 +309,10 @@ def analyze_unsupported(version, maria=False):
             % (str(version).split('-')[0] or 'older'))
 
 
+ALISQL_DUCKDB_PLAN_ERROR = ("AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which does not accept FORMAT=JSON. "
+                          "Use Show DuckDB's plan to see what DuckDB ran.")
+
+
 def client_error_text(text, mode='explain', version='', maria=False):
     """Make mysql client diagnostics readable for a capture.
 
@@ -321,6 +326,8 @@ def client_error_text(text, mode='explain', version='', maria=False):
     format with ANALYZE is what 8.4 and later accept.
     """
     text = re.sub(r'(ERROR \d+ \([0-9A-Za-z]+\)) at line \d+:', r'\1:', text or '')
+    if not maria and re.search(r'\bERROR 7501(?: \([0-9A-Za-z]+\))?(?: at line \d+)?:\s*\[DuckDB\] Parser Error', text):
+        return ALISQL_DUCKDB_PLAN_ERROR
     if mode == 'analyze' and not maria and 'ERROR 1235' in text and not _version_at_least(version, (8, 4)):
         return (ANALYZE_JSON_NEEDS_84 + ' (this server is %s); '
                 'capture with --mode explain instead.' % (str(version).split('-')[0] or 'older'))
@@ -470,8 +477,63 @@ def normalize_capture(value):
     source = normalize_source(value.get('source'))
     if source:
         result['source'] = source
+    if 'duckdb' in value:
+        facet = value['duckdb']
+        if (not isinstance(facet, dict) or facet.get('route') not in ('mariadb-plugin', 'alisql')
+                or any(not isinstance(facet.get(key), list) or len(facet[key]) > 128
+                       or any(not isinstance(name, str) or not name or len(name) > 129 for name in facet[key])
+                       for key in ('tables', 'other_tables'))):
+            raise ValueError('Capture DuckDB metadata needs a supported route and bounded table-name lists.')
+        result['duckdb'] = {key: facet[key] if key == 'route' else list(facet[key])
+                           for key in ('route', 'tables', 'other_tables')}
     json.dumps(result, allow_nan=False)
     return result
+
+
+def _capture_duckdb(conn, query, schema, version, maria):
+    """Best-effort engine evidence on the capture's already open adapter.
+
+    Never invokes a DuckDB SQL runner. Ordinary MySQL products make no new
+    reads. Missing/ambiguous metadata is not evidence of a non-DuckDB table.
+    """
+    try:
+        comment = getattr(conn, '_version_comment_cache', '')
+        route = 'mariadb-plugin' if maria else duckdb_route(product_identity(
+            version, comment if isinstance(comment, str) else ''))
+        if route is None:
+            return None
+        facet = conn.duckdb_facet()
+        if not facet or facet.get('enabled') is not True:
+            return None
+        refs, notes = extract_table_references(query, schema)
+        if (any('nesting beyond' in note.lower() or 'limited to' in note.lower()
+                or 'unfinished' in note.lower() for note in notes)
+                or len(refs) > 128 or any(not isinstance(part, str) or not part or len(part) > 64 for pair in refs for part in pair)):
+            return None
+        refs = set(refs)
+        engines = {}
+        if refs:
+            where = ' OR '.join('(TABLE_SCHEMA=%s AND TABLE_NAME=%s)' % (literal(db), literal(table))
+                                for db, table in sorted(refs))
+            rows = conn.query_rows('SELECT TABLE_SCHEMA, TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE ' +
+                                   where + ' LIMIT 129')
+            if len(rows) > 128:
+                return None
+            for ref in refs:
+                exact = [row for row in rows if len(row) >= 3 and tuple(row[:2]) == ref]
+                matches = exact or [row for row in rows if len(row) >= 3 and
+                                    all(isinstance(part, str) for part in row[:2]) and
+                                    tuple(part.casefold() for part in row[:2]) ==
+                                    tuple(part.casefold() for part in ref)]
+                if len(matches) != 1 or not matches[0][2]:
+                    return None
+                engines[ref] = str(matches[0][2]).upper()
+        return {'route': route,
+                'tables': [db + '.' + table for db, table in sorted(refs) if engines[(db, table)] == 'DUCKDB'],
+                'other_tables': [db + '.' + table for db, table in sorted(refs) if engines[(db, table)] != 'DUCKDB']}
+    except Exception:
+        # Optional evidence must never turn a successful capture into a failure.
+        return None
 
 
 class LiveJob:
@@ -517,8 +579,15 @@ class LiveJob:
         return (self._own_endpoint, cid) if cid else None
 
     def snapshot(self):
-        return {'id': self.id, 'state': self.state, 'error': self.error,
-                'progress': self.progress, 'repeat': self.repeat, 'result': self.result}
+        result = {'id': self.id, 'state': self.state, 'error': self.error,
+                  'progress': self.progress, 'repeat': self.repeat, 'result': self.result}
+        if getattr(self, 'error_details', None):
+            result['details'] = self.error_details
+        if self.error == ALISQL_DUCKDB_PLAN_ERROR:
+            # Recovery must profile the bound statement, not :parameters or
+            # SQL the user has edited since starting this capture.
+            result['query'] = self.query
+        return result
 
     def _open_connection(self, options=None):
         conn = MySQLConnection(**(self.options if options is None else options))
@@ -670,7 +739,14 @@ class LiveJob:
             if self.cancelled.is_set():
                 raise ConnectorError('Capture cancelled or its time limit was reached.')
             if proc.returncode != 0 and not output:
-                raise ConnectorError('MySQL client failed: ' + client_error_text(stderr)[:1500])
+                cleaned = client_error_text(stderr, self.mode, getattr(self, '_capture_version', ''),
+                                            getattr(self, '_capture_maria', False))
+                error = ConnectorError(cleaned if cleaned == ALISQL_DUCKDB_PLAN_ERROR else
+                                       'MySQL client failed: ' + cleaned[:1500])
+                if cleaned == ALISQL_DUCKDB_PLAN_ERROR:
+                    from . import dbops
+                    error.details = dbops.redact(stderr, self.options.get('password'))[:1500]
+                raise error
             return output, stderr
         except KeyboardInterrupt:
             # Ctrl+C: stop the statement on the server while the connection ID
@@ -707,6 +783,7 @@ class LiveJob:
             with self._open_connection() as conn:
                 version = conn.server_version()
                 maria = conn.is_mariadb()
+                self._capture_version, self._capture_maria = version, maria
                 runs, warnings, raw, trace_data = [], [], '', None
                 # is_mariadb() cached the comment, which names Percona Server.
                 note = unsupported_version_note(
@@ -766,8 +843,13 @@ class LiveJob:
                         _, root, _, _ = _plan({'plan': raw})
                     except (ValueError, TypeError, KeyError) as exc:
                         cleaned = client_error_text(diagnostics, self.mode, version, maria)[:1500]
-                        raise ConnectorError(cleaned if cleaned.startswith(ANALYZE_JSON_NEEDS_84) else
-                                             'The server did not return a supported JSON plan. ' + cleaned) from exc
+                        error = ConnectorError(cleaned if cleaned.startswith(ANALYZE_JSON_NEEDS_84) or
+                                               cleaned == ALISQL_DUCKDB_PLAN_ERROR else
+                                               'The server did not return a supported JSON plan. ' + cleaned)
+                        if cleaned == ALISQL_DUCKDB_PLAN_ERROR:
+                            from . import dbops
+                            error.details = dbops.redact(diagnostics, self.options.get('password'))[:1500]
+                        raise error from exc
                     total = root['total_time'] if self.mode == 'analyze' and (root.get('details') or {}).get('actual_last_row_ms') is not None else None
                     before, after = _status(sections.get('before', '')), _status(sections.get('after', ''))
                     stats = None
@@ -801,12 +883,18 @@ class LiveJob:
                     warnings=list(dict.fromkeys(warnings)), **metadata)
                 if self.source:
                     self.result['source'] = dict(self.source) if isinstance(self.source, dict) else self.source
+                duckdb = _capture_duckdb(conn, self.query, self.options.get('database'), version, maria)
+                if duckdb is not None:
+                    self.result['duckdb'] = duckdb
                 self.state = 'complete'
         except KeyboardInterrupt:
             self.cancelled.set()
             self.state, self.error = 'cancelled', 'Capture cancelled.'
             raise
         except Exception as exc:
+            from . import dbops
+            if getattr(exc, 'details', None):
+                self.error_details = dbops.redact(exc.details, self.options.get('password'))[:1500]
             self.error = str(exc)
             if self.options.get('password'): self.error = self.error.replace(self.options['password'], '[redacted]')
             self.error = self.error[:2500]

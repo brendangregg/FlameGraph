@@ -595,6 +595,32 @@ class TestClientToolsAPI(unittest.TestCase):
             self.assertEqual(self.post('/api/connection/test', {}),
                              (400, {'error': 'SSH failed', 'code': 'ssh-failed'}))
 
+    def test_session_capture_error_exposes_bound_query_only_on_capture_route(self):
+        from myflames import ui, live
+        from myflames.editor_session import EditorError
+        error = EditorError(live.ALISQL_DUCKDB_PLAN_ERROR, 'plan_failed')
+        error.capture_query = 'SELECT * FROM events WHERE id = 42'
+        with mock.patch.object(ui, 'api_response', side_effect=error):
+            status, body = self.post('/api/live/start', {})
+            self.assertEqual(status, 400)
+            self.assertEqual(body['query'], error.capture_query)
+            _, other = self.post('/api/connection/test', {})
+            self.assertNotIn('query', other)
+
+    def test_lifecycle_tools_reports_the_product_flavor(self):
+        # Review rr-b1: the workspace withholds MySQL fallback upgrade targets
+        # from VillageSQL and AliSQL using this flavor while targets load.
+        from myflames import lifecycle
+        for flavor in ('alisql', 'villagesql', 'mysql'):
+            with self.subTest(flavor=flavor):
+                server = dict(engine='mysql', flavor=flavor, version='8.0.44-3-alisql-dev', product='x',
+                              identity={'server_uuid': 'test'})
+                with mock.patch.object(lifecycle, '_connect'), \
+                        mock.patch.object(lifecycle, 'read_server', return_value=server):
+                    result = api_response('/api/lifecycle/tools', {'connection': {'host': 'db.example'}},
+                                          self.workspace)
+                self.assertEqual(result['server'], dict(engine='mysql', version='8.0.44-3-alisql-dev', flavor=flavor))
+
     def test_tools_without_clients_shape_and_no_localhost_connection(self):
         from myflames import connector
         expected = {'schema_version': 'client-tools-1.0', 'installations': [], 'shells': [], 'skipped': [],
@@ -2226,11 +2252,18 @@ class TestProfilePasswordAPI(unittest.TestCase):
             with self.subTest(version=version, comment=comment):
                 answers = {'SELECT @@version': version + '\n',
                            'SELECT @@version_comment': comment + '\n',
-                           'SHOW DATABASES': 'shop\n'}
+                           'SHOW DATABASES': 'shop\n',
+                           # MariaDB reports whether the DuckDB plugin runs; no row means it does not.
+                           "SHOW GLOBAL STATUS LIKE 'Duckdb_version'": ''}
                 with mock.patch('myflames.connector.MySQLConnection.run',
                                 side_effect=lambda sql, **kwargs: answers[sql]) as run:
                     result = self.call('/api/connection/test', {'connection': self.settings})
                 self.assertEqual((result['engine'], result['flavor'], result['product']), identity)
+                if identity[0] == 'mariadb':
+                    self.assertEqual(result['duckdb'], {'route': 'mariadb-plugin', 'enabled': False,
+                                                        'duckdb_version': None})
+                else:
+                    self.assertNotIn('duckdb', result)
                 self.assertEqual(result['version'], version)
                 self.assertEqual(result['schemas'], ['shop'])
                 self.assertEqual(result['databases'], ['shop'])

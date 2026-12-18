@@ -1,0 +1,68 @@
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.063079343
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 13.40440424,
+    "r_loops": 1,
+    "r_total_time_ms": 30.08951616,
+    "filesort": {
+      "sort_key": "c.country",
+      "r_loops": 1,
+      "r_total_time_ms": 0.016115161,
+      "r_used_priority_queue": false,
+      "r_output_rows": 5,
+      "r_buffer_size": "736",
+      "r_sort_mode": "sort_key,rowid",
+      "temporary_table": {
+        "nested_loop": [
+          {
+            "table": {
+              "table_name": "c",
+              "access_type": "ALL",
+              "possible_keys": ["PRIMARY"],
+              "loops": 1,
+              "r_loops": 1,
+              "rows": 5000,
+              "r_rows": 5000,
+              "cost": 0.837822,
+              "r_table_time_ms": 0.401288426,
+              "r_other_time_ms": 0.128084133,
+              "r_engine_stats": {
+                "pages_accessed": 15
+              },
+              "filtered": 100,
+              "r_total_filtered": 100,
+              "r_filtered": 100
+            }
+          },
+          {
+            "table": {
+              "table_name": "o",
+              "access_type": "ref",
+              "possible_keys": ["customer_id"],
+              "key": "customer_id",
+              "key_length": "5",
+              "used_key_parts": ["customer_id"],
+              "ref": ["duck_lab.c.id"],
+              "loops": 5000,
+              "r_loops": 5000,
+              "rows": 1,
+              "r_rows": 10,
+              "cost": 9.2630016,
+              "r_table_time_ms": 20.66260768,
+              "r_other_time_ms": 8.868696058,
+              "r_engine_stats": {
+                "pages_accessed": 110094
+              },
+              "filtered": 100,
+              "r_total_filtered": 100,
+              "r_filtered": 100
+            }
+          }
+        ]
+      }
+    }
+  }
+}

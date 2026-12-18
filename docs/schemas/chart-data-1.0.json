@@ -28,8 +28,21 @@
       "type": "string",
       "enum": [
         "mysql",
-        "mariadb"
+        "mariadb",
+        "duckdb"
       ]
+    },
+    "timing_basis": {
+      "type": "string",
+      "description": "DuckDB plans only: operator times are CPU time summed over threads.",
+      "enum": [
+        "cpu_summed_over_threads"
+      ]
+    },
+    "wall_ms": {
+      "type": "number",
+      "minimum": 0,
+      "description": "DuckDB plans only: the query's wall time in milliseconds, when DuckDB reported it."
     },
     "display_unit": {
       "type": "string",

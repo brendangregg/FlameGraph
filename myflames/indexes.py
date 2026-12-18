@@ -138,6 +138,18 @@ def _scope_sql(column, schema, flavor=None):
     return scope_sql(column, _schemas(schema), flavor)
 
 
+def _is_duckdb_engine(engine):
+    """True when a storage engine string names DuckDB, ignoring case."""
+    return isinstance(engine, str) and engine.strip().upper() == "DUCKDB"
+
+
+def _bounded_names(keys, limit=5):
+    names = ["%s.%s" % (s, t) for s, t in keys]
+    if len(names) <= limit:
+        return ", ".join(names)
+    return "%s and %d more" % (", ".join(names[:limit]), len(names) - limit)
+
+
 def _statistics_sql(server, schema, columns=None):
     """*columns* maps the optional columns to what the SELECT reads for them
     (perf_common.Reader.rows_with_columns); None reads every one."""
@@ -194,7 +206,7 @@ def index_report(conn, schema=None, limit=DEFAULT_LIMIT, schemas=None, require_c
     raw = {"statistics": [], "foreign_keys": [], "usage": None, "instrument": None, "consumers": None,
            "actors": None, "objects": None, "index_stats": None, "table_stats": None, "partitioned": None}
     try:
-        server = preflight(reader)
+        server = preflight(reader, ("duckdb_dml_in_batch", "duckdb_mode"))
         require_choice(reader, server, schema, require_choice_above, "Index health")
         # Usage first: on MariaDB, reading information_schema.STATISTICS opens
         # every table, which registers never-opened tables in
@@ -223,6 +235,20 @@ def index_report(conn, schema=None, limit=DEFAULT_LIMIT, schemas=None, require_c
         optional = STATISTICS_OPTIONAL["mysql" if server.engine == "mysql" else "mariadb"]
         raw["statistics"], columns = reader.rows_with_columns(
             lambda chosen: _statistics_sql(server, schema, chosen), optional)
+        # Presence, not the batch setting's value, identifies the MariaDB plugin.
+        # Read once after usage: TABLES can open table definitions on MariaDB.
+        duckdb_present = (server.engine == "mariadb" and server.var("duckdb_dml_in_batch") is not None
+                          or server.flavor == "alisql" and (server.var("duckdb_mode") or "").upper() == "ON")
+        if duckdb_present:
+            engine_rows = reader.rows(
+                "SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES "
+                "WHERE ENGINE = 'DUCKDB' AND %s LIMIT %d"
+                % (_scope_sql("TABLE_SCHEMA", schema, server.flavor), MAX_BROWSE_ROWS + 1))
+            # Incomplete metadata must not expose index actions for missed tables.
+            if len(engine_rows) > MAX_BROWSE_ROWS:
+                raise ValueError("Too many DuckDB tables for index health; choose fewer schemas.")
+            raw["engines"] = {(row[0], row[1]): "DUCKDB" for row in engine_rows
+                              if len(row) >= 2 and row[0] and row[1]}
         # No IS_VISIBLE (MySQL 5.7) or IGNORED: the server cannot hide an index.
         raw["visibility"] = columns.get("IS_VISIBLE", columns.get("IGNORED")) in ("IS_VISIBLE", "IGNORED")
         raw["foreign_keys"] = reader.optional(_fk_sql(schema, server.flavor), "information_schema.KEY_COLUMN_USAGE", notes) or []
@@ -230,7 +256,8 @@ def index_report(conn, schema=None, limit=DEFAULT_LIMIT, schemas=None, require_c
         # definitions. On MariaDB CREATE_OPTIONS opens tables, so restrict it
         # to tables that actually have zero-use candidates, in bounded batches.
         tables = _tables(raw["statistics"], server.engine)
-        tables = _usage_tables(server, tables)
+        duckdb_tables = _duckdb_tables(raw, server, tables)
+        tables = _usage_tables(server, tables, duckdb_tables)
         source, instrument_off = _usage_source(server, raw)
         candidates, _, _ = _usage(server, raw, tables, {}, source,
                                   source is not None and not instrument_off, check_partitioning=False)
@@ -285,7 +312,7 @@ def _tables(statistics, engine):
         seq = _number(row[4]) or 0
         if seq == 1 and engine == "mysql":
             index["first_column_type"] = row[11] if len(row) > 11 else None
-        expression = row[10] if len(row) > 10 else None
+        expression = row[10] if engine == "mysql" and len(row) > 10 else None
         index["_parts"][seq] = {"name": row[5] or expression or "?", "length": _number(row[6]),
                                 "desc": (row[7] or "").upper() == "D",
                                 "expression": row[5] is None or bool(expression)}
@@ -312,19 +339,32 @@ def _custom_index(server, index):
     return (index["type"] not in BUILTIN_INDEX_TYPES or not data_type or "." in data_type)
 
 
-def _usage_tables(server, tables):
+def _duckdb_tables(raw, server, tables):
+    """{(schema, table): engine} for DuckDB tables present in *tables*."""
+    engines = raw.get("engines") or {}
+    return {key: engines[key] for key in tables if _is_duckdb_engine(engines.get(key))}
+
+
+def _usage_tables(server, tables, duckdb_tables=None):
     """Keep only indexes whose usage and redundancy rules we understand.
 
     Do not compare an extension index to a B-tree, even if the same columns
     appear in both: the custom index can serve different lookup operations.
+    DuckDB does not build secondary indexes and full scans are its normal
+    access, so exclude DuckDB tables from unused, redundant, FK-backing and
+    full-scan advice.
     """
-    if server.flavor != "villagesql":
+    duckdb_tables = duckdb_tables or {}
+    if server.flavor != "villagesql" and not duckdb_tables:
         return tables
     result = {}
     for key, entries in tables.items():
-        ordinary = {name: index for name, index in entries.items() if not _custom_index(server, index)}
-        if ordinary:
-            result[key] = ordinary
+        if key in duckdb_tables:
+            continue
+        if server.flavor == "villagesql":
+            entries = {name: index for name, index in entries.items() if not _custom_index(server, index)}
+        if entries:
+            result[key] = entries
     return result
 
 
@@ -482,7 +522,8 @@ def compute_indexes(server, raw, schema=None, limit=DEFAULT_LIMIT, notes=None):
     visibility = raw.get("visibility", True)
     caveat = UNUSED_CAVEAT if visibility else NO_INVISIBLE_CAVEAT
     tables = _tables(raw.get("statistics") or [], server.engine)
-    usage_tables = _usage_tables(server, tables)
+    duckdb_tables = _duckdb_tables(raw, server, tables)
+    usage_tables = _usage_tables(server, tables, duckdb_tables)
     fks = _foreign_keys(raw.get("foreign_keys"))
     backing = _fk_backing(usage_tables, fks, server.engine)
     source, instrument_off = _usage_source(server, raw)
@@ -560,12 +601,25 @@ def compute_indexes(server, raw, schema=None, limit=DEFAULT_LIMIT, notes=None):
                   "type": index["type"], "visible": index["visible"]}
                  for (schema_name, table_name), entries in sorted(tables.items())
                  for index in _ordered(entries)]
+    duckdb_keys = sorted(duckdb_tables)
+    has_duckdb_secondary = any(
+        idx["kind"] != "PRIMARY KEY" for key in duckdb_keys for idx in tables[key].values()
+    )
+    if server.flavor == "alisql" and not has_duckdb_secondary:
+        duckdb_block_reason = "DuckDB table: full scans are its normal access, and index actions do not apply"
+    else:
+        duckdb_block_reason = ("DuckDB does not build secondary indexes (metadata only), and full scans are its "
+                               "normal access")
     for row in inventory:
-        index = tables[(row["schema"], row["table"])][row["index"]]
-        if _custom_index(server, index):
+        key = (row["schema"], row["table"])
+        index = tables[key][row["index"]]
+        if key in duckdb_tables:
+            row["engine"] = duckdb_tables[key]
+            row["action_blocked_reason"] = duckdb_block_reason
+        elif _custom_index(server, index):
             row["action_blocked_reason"] = NO_DATA_TEXT["custom_index"]
-        elif (row["schema"], row["table"]) in blocked:
-            row["action_blocked_reason"] = blocked[(row["schema"], row["table"])]
+        elif key in blocked:
+            row["action_blocked_reason"] = blocked[key]
     # Workspace browsing keeps every collected row. CLI callers retain their limit.
     if limit is None:
         limit = max(len(inventory), len(unused), len(redundant), len(full_scans), len(no_data))
@@ -578,7 +632,8 @@ def compute_indexes(server, raw, schema=None, limit=DEFAULT_LIMIT, notes=None):
     report["redundant"] = redundant[:limit]
     report["full_scans"] = full_scans[:limit]
     report["no_data"] = no_data[:limit]
-    _notes(server, raw, report, schema, source, instrument_off, notes, partitioning_unknown)
+    _notes(server, raw, report, schema, source, instrument_off, notes, partitioning_unknown,
+           duckdb_keys=duckdb_keys, has_duckdb_secondary=has_duckdb_secondary)
     return report
 
 
@@ -735,7 +790,8 @@ def _full_scan_why(f):
     return text
 
 
-def _notes(server, raw, report, schema, source, instrument_off, notes, partitioning_unknown=False):
+def _notes(server, raw, report, schema, source, instrument_off, notes, partitioning_unknown=False,
+           duckdb_keys=(), has_duckdb_secondary=False):
     uptime = server.uptime
     if source is None:
         if (server.engine == "mariadb" or has_percona_features(server.flavor, getattr(server, "base", None))) and not server.ps_on:
@@ -810,6 +866,16 @@ def _notes(server, raw, report, schema, source, instrument_off, notes, partition
         notes.append("This read covered every schema. MariaDB opens every table for "
                      "information_schema.STATISTICS, which is slow on servers with many tables; choose a "
                      "schema next time.")
+    if duckdb_keys:
+        n = len(duckdb_keys)
+        noun = "1 DuckDB table is" if n == 1 else "%s DuckDB tables are" % _count_text(n)
+        # They stay in the grid with index actions blocked; only advice skips them.
+        shown = _bounded_names(duckdb_keys)
+        if server.flavor == "alisql" and not has_duckdb_secondary:
+            notes.append("%s shown without index advice (%s): full scans are its normal access." % (noun, shown))
+        else:
+            notes.append("%s shown without index advice (%s): DuckDB does not build %s secondary indexes, "
+                         "and full scans are its normal access." % (noun, shown, "its" if n == 1 else "their"))
 
 # ---- text output ------------------------------------------------------------
 

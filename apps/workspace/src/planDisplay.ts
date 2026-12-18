@@ -1,6 +1,6 @@
 // Small plan values shared with session restore and the window status bar.
 import type { Capture, View } from "./api";
-import { villageSQLLabel } from "./serverIdentity";
+import { namedProductLabel } from "./serverIdentity";
 
 export const views: [View, string][] = [
   ["workbench", "Visual Explain"],
@@ -17,6 +17,7 @@ export const metrics: [string, string][] = [
 ];
 /** "MySQL", "MariaDB", or the engine as reported. */
 export function engineName(engine?: string) {
+  if (engine === "duckdb") return "DuckDB";
   if (engine === "mysql") return "MySQL";
   if (engine === "mariadb") return "MariaDB";
   return engine || "SQL";
@@ -25,5 +26,5 @@ export function engineName(engine?: string) {
 /** Captured-plan identity for the status bar; other modes have no capture label. */
 export function captureServerLabel(mode: string, capture?: Pick<Capture, "engine" | "server_version"> | null) {
   const version = mode === "inspect" ? capture?.server_version : undefined;
-  return version ? villageSQLLabel(version) || `${engineName(capture?.engine)} ${version}` : undefined;
+  return version ? namedProductLabel(version) || `${engineName(capture?.engine)} ${version}` : undefined;
 }

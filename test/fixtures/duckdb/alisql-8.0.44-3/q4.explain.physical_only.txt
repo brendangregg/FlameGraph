@@ -1,0 +1,3 @@
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	c	NULL	ALL	PRIMARY	NULL	NULL	NULL	5000	100.00	Using temporary
+1	SIMPLE	o	NULL	ref	customer_id	customer_id	5	duck_lab.c.id	9	100.00	NULL

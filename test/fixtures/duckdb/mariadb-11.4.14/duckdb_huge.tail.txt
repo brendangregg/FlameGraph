@@ -1,0 +1,19 @@
+chars=73068; complete JSON
+--- last 400 chars ---
+otal_row_groups_scanned": 3,
+        "total_row_groups_to_scan": 3,
+        "total_rows_scanned": 250000,
+        "total_time": 0.021509
+    },
+    "system": {
+        "blocked_thread_time": 0.000964,
+        "peak_buffer_memory": 9165400,
+        "peak_streaming_buffer_size": 0,
+        "peak_temp_dir_size": 0,
+        "total_bytes_spilled": 0,
+        "total_memory_allocated": 5242880
+    }
+}
+
+
+

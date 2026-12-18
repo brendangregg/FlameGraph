@@ -1,0 +1,15 @@
+PLUGIN_NAME	PLUGIN_VERSION	PLUGIN_STATUS	PLUGIN_TYPE	PLUGIN_TYPE_VERSION	PLUGIN_LIBRARY	PLUGIN_LIBRARY_VERSION	PLUGIN_AUTHOR	PLUGIN_DESCRIPTION	PLUGIN_LICENSE	LOAD_OPTION	PLUGIN_MATURITY	PLUGIN_AUTH_VERSION
+DUCKDB	2.0	ACTIVE	STORAGE ENGINE	110414.0	ha_duckdb.so	1.15	drrtuy,lfedorov	DuckDB storage engine	GPL	ON	Stable	2.0.1
+DUCKDB_ANALYZE	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Run ANALYZE on all DuckDB tables or on one table	GPL	ON	Stable	2.0.1
+DUCKDB_CHECKPOINT	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Run CHECKPOINT (FORCE CHECKPOINT with argument 1) and report the database file size before and after	GPL	ON	Stable	2.0.1
+DUCKDB_EXPORT_CSV	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Write a DuckDB table to a local CSV file	GPL	ON	Stable	2.0.1
+DUCKDB_EXPORT_DATABASE	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Export the whole DuckDB database to a local directory	GPL	ON	Stable	2.0.1
+DUCKDB_EXPORT_JSON	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Write a DuckDB table to a local JSON file	GPL	ON	Stable	2.0.1
+DUCKDB_EXPORT_PARQUET	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Write a DuckDB table to a local parquet file	GPL	ON	Stable	2.0.1
+DUCKDB_FILE_SIZE	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Return the size in bytes of the DuckDB database file	GPL	ON	Stable	2.0.1
+DUCKDB_LOADED_EXTENSIONS	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	List the loaded DuckDB extensions	GPL	ON	Stable	2.0.1
+DUCKDB_LOAD_CSV	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Load a CSV file into a DuckDB table	GPL	ON	Stable	2.0.1
+DUCKDB_LOAD_JSON	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Load a JSON file into a DuckDB table	GPL	ON	Stable	2.0.1
+DUCKDB_LOAD_PARQUET	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Load a parquet file (local or remote) into a DuckDB table	GPL	ON	Stable	2.0.1
+DUCKDB_SETTING	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	MariaDB Foundation	Return the value of a DuckDB setting	GPL	ON	Stable	2.0.1
+RUN_IN_DUCKDB	2.0	ACTIVE	FUNCTION	110414.0	ha_duckdb.so	1.15	drrtuy,lfedorov	Execute a SQL query in DuckDB and return the result as a string	GPL	ON	Stable	2.0.1

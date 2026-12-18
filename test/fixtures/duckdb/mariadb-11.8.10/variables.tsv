@@ -1,0 +1,37 @@
+Variable_name	Value
+duckdb_allow_file_io	OFF
+duckdb_allow_run_in_duckdb	ON
+duckdb_appender_allocator_flush_threshold	67108864
+duckdb_async_threads	0
+duckdb_autoinc_cache_size	1000
+duckdb_checkpoint_threshold	268435456
+duckdb_copy_ddl_in_batch	ON
+duckdb_cross_engine_ryow	OFF
+duckdb_disabled_optimizers	
+duckdb_dml_in_batch	ON
+duckdb_explain_output	PHYSICAL_ONLY
+duckdb_force_no_collation	OFF
+duckdb_log_options	
+duckdb_max_temp_directory_size	0
+duckdb_max_threads	0
+duckdb_memory_limit	0
+duckdb_merge_join_threshold	4611686018427387904
+duckdb_quack_acl_queue_size	64
+duckdb_quack_acl_timeout_ms	5000
+duckdb_quack_bind_address	127.0.0.1
+duckdb_quack_bridge_test	OFF
+duckdb_quack_enabled	OFF
+duckdb_quack_max_connections	64
+duckdb_quack_max_heartbeat_seconds	300
+duckdb_quack_max_sessions	256
+duckdb_quack_max_transaction_seconds	300
+duckdb_quack_port	0
+duckdb_quack_ssl_cert	
+duckdb_quack_ssl_key	
+duckdb_remote_url_prefixes	
+duckdb_require_primary_key	ON
+duckdb_scheduler_process_partial	ON
+duckdb_temp_directory	
+duckdb_update_modified_column_only	ON
+duckdb_use_direct_io	OFF
+duckdb_use_double_for_decimal	ON

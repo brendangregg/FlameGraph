@@ -112,7 +112,7 @@ from .perf_common import _bytes_text, _number, _version_tuple, connection_codeba
 from .privileges import (MARIADB_GLOBAL_PRIVILEGE, MARIADB_RESTRICTED_SESSION, MYSQL_RESTRICTED_APPLIER,
                          MYSQL_RESTRICTED_NO_SUPER, MYSQL_RESTRICTED_SESSION)
 from .reviewed_writes import client_error, same_reviewed_value
-from .server_info import percona_variable, product_identity, villagesql_variable
+from .server_info import duckdb_route, percona_variable, product_identity, villagesql_variable
 from .variable_ops import (MAX_VALUE_LENGTH, OPERATIONS, _SENSITIVE_PROBLEM_FALLBACK,
                            _SENSITIVE_PROBLEM_TEXT, _SensitiveAudit, _sensitive_problem)
 
@@ -270,7 +270,8 @@ MARIADB_DYNAMIC = frozenset((
 _BYTE_NAMES = frozenset(n for n, v in MYSQL_VARIABLES.items() if v[1] == "bytes") | frozenset((
     "tmp_memory_table_size", "tmp_disk_table_size", "innodb_buffer_pool_size_max", "key_buffer_size",
     "aria_pagecache_buffer_size", "query_cache_size", "thread_stack", "net_buffer_length",
-    "bulk_insert_buffer_size", "preload_buffer_size", "max_binlog_cache_size", "binlog_stmt_cache_size"))
+    "bulk_insert_buffer_size", "preload_buffer_size", "max_binlog_cache_size", "binlog_stmt_cache_size",
+    "duckdb_memory_limit"))
 
 
 def check_name(name):
@@ -295,12 +296,23 @@ def check_mode(mode):
     return mode
 
 
-def _flags(name):
+def _alisql_duckdb_entry(name, flavor):
+    """Return AliSQL source facts only for an AliSQL DuckDB variable."""
+    if flavor != "alisql" or not is_duckdb_variable(name, "alisql"):
+        return None
+    from . import alisql_duckdb_sysvars
+    return alisql_duckdb_sysvars.SYSVARS.get(name)
+
+
+def _flags(name, flavor=None):
+    alisql_entry = _alisql_duckdb_entry(name, flavor)
+    if alisql_entry is not None:
+        return set(alisql_entry[2].split()) if alisql_entry[2] is not None else set()
     entry = MYSQL_VARIABLES.get(name, mysql_sysvars.SYSVARS.get(name))
     return set(entry[2].split()) if entry and entry[2] is not None else set()
 
 
-def static_dynamic(engine, name, version_tuple=None):
+def static_dynamic(engine, name, version_tuple=None, flavor=None):
     """True, False or None (unknown) without reading the server: whether
     *name* can change at runtime. For the Parameters view's labels; the
     sheet reads the server before offering anything. MySQL before 8.0 is
@@ -313,6 +325,10 @@ def static_dynamic(engine, name, version_tuple=None):
         if name in MARIADB_READ_ONLY:
             return False
         return True if name in MARIADB_DYNAMIC else None
+    alisql_entry = _alisql_duckdb_entry(name, flavor)
+    if alisql_entry is not None:
+        flags = alisql_entry[2]
+        return None if flags is None else "ro" not in flags.split()
     entry = MYSQL_VARIABLES.get(name, mysql_sysvars.SYSVARS.get(name)) if engine == "mysql" else None
     if entry is None or entry[2] is None:
         return None
@@ -588,6 +604,9 @@ def _scope(info):
     if metadata and metadata.get("scope"):
         return {"GLOBAL": "global", "SESSION": "both", "SESSION_ONLY": "session"}.get(metadata["scope"].upper()), \
             "performance_schema.variables_metadata"
+    alisql_entry = _alisql_duckdb_entry(info["name"], info.get("flavor"))
+    if alisql_entry is not None:
+        return alisql_entry[0], "myflames generated AliSQL DuckDB catalog"
     if info["engine"] == "mysql" and info["name"] in MYSQL_VARIABLES:
         return MYSQL_VARIABLES[info["name"]][0], "myflames map (sys_vars.cc)"
     if info["engine"] == "mysql" and info["name"] in mysql_sysvars.SYSVARS:
@@ -602,6 +621,16 @@ def _type(info):
     name = info["name"]
     catalog, metadata = info.get("catalog"), info.get("metadata")
     known = MYSQL_VARIABLES.get(name) or mysql_sysvars.SYSVARS.get(name) if info["engine"] == "mysql" else None
+    alisql_entry = _alisql_duckdb_entry(name, info.get("flavor"))
+    if alisql_entry is not None and not catalog:
+        from . import alisql_duckdb_sysvars
+        kind = alisql_entry[1]
+        if kind == "integer" and _is_bytes(name):
+            kind = "bytes"
+        values = alisql_duckdb_sysvars.VALUES.get(name)
+        return kind, (["OFF", "ON"] if kind == "boolean" else list(values) if values else None)
+    if known is None and alisql_entry is not None:
+        known = alisql_entry
     if name == "optimizer_switch" or (known and known[1] == "flagset"):
         # The live flag names account for version and engine differences
         # (optimizer_switch, optimizer_trace, optimizer_trace_features).
@@ -682,7 +711,7 @@ def _dynamic(info):
     if catalog and catalog.get("read_only"):
         return catalog["read_only"].upper() != "YES"
     if info["engine"] == "mysql":
-        return static_dynamic("mysql", info["name"], info.get("version_tuple"))
+        return static_dynamic("mysql", info["name"], info.get("version_tuple"), info.get("flavor"))
     return None
 
 
@@ -745,6 +774,8 @@ def startup_option(info):
     catalog = info.get("catalog")
     if catalog is not None and "command_line_argument" in catalog:
         return catalog["command_line_argument"] is not None
+    if _alisql_duckdb_entry(name, info.get("flavor")) is not None and "nc" in _flags(name, info.get("flavor")):
+        return False
     if info["engine"] == "mysql" and name not in MYSQL_VARIABLES and "nc" in _flags(name):
         return False
     return None
@@ -766,6 +797,14 @@ def _value_binding(v, field, value):
     return hmac.new(_VALUE_BINDING_KEY, encoded, hashlib.sha256).hexdigest()
 
 
+def is_duckdb_variable(name, route):
+    """True when *name* belongs to DuckDB on *route* (mariadb-plugin or alisql)."""
+    if not route:
+        return False
+    low = str(name or "").lower()
+    return low.startswith("duckdb_") or (route == "alisql" and low == "force_innodb_to_duckdb")
+
+
 def describe(info):
     """The public ``variable-1.0`` shape of a :func:`_read` result."""
     scope, scope_source = _scope(info)
@@ -777,12 +816,17 @@ def describe(info):
     exists = bool(info["in_global"] or info["in_session"] or info.get("catalog") or observer_denied)
     persisted = info.get("persisted") if info["engine"] == "mysql" else None
     load = info.get("persisted_globals_load")
-    flags = _flags(info["name"]) if info["engine"] == "mysql" else set()
+    flags = _flags(info["name"], info.get("flavor")) if info["engine"] == "mysql" else set()
     description = None
     if info.get("catalog"):
         description = info["catalog"].get("comment")
     elif info.get("metadata"):
         description = info["metadata"].get("documentation")
+    if not description:
+        alisql_entry = _alisql_duckdb_entry(info["name"], info.get("flavor"))
+        if alisql_entry is not None:
+            from . import alisql_duckdb_sysvars
+            description = alisql_duckdb_sysvars.DESCRIPTIONS.get(info["name"])
     global_value = info["global_value"] if info["in_global"] else (
         info["catalog"].get("global_value") if info.get("catalog") else None)
     # SHOW SESSION VARIABLES also lists global-only variables (with the global value).
@@ -807,7 +851,8 @@ def describe(info):
     out = {
         "schema_version": READ_SCHEMA, "engine": info["engine"], "flavor": info.get("flavor"),
         "server_product": info.get("server_product"), "server_version": info["server_version"],
-        "vendor": ("villagesql" if villagesql_variable(info["name"], info.get("flavor")) else
+        "vendor": ("duckdb" if is_duckdb_variable(info["name"], duckdb_route(info)) else
+                   "villagesql" if villagesql_variable(info["name"], info.get("flavor")) else
                    "percona" if percona_variable(info["name"], info.get("flavor"), info.get("version_tuple"),
                                                  info.get("server_base")) else None),
         "server_identity": info.get("server_identity"), "platform": info.get("platform"),
@@ -833,12 +878,13 @@ def describe(info):
         out["value_bindings"] = value_bindings
     if info.get("flavor") == "villagesql":
         out["server_base"] = info.get("server_base")
-    if out["vendor"] == "villagesql":
+    if out["vendor"] in ("villagesql", "duckdb"):
         from .parameters import documentation
         out["documentation"] = documentation(info["engine"], info.get("version_tuple"), info["name"],
                                                info.get("flavor"))
     if (info["engine"] == "mysql" and info["name"] not in MYSQL_VARIABLES
-            and info["name"] not in mysql_sysvars.SYSVARS and exists):
+            and info["name"] not in mysql_sysvars.SYSVARS
+            and _alisql_duckdb_entry(info["name"], info.get("flavor")) is None and exists):
         out["notes"].append("myflames has no source-verified record of whether %s can change while the server runs; "
                             "the server decides (error 1238 when it cannot)." % info["name"])
     if info["name"] == "innodb_buffer_pool_size":

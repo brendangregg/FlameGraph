@@ -320,4 +320,10 @@ def build_chart_data(root, title="Query plan", engine=None,
     }
     if compact:
         payload["highlight_messages"] = highlight_messages
+    if root.get("engine") == "duckdb":
+        payload["timing_basis"] = "cpu_summed_over_threads"
+        wall_ms = _number(root.get("duckdb_wall_ms"))
+        if wall_ms is not None:
+            payload["wall_ms"] = wall_ms
+
     return _clean(payload)

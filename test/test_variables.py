@@ -1602,6 +1602,36 @@ if __name__ == '__main__':
 class TestGeneratedCatalogTypes(unittest.TestCase):
     """Facts the generated catalog adds on top of the hand-verified map."""
 
+    def test_alisql_duckdb_source_catalog_types_scopes_flags_and_descriptions(self):
+        from myflames import alisql_duckdb_sysvars
+        self.assertEqual(alisql_duckdb_sysvars.SYSVARS["duckdb_mode"], ("global", "enum", "ro"))
+        self.assertEqual(alisql_duckdb_sysvars.VALUES["duckdb_mode"], ("NONE", "ON"))
+        self.assertEqual(alisql_duckdb_sysvars.SYSVARS["duckdb_threads"], ("global", "integer", ""))
+        self.assertEqual(alisql_duckdb_sysvars.SYSVARS["duckdb_copy_ddl_threads"], ("both", "integer", ""))
+        source = Path(V.__file__).with_name("alisql_duckdb_sysvars.py").read_text(encoding="utf-8")
+        self.assertIn("duckdb_mode ro at sql/sys_vars_ext.cc:46", source)
+        self.assertIn("duckdb_temp_directory ro at sql/sys_vars_ext.cc:59", source)
+
+        common = {"engine": "mysql", "flavor": "alisql", "server_version": "8.0.44-3-alisql-dev",
+                  "version_tuple": (8, 0, 44), "in_global": True, "in_session": True,
+                  "global_value": "ON", "session_value": "ON", "catalog": None, "metadata": None,
+                  "info": None, "platform": "Linux", "notes": []}
+        mode = V.describe(dict(common, name="duckdb_mode"))
+        self.assertEqual((mode["scope"], mode["dynamic"], mode["type"], mode["values"]),
+                         ("global", False, "enum", ["NONE", "ON"]))
+        self.assertIn("legal values are NONE and ON", mode["description"])
+        threads = V.describe(dict(common, name="duckdb_threads", global_value="2", session_value="2"))
+        self.assertEqual((threads["scope"], threads["dynamic"], threads["type"]),
+                         ("global", True, "integer"))
+        self.assertFalse(any("no source-verified record" in note for note in threads["notes"]))
+        unknown = V.describe(dict(common, name="duckdb_unknown_variable"))
+        self.assertTrue(any("no source-verified record" in note for note in unknown["notes"]))
+        other_flavor = V.describe(dict(common, flavor="mysql", name="duckdb_threads"))
+        self.assertTrue(any("no source-verified record" in note for note in other_flavor["notes"]))
+        size = V.describe(dict(common, name="duckdb_memory_limit", global_value="1048576"))
+        mysql_size = V.describe(dict(common, flavor="mysql", name="sort_buffer_size", global_value="1048576"))
+        self.assertEqual((size["type"], mysql_size["type"]), ("bytes", "bytes"))
+
     def test_generated_flagsets_take_their_flags_from_the_live_value(self):
         from myflames import variables as V
         info = {"name": "optimizer_trace", "engine": "mysql", "global_value": "enabled=off,one_line=off",

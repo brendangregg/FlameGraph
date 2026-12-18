@@ -7,7 +7,7 @@ reader's rules. A label describes application timing, not permission or a
 promise that an arbitrary value will pass the separate change review.
 """
 from . import dbops, mysql_sysvar_help, sysvar_docs, variables
-from .server_info import has_percona_features, percona_variable, product_identity, villagesql_variable
+from .server_info import duckdb_route, has_percona_features, percona_variable, product_identity, villagesql_variable
 
 
 SCHEMA_VERSION = "parameters-1.0"
@@ -81,6 +81,12 @@ def documentation(engine, version_tuple, name, flavor=None, base=None):
     name = (name or "").lower()
     if not variables._NAME.match(name):
         return None
+    route = duckdb_route({"engine": engine, "flavor": flavor})
+    if variables.is_duckdb_variable(name, route):
+        url = ("https://github.com/MariaDB/server/blob/11.4/storage/duckdb/README.md"
+               if route == "mariadb-plugin" else
+               "https://github.com/alibaba/AliSQL/blob/AliSQL-8.0.44-3/wiki/duckdb/duckdb-en.md")
+        return {"url": url, "source": "DuckDB documentation"}
     if villagesql_variable(name, flavor):
         return {"url": "https://villagesql.com/docs/en/8.4/stable/reference.md",
                 "source": "VillageSQL documentation"}
@@ -130,7 +136,7 @@ def _flavor(engine, flavor, globals_):
     """Prefer the caller's flavor, otherwise use the server's version fields."""
     if engine == "mariadb":
         return "mariadb"
-    if flavor in ("mysql", "percona", "villagesql", "readyset"):
+    if flavor in ("mysql", "percona", "villagesql", "readyset", "alisql"):
         return flavor
     return product_identity(globals_.get("version"), globals_.get("version_comment"))["flavor"]
 
@@ -148,7 +154,8 @@ def compute_parameters(engine, version_tuple, rows=None, info_rows=None, persist
     modifiable="none" means the server sets the value; no option or SET changes it.
     *flavor* marks VillageSQL additions with ``vendor: "villagesql"`` and
     Percona additions with ``vendor: "percona"`` on Percona Server or the
-    VillageSQL Percona codebase. Every other item has ``vendor: None``.
+    VillageSQL Percona codebase. AliSQL DuckDB variables use the generated
+    AliSQL catalog; every other item has ``vendor: None`` unless documented.
     """
     mysql = engine == "mysql"
     # MySQL 5.7 has neither performance_schema.variables_info nor
@@ -168,6 +175,7 @@ def compute_parameters(engine, version_tuple, rows=None, info_rows=None, persist
                 {name: row.get("global_value") for name, row in catalog.items()})
     associations = _check_names(checks)
     flavor = _flavor(engine, flavor, globals_)
+    route = duckdb_route({"engine": engine, "flavor": flavor})
     if flavor == "villagesql" and base is None:
         base = product_identity(globals_.get("version"), globals_.get("version_comment"),
                                 globals_.get("villagesql_server_version")).get("base")
@@ -176,6 +184,7 @@ def compute_parameters(engine, version_tuple, rows=None, info_rows=None, persist
     for name, value in sorted(globals_.items()):
         info = {"name": name, "engine": engine, "version_tuple": version_tuple,
                 "in_global": True, "in_session": False, "global_value": value, "session_value": None,
+                "flavor": flavor,
                 "platform": globals_.get("version_compile_os"), "catalog": catalog.get(name),
                 "info": details.get(name), "metadata": metadata.get(name)}
         scope, _ = variables._scope(info)
@@ -190,7 +199,7 @@ def compute_parameters(engine, version_tuple, rows=None, info_rows=None, persist
         if dynamic is True:
             modifiable = "now"
         elif dynamic is False:
-            flags = variables._flags(name) if mysql else set()
+            flags = variables._flags(name, flavor) if mysql else set()
             # Same rule as the single-variable planner (variables.startup_option).
             if variables.startup_option(info) is False:
                 modifiable = "none"
@@ -198,6 +207,9 @@ def compute_parameters(engine, version_tuple, rows=None, info_rows=None, persist
                 # MySQL 5.7 has no SET PERSIST_ONLY: only the option file changes it.
                 modifiable = "option_file" if not mysql or mysql57 or "np" in flags else "restart"
         description = cat.get("comment") if not mysql else meta.get("documentation") or source_help(version_tuple, name)
+        if mysql and flavor == "alisql" and variables.is_duckdb_variable(name, "alisql"):
+            from . import alisql_duckdb_sysvars
+            description = alisql_duckdb_sysvars.DESCRIPTIONS.get(name) or description
         is_sensitive = dbops.sensitive(name) or name in reported_sensitive
         default = variables._default(info)
         items.append({
@@ -219,7 +231,8 @@ def compute_parameters(engine, version_tuple, rows=None, info_rows=None, persist
             "description": description[:600] if description else None,
             "documentation": documentation(engine, version_tuple, name, flavor, base),
             "checks": sorted(associations.get(name, ())),
-            "vendor": ("villagesql" if villagesql_variable(name, flavor) else
+            "vendor": ("duckdb" if variables.is_duckdb_variable(name, route) else
+                       "villagesql" if villagesql_variable(name, flavor) else
                        "percona" if percona_variable(name, flavor, version_tuple, base) else None),
         })
     report = {"schema_version": SCHEMA_VERSION, "complete": all(rowset is not None for rowset in required),

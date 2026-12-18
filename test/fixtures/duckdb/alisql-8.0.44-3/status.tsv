@@ -1,0 +1,10 @@
+Variable_name	Value
+DuckDB_convert_stage_at_startup	FINISHED
+Duckdb_rows_insert	0
+Duckdb_rows_update	0
+Duckdb_rows_delete	0
+Duckdb_rows_insert_in_batch	213095
+Duckdb_rows_update_in_batch	0
+Duckdb_rows_delete_in_batch	0
+Duckdb_commit	43
+Duckdb_rollback	14

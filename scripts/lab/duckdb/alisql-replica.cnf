@@ -1,0 +1,24 @@
+[mysqld]
+server_id=2
+datadir=/var/lib/mysql
+socket=/tmp/mysql.sock
+character_set_server=utf8mb4
+skip_ssl
+bind_address=0.0.0.0
+mysqlx=OFF
+log_bin=/var/lib/mysql/mysql-bin
+gtid_mode=ON
+enforce_gtid_consistency=ON
+# DuckDB replica (HTAP), from how-to-setup-duckdb-node-en.md section 3
+duckdb_mode=ON
+duckdb_require_primary_key=ON
+force_innodb_to_duckdb=ON
+replica_parallel_workers=0
+duckdb_dml_in_batch=ON
+duckdb_update_modified_column_only=ON
+duckdb_multi_trx_in_batch=ON
+duckdb_multi_trx_timeout=5000
+duckdb_multi_trx_max_batch_length=268435456
+duckdb_memory_limit=1073741824
+duckdb_threads=2
+duckdb_temp_directory=/tmp

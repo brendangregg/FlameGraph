@@ -31,7 +31,10 @@ const extra = {
     if (!request.confirmed) return body({ status: 'needs_confirmation', confirmation: {
       token: 'one-use-review', expires_in: 300, title: 'Review SQL', text: 'Confirm the exact SQL.',
       tone: 'danger', statements: [request.sql], count: 1, warnings: ['May wait for metadata locks.'],
-      connection_type: 'production', connection: { user: 'operator', host: 'test', port: 3306 } } });
+      connection_type: 'production', connection: { user: 'operator', host: 'test', port: 3306 },
+      alter_preflight: { prediction: { predicted: false, reason: 'Not predicted: DuckDB',
+        duckdb: { blockers: [{ code: 'generated', text: 'Generated columns are refused.', source: 'blocker source' }],
+          changes: [{ code: 'unique', text: 'Uniqueness is not enforced.', source: 'change source' }] } } } } });
     assert.equal(request.confirm_token, 'one-use-review');
     phase = mode === 'running' ? 'running' : 'complete';
     phases.set(request.tab_id, phase);
@@ -67,6 +70,8 @@ try {
   // The reviewed text is exactly the statement the run request carries (no trailing semicolon is added).
   assert.equal(lastRequest.sql, 'OPTIMIZE TABLE `mftab`.`frag_fpt`');
   assert.match(await h.text('dialog.confirm-sheet'), /test:3306/);
+  assert.match(await h.text('dialog.confirm-sheet .duckdb-conversion'), /Generated columns are refused\..*Source: blocker source/s);
+  assert.match(await h.text('dialog.confirm-sheet .duckdb-conversion'), /Uniqueness is not enforced\..*Source: change source/s);
   await page.keyboard.press('Escape'); await done();
   assert.equal(calls.filter(([kind, request]) => kind === 'run' && request.decline).length, 1);
   const readsBefore = state.seen.length;

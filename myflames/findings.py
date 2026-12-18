@@ -227,6 +227,8 @@ def _docs_for(warning, payload):
     if category == "env" and text.startswith("Table ") and " has no index covering (" in text:
         url = _MISSING_INDEX_DOCS
         key = "missing_index"
+    if ((payload or {}).get("source") or {}).get("engine") == "duckdb":
+        return None
     if ((payload or {}).get("source") or {}).get("engine") == "mariadb":
         page = _MARIADB_DOCS.get(key)
         return _MARIADB_DOCS_BASE + page if page else None

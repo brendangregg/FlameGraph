@@ -1,0 +1,87 @@
+[
+  {
+    "name": "PROJECTION",
+    "children": [
+      {
+        "name": "PERFECT_HASH_GROUP_BY",
+        "children": [
+          {
+            "name": "PROJECTION",
+            "children": [
+              {
+                "name": "PROJECTION",
+                "children": [
+                  {
+                    "name": "HASH_JOIN",
+                    "children": [
+                      {
+                        "name": "SEQ_SCAN",
+                        "children": [],
+                        "extra_info": {
+                          "Table": "duckdb.duck_lab.events",
+                          "Type": "Sequential Scan",
+                          "Projections": [
+                            "customer_id",
+                            "value"
+                          ],
+                          "Estimated Cardinality": "200000"
+                        }
+                      },
+                      {
+                        "name": "SEQ_SCAN",
+                        "children": [],
+                        "extra_info": {
+                          "Table": "duckdb.duck_lab.sales_fact",
+                          "Type": "Sequential Scan",
+                          "Projections": [
+                            "customer_id",
+                            "product"
+                          ],
+                          "Estimated Cardinality": "50000"
+                        }
+                      }
+                    ],
+                    "extra_info": {
+                      "Join Type": "INNER",
+                      "Conditions": "customer_id = customer_id",
+                      "Estimated Cardinality": "1409244"
+                    }
+                  }
+                ],
+                "extra_info": {
+                  "Projections": [
+                    "#0",
+                    "__internal_compress_integral_utinyint(#1, 1)"
+                  ],
+                  "Estimated Cardinality": "1409244"
+                }
+              }
+            ],
+            "extra_info": {
+              "Projections": [
+                "product",
+                "value"
+              ],
+              "Estimated Cardinality": "1409244"
+            }
+          }
+        ],
+        "extra_info": {
+          "Groups": "#0",
+          "Aggregates": [
+            "count_star()",
+            "sum(#1)"
+          ]
+        }
+      }
+    ],
+    "extra_info": {
+      "Projections": [
+        "__internal_decompress_integral_integer(#0, 1)",
+        "#1",
+        "#2"
+      ],
+      "Estimated Cardinality": "1125"
+    }
+  }
+]

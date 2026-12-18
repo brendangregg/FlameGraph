@@ -1553,7 +1553,9 @@ def _lifecycle_response(path, payload, workspace):
                     "code": "client-missing", "error": lc._safe(str(exc), passwords)})
             tools = _dump_tool_capabilities(lc.detect_tools(server=server,
                 check_updates=payload.get("check_updates") is True))
-            return dict(tools, server={k: server[k] for k in ("engine", "version")},
+            # flavor lets the workspace withhold MySQL fallback targets from
+            # VillageSQL and AliSQL while upgrade targets load or fail.
+            return dict(tools, server={k: server[k] for k in ("engine", "version", "flavor") if k in server},
                         offered=lc.offered_tools(server, tools))
         if path == "/api/lifecycle/upgrade-targets":
             from . import upgrade_targets
@@ -1962,7 +1964,7 @@ def _replication_response(path, payload, workspace):
 # Endpoints that open a database connection. Each accepts connection.profile_id
 # so a remembered password is filled in on the server, for that request only.
 #: Read-only live server views answered by _discover_response.
-_SERVER_VIEW_PATHS = ("/api/live/sessions/history", "/api/live/index-suggestion", "/api/live/top", "/api/live/slow-log", "/api/live/running", "/api/live/sessions", "/api/live/ddl-progress", "/api/live/locks",
+_SERVER_VIEW_PATHS = ("/api/live/duckdb-profile/prepare", "/api/live/sessions/history", "/api/live/index-suggestion", "/api/live/top", "/api/live/slow-log", "/api/live/running", "/api/live/sessions", "/api/live/ddl-progress", "/api/live/locks",
                       "/api/live/innodb", "/api/live/error-log", "/api/live/cluster", "/api/live/health",
                       "/api/live/watch", "/api/live/watch/capture",
                       "/api/live/memory", "/api/live/waits", "/api/live/indexes", "/api/live/tables", "/api/live/schemas",
@@ -2206,6 +2208,12 @@ def _connection_test_details(conn, options, password):
     }
     if identity["flavor"] == "villagesql":
         result["server_base"] = identity["base"]
+    # Optional: a server slow to answer SHOW GLOBAL STATUS must not hold up the
+    # result, so the read gets 5 seconds and is then reported as unknown.
+    reader = getattr(conn, "duckdb_facet", None)
+    facet = reader(version, comment, timeout=5) if reader else None
+    if facet is not None:
+        result["duckdb"] = facet
     if databases_error:
         result["databases_error"] = databases_error
     from .ssh_tunnel import through_text
@@ -2669,6 +2677,27 @@ def _accounts_response(path, payload, workspace):
     finally:
         if path == '/api/accounts/apply':
             editor_session.invalidate_privileges(workspace)
+
+
+def _duckdb_profile_response(payload, workspace=None):
+    """Read-only preparation; the returned SQL goes to the editor for review."""
+    from . import duckdb_profile, dbops
+    from .live import connection_options
+    connection = payload.get("connection")
+    store = getattr(workspace, "store", None)
+    options = connection_options(connection)
+    options["query_timeout"] = 30
+    safety = dbops.connection_safety(_request_profile(connection, store), connection, store=store)
+    conn = None
+    try:
+        with _group_guarded_connection(options, connection, store) as conn:
+            return duckdb_profile.prepare(conn, payload.get("schema"), payload.get("query"),
+                                          read_only=safety["read_only"])
+    except ConnectorError as exc:
+        reason = duckdb_profile._error(ConnectorError(dbops.redact(str(exc), options.get("password"))), conn)
+        return {"available": False, "reason": reason, "route": None, "statement": None, "tables": []}
+    except ValueError as exc:
+        _reraise_redacted(exc, options.get("password"))
 
 
 def _catalog_response(payload, path="/api/live/catalog", workspace=None):
@@ -3499,7 +3528,7 @@ def _session_capture_response(payload, workspace):
     No fresh connection is opened and no request password is resolved.
     """
     from . import editor_session as editor
-    from .live import LiveJob, normalize_capture
+    from .live import ALISQL_DUCKDB_PLAN_ERROR, LiveJob, normalize_capture
     tab = editor._tab_id({"tab_id": payload.get("session_tab")})
     _, identity, _, _ = editor._connection_facts(payload, workspace.store)
     session = editor._session_for(editor._registry(workspace), tab, identity)
@@ -3508,7 +3537,12 @@ def _session_capture_response(payload, workspace):
     job = LiveJob(payload)
     if job.repeat != 1 or job.trace:
         raise ValueError("In-session plans support one run without optimizer trace.")
-    raw = session.run_plan(job.query, job.mode, timeout=job.timeout)
+    try:
+        raw = session.run_plan(job.query, job.mode, timeout=job.timeout)
+    except editor.EditorError as exc:
+        if str(exc) == ALISQL_DUCKDB_PLAN_ERROR:
+            exc.capture_query = job.query
+        raise
     _, root, _, _ = _plan({"plan": raw})
     details = root.get("details") or {}
     total = root["total_time"] if job.mode == "analyze" and details.get("actual_last_row_ms") is not None else None
@@ -3859,6 +3893,9 @@ def api_response(path, payload, workspace=None):
     if path == "/api/analysis/prepare-query":
         from .analysis_query import prepare
         return prepare(payload.get("query"))
+    if path == "/api/plan/duckdb-profile":
+        from .duckdb_profile import profile_from_result
+        return {"plan": profile_from_result(payload.get("text"))}
     if path.startswith("/api/session/"):
         if workspace is None:
             raise ValueError("This operation requires a running workspace.")
@@ -4058,6 +4095,8 @@ def api_response(path, payload, workspace=None):
             from . import topology_change
             return topology_change.share_progress(workspace.store, _action_progress(workspace)).get(
                 payload.get('progress_id'))
+        if path == "/api/live/duckdb-profile/prepare":
+            return _duckdb_profile_response(payload, workspace)
         if path in _SERVER_VIEW_PATHS:
             if path in _SINGLE_FLIGHT_READ_PATHS:
                 return _single_flight_read(path, payload, workspace,
@@ -4149,14 +4188,14 @@ def api_response(path, payload, workspace=None):
                 validate_sidecar(original)
                 if hidden:
                     from .plan_privacy import hide_analysis_literals, plan_literal_labels
-                    original = hide_analysis_literals(original, plan_literal_labels(root))
+                    original = hide_analysis_literals(original, plan_literal_labels(root), engine=engine)
                 return {"analysis": original}
             if hidden:
                 from .parser import hide_plan_json_literals, parse_explain
-                from .plan_privacy import hide_literals
+                from .plan_privacy import hide_literals, hide_duckdb_literals
                 text = hide_plan_json_literals(text)
                 root = parse_explain(text)
-                query = hide_literals(query)
+                query = hide_duckdb_literals(query) if engine == "duckdb" else hide_literals(query)
             return {"analysis": build_sidecar(root, analyze_plan(root), query_raw=query)}
         return {"html": render_html_report(text, view_type=view, query_text=query, hide_literals=hidden)}
     if path == "/api/render":
@@ -5090,7 +5129,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                              "/api/editor/use", "/api/editor/file/open", "/api/editor/file/save",
                              "/api/editor/saved/list", "/api/editor/saved/save", "/api/editor/saved/rename",
                              "/api/editor/saved/move", "/api/editor/saved/delete",
-                             "/api/analysis/prepare-query") + _LIFECYCLE_PATHS \
+                             "/api/analysis/prepare-query", "/api/plan/duckdb-profile",
+                             "/api/live/duckdb-profile/prepare") + _LIFECYCLE_PATHS \
                 + _REPLICATION_PATHS + _CATALOG_PATHS + _OBJECT_SEARCH_PATHS + _VARIABLE_PATHS + _TOPOLOGY_CHANGE_PATHS + _ACTION_PATHS + _ACCOUNT_PATHS + _DIAGRAM_PATHS + _SCHEMA_VERSION_PATHS + _COMPARE_PATHS + _APP_UPDATE_PATHS \
                 + _CLIENT_PATHS + _MANAGED_SHELL_PATHS + _NEWS_PATHS + _SETTINGS_PATHS + _PARAM_VERSION_PATHS + _CSV_IMPORT_PATHS + _SLOW_LOG_PATHS \
                 + _SSH_CONNECTION_PATHS + _FILES_PATHS + _CLUSTER_RECOVERY_PATHS + _REMOTE_PATHS + _REMOTE_ACTION_PATHS + ("/api/live/readiness", "/api/connections/import") \
@@ -5151,8 +5191,13 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             self._send_error(413, {"error": str(exc), "code": "session_too_large"})
         except EditorError as exc:
             # busy, identity_mismatch, too_many_sessions, no_session, ...
+            error = {"error": str(exc), "code": exc.code}
+            if getattr(exc, "details", None):
+                error["details"] = request_error_text(exc.details, prefix=False)[:1500]
+            if self.path == "/api/live/start" and isinstance(getattr(exc, "capture_query", None), str):
+                error["query"] = exc.capture_query
             self._send_error(409 if exc.code in ("busy", "identity_mismatch", "too_many_sessions") else 400,
-                             {"error": str(exc), "code": exc.code})
+                             error)
         except Exception as exc:
             if self.path in _REMOTE_ACTION_PATHS:
                 from .remote_actions import RemoteActionRefusal

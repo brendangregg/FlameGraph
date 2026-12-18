@@ -766,9 +766,11 @@ class TestWorkspaceAPI(unittest.TestCase):
             conn.server_version.return_value = '9.7.0'
             conn.is_mariadb.return_value = False
             conn.server_version_comment.return_value = 'MySQL Community Server - GPL'
+            conn.duckdb_facet.return_value = None
             conn.query_rows.return_value = [['inventory'], [], ['reporting']]
             status, body, _ = self.request('/api/connection/test', {'connection': {
                 'host': 'localhost', 'port': '3307', 'password': 'secret-for-test'}})
+            self.assertNotIn('duckdb', body)
             self.assertEqual((status, body), (200, {'version': '9.7.0', 'engine': 'mysql', 'flavor': 'mysql',
                                                     'product': 'MySQL', 'schemas': ['inventory', 'reporting'],
                                                     'databases': ['inventory', 'reporting'],
