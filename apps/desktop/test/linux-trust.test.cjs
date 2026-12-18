@@ -20,6 +20,11 @@ function tree(entries = {}, realpath = file => file) {
     const entry = entries[file];
     if (entry instanceof Error) throw entry;
     return stat(entry);
+  }, readlinkSync(file) {
+    // Linux follows links one at a time, so a fake link needs its target.
+    const entry = entries[file];
+    if (entry && typeof entry.target === 'string') return entry.target;
+    throw Object.assign(new Error('not a link'), { code: 'EINVAL' });
   } };
 }
 const missing = () => Object.assign(new Error('missing'), { code: 'ENOENT' });
@@ -39,7 +44,7 @@ test('POSIX trust checks supplied and resolved ancestry, ownership, modes and ls
   assert.equal(updater.trustedPosixPath(file, tree({ '/srv': { mode: 0o777 } }, resolved), 1001), false);
   assert.equal(updater.trustedPosixPath(file, tree({ '/home': { mode: 0o777 } }, resolved), 1001), false);
   // Link permission bits do not confer write access, but its owner still matters.
-  const link = { mode: 0o777, isSymbolicLink: () => true };
+  const link = { mode: 0o777, isSymbolicLink: () => true, target: resolved(file) };
   assert.equal(updater.trustedPosixPath(file, tree({ [file]: link }, resolved), 1001), true);
   assert.equal(updater.trustedPosixPath(file, tree({ [file]: { ...link, uid: 12345 } }, resolved), 1001), false);
   assert.equal(updater.trustedPosixPath(file, tree({}, () => { throw missing(); }), 1001), false);
