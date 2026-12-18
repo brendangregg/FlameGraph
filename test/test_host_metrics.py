@@ -173,7 +173,8 @@ class TestPlainVm(unittest.TestCase):
         self.assertEqual(memory['available_bytes'], 2097152 * 1024)
         self.assertEqual(memory['thp'], {'enabled': 'madvise', 'defrag': 'madvise'})
         self.assertEqual(memory['major_faults_per_s'], 0.2)
-        self.assertIsNone(memory['swap_in_per_s'])
+        # /proc/vmstat pswpin and pswpout, pages per second over the window.
+        self.assertEqual((memory['swap_in_per_s'], memory['swap_out_per_s']), (0.0, 0.0))
         self.assertEqual(self.report['kernel']['vm.swappiness'], 60)
         self.assertEqual(self.report['kernel']['net.core.somaxconn'], 4096)
 
@@ -628,3 +629,19 @@ class TestSessionLease(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestSwapRates(unittest.TestCase):
+    def test_swap_pages_per_second_over_the_window(self):
+        report, _remote = report_for('cgroup_cpu_max')
+        self.assertEqual((report['memory']['swap_in_per_s'], report['memory']['swap_out_per_s']), (50.0, 60.0))
+
+    def test_unreadable_vmstat_leaves_swap_rates_unknown_not_zero(self):
+        report, _remote = report_for('no_psi')
+        self.assertIsNone(report['memory']['swap_in_per_s'])
+        self.assertIsNone(report['memory']['swap_out_per_s'])
+        self.assertIn('/proc/vmstat', [u['path'] for u in report['unreadable']])
+
+    def test_parse_vmstat_keeps_only_the_swap_counters(self):
+        self.assertEqual(hm.parse_vmstat('nr_free_pages 5\npswpin 7\npswpout 9\nbad line here\n'),
+                         {'pswpin': 7, 'pswpout': 9})

@@ -25,6 +25,9 @@ Sources (upstream locations; the downloaded copies live in the batch refs):
                          ctxt, procs_running, procs_blocked.
   /proc/meminfo          man-pages proc_meminfo(5): MemTotal, MemAvailable,
                          SwapTotal, SwapFree (kB).
+  /proc/vmstat           man-pages proc_vmstat(5): pswpin, pswpout (since
+                         2.6.0), counted in pages (mm/page_io.c
+                         count_vm_events(PSWPIN|PSWPOUT, pages)).
   /proc/diskstats        Documentation/admin-guide/iostats.rst (17 fields after
                          the three name columns; field 9 is a gauge, the rest
                          are counters).
@@ -60,9 +63,7 @@ report notes and each comment): /proc/sys/kernel/{hostname,osrelease},
 sectors, USER_HZ of 100, partition naming (sdXN, nvmeXnYpZ), the "[x]" marker
 in the transparent hugepage files, and the eBPF readiness files (BTF,
 lockdown, perf_event_paranoid, unprivileged_bpf_disabled, kptr_restrict),
-whose names come from the lab facts of 2026-12-18. /proc/vmstat is not read
-because the references do not describe it: swap_in_per_s and swap_out_per_s
-stay null.
+whose names come from the lab facts of 2026-12-18.
 """
 import contextlib
 import datetime
@@ -97,7 +98,7 @@ _CGROUP = r'/sys/fs/cgroup(?P<cg>(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*){0,16})'
 # Compiled patterns of every path read; nothing else is ever read. Patterns
 # carry a pid and tid group where one exists: _Reader refuses another process.
 ALLOWED = tuple(re.compile(pattern) for pattern in (
-    r'/proc/(stat|loadavg|uptime|meminfo|diskstats)',
+    r'/proc/(stat|loadavg|uptime|meminfo|diskstats|vmstat)',
     r'/proc/pressure/(cpu|memory|io)',
     r'/proc/net/(snmp|netstat|tcp|tcp6)',
     r'/proc/sys/kernel/(hostname|osrelease)',
@@ -346,6 +347,16 @@ def parse_psi(text):
     return out
 
 
+def parse_vmstat(text):
+    """pswpin and pswpout from /proc/vmstat ("name value" lines), as ints."""
+    out = {}
+    for line in (text or '').splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ('pswpin', 'pswpout'):
+            out[parts[0]] = _int(parts[1])
+    return out
+
+
 def parse_meminfo(text):
     info = parse_kv(text)
     return {key: _kb(info.get(key)) for key in ('MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree')}
@@ -522,6 +533,8 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
     uptime = (sample['uptime'] or '').split()
     sample['uptime'] = _float(uptime[0]) if uptime else None
     sample['meminfo'] = parse_meminfo(sample['meminfo']) if sample['meminfo'] is not None else None
+    vmstat = reader.read('/proc/vmstat')
+    sample['vmstat'] = parse_vmstat(vmstat) if vmstat is not None else None
 
     sample['psi'] = {}
     for resource in ('cpu', 'memory', 'io'):
@@ -855,12 +868,15 @@ def _memory(first, second, seconds, notes):
     major = None
     if a and b and a['starttime'] == b['starttime']:
         major = _rate(a['majflt'], b['majflt'], seconds)
-    notes.append('major_faults_per_s counts the server process only; swap_in_per_s and swap_out_per_s are empty '
-                 'because /proc/vmstat is not read.')
+    notes.append('major_faults_per_s counts the server process only; swap_in_per_s and swap_out_per_s are '
+                 'host-wide pages per second (/proc/vmstat pswpin, pswpout).')
+    v1, v2 = first.get('vmstat') or {}, second.get('vmstat') or {}
+    swap_in = _rate(v1.get('pswpin'), v2.get('pswpin'), seconds)
+    swap_out = _rate(v1.get('pswpout'), v2.get('pswpout'), seconds)
     thp = second.get('thp') or {}
     return {'total_bytes': meminfo.get('MemTotal'), 'available_bytes': meminfo.get('MemAvailable'),
             'swap_total_bytes': meminfo.get('SwapTotal'), 'swap_free_bytes': meminfo.get('SwapFree'),
-            'swap_in_per_s': None, 'swap_out_per_s': None, 'major_faults_per_s': major,
+            'swap_in_per_s': swap_in, 'swap_out_per_s': swap_out, 'major_faults_per_s': major,
             'thp': {'enabled': thp.get('enabled'), 'defrag': thp.get('defrag')}}
 
 

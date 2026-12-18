@@ -170,3 +170,8 @@ nonvoluntary_ctxt_switches:	90
 Name:	ib_pg_flush_co
 voluntary_ctxt_switches:	2200
 nonvoluntary_ctxt_switches:	90
+=== /proc/vmstat
+nr_free_pages 12345
+pswpin 1500
+pswpout 2600
+pgmajfault 9
