@@ -213,6 +213,80 @@
   margin: 0;
   padding: 0;
   list-style: none;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+/* The inspector's own list indent (.inspector-block ul) does not apply to
+   these rows. */
+.inspector-block ul.report-section-findings {
+  padding: 0;
+}
+/* On the section's detail page the findings take both columns. */
+.is-detail .inspector-block:has(> .report-section-findings) {
+  grid-column: 1 / -1;
+}
+.report-section-findings > li + li {
+  border-top: 1px solid var(--line);
+}
+/* One finding per row: status, title, then its value on the right, like the
+   report's own lists. */
+.report-section-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 32px;
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+  text-align: left;
+  cursor: pointer;
+}
+.report-section-link:hover {
+  background: var(--surface-subtle);
+}
+.report-section-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.report-section-link > .status-pill {
+  flex: none;
+  width: 92px;
+}
+.report-section-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.report-section-value {
+  flex: none;
+  max-width: 45%;
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  .report-section-link {
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+  }
+  .report-section-link > .status-pill {
+    width: auto;
+  }
+  .report-section-value {
+    flex-basis: 100%;
+    max-width: none;
+    text-align: left;
+  }
 }
 .report-scan-table + .report-scan-table {
   margin-top: var(--space-3);
