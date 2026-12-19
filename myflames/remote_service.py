@@ -33,9 +33,10 @@ _UNSET = object()
 
 
 def _safe(text, *secrets):
-    for secret in secrets:
-        text = dbops.redact(text, secret)
-    return terminal_text(text)
+    if text is None:
+        return None
+    from . import remote_actions
+    return remote_actions._redact_text(text, *secrets)
 
 
 def _finite(value):
@@ -57,6 +58,52 @@ def _positive_pid(value):
         return value if value > 0 else None
     pid = _integer(value)
     return pid if pid is not None and pid > 0 else None
+
+
+_SHOW_PROPERTY_LINE = re.compile(r'^[A-Za-z][A-Za-z0-9_]*=', re.M)
+_TIMESTAMP_VALUE_ERROR = re.compile(r'\binvalid value:\s*unix\.', re.I)
+_TIMESTAMP_FLAG_ERROR = re.compile(
+    r'(?:unrecognized|unknown|invalid|unsupported|not supported)[^\n]*--timestamp\b'
+    r'|--timestamp\b[^\n]*(?:unrecognized|unknown|invalid|unsupported|not supported)',
+    re.I,
+)
+
+
+def read_systemd_show(run_read, units):
+    """Read fixed service properties, with one bounded older-systemd fallback."""
+    argv = ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES,
+            '--timestamp=unix', '--'] + list(units)
+    # Validate even injected readers: this helper can never retry a write or
+    # expand the existing one-unit / fixed-candidates read allowlist.
+    galera_host._command(argv, read_only=True)
+    result = run_read(argv)
+    code = result.get('exit_code')
+    output = galera_host.parse_text(result)
+    # Unix formatting was added in v251 (NEWS, "systemctl's --timestamp="):
+    # https://github.com/systemd/systemd/blob/v251/NEWS
+    # v247-v250 accept --timestamp=utc (v249 prints "Invalid value: unix." for
+    # unix, without naming timestamp); falling back to --timestamp=utc preserves
+    # UTC timestamps in every host timezone. Older systemd (< v247) reports an
+    # unknown/unrecognized option naming --timestamp, where the flag is dropped.
+    # Output that already includes Name=value property lines (for example
+    # ExecMainStartTimestamp=@... on a failed/not-found unit) is never retried.
+    # A host without systemd (exit 127, "not been booted with systemd",
+    # "Failed to connect to bus") is not retried. Only a completed command error
+    # with a short, complete reply is eligible; SSH 255/signals are not exits
+    # proving command completion. The retry keeps the guarded reader.
+    if (result.get('outcome') == 'error' and type(code) is int and 0 < code < 255 and code != 127
+            and not result.get('truncated') and isinstance(output, str)
+            and len(output.encode('utf-8')) <= 4096
+            and not _SHOW_PROPERTY_LINE.search(output)):
+        retry_argv = None
+        if _TIMESTAMP_VALUE_ERROR.search(output):
+            retry_argv = ['--timestamp=utc' if arg == '--timestamp=unix' else arg for arg in argv]
+        elif _TIMESTAMP_FLAG_ERROR.search(output):
+            retry_argv = [arg for arg in argv if arg != '--timestamp=unix']
+        if retry_argv is not None:
+            galera_host._command(retry_argv, read_only=True)
+            result = run_read(retry_argv)
+    return result
 
 
 def _epoch(value):
@@ -1338,14 +1385,8 @@ def read_service(store, profile_id, conn, guard=None, database_password=None, re
             return result
 
         units = (link['unit'],) if link['unit'] else galera_host.SERVICE_CANDIDATES
-        argv = ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES, '--timestamp=unix', '--'] + list(units)
-        result = run(argv)
+        result = read_systemd_show(run, units)
         output = result.get('output', '')
-        if result['exit_code'] != 0 and 'timestamp' in output.lower() and re.search(
-                r'(?:unrecognized|unknown|invalid|unsupported|not supported)', output, re.I):
-            argv.remove('--timestamp=unix')
-            result = run(argv)
-            output = result.get('output', '')
         lower = output.lower()
         if (result['exit_code'] == 127 or 'system has not been booted with systemd' in lower
                 or 'failed to connect to bus' in lower and 'host is down' in lower

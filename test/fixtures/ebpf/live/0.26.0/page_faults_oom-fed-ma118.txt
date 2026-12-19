@@ -1,0 +1,7 @@
+stdin:9:5-34: WARNING: Return value discarded.
+    delete(@target_threads, $tid);
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:14:36-65: WARNING: Return value discarded.
+  if (@target_threads[$tid] > 0) { delete(@target_threads, $tid); }
+                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{"type": "attached_probes", "count": 5, "data": {"probes": 5}}

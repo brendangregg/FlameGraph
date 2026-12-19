@@ -358,9 +358,7 @@ def _discover_response(path, payload, workspace=None):
                 return _kill_sheet_report(conn, lock_report, payload.get("limit", 500),
                                           waits_only=payload.get("waits_only") is True)
             if path == "/api/live/health":
-                from .health import DEFAULT_INTERVAL, health_report
-                return health_report(conn, payload.get("interval", DEFAULT_INTERVAL),
-                                     with_identity=payload.get("with_identity") is True)
+                return _health_host_response(conn, payload, workspace)
             if path == "/api/live/watch":
                 from .watch import DEFAULT_LIMIT, watch_report
                 return watch_report(conn, payload.get("limit", DEFAULT_LIMIT))
@@ -428,7 +426,8 @@ def _report_response(payload, options, schemas, workspace=None):
 
     def work():
         with _group_guarded_connection(options, connection, getattr(workspace, "store", None)) as conn:
-            return report_module.analysis_report(conn, interval, schemas=schemas, require_choice_above=limit)
+            return report_module.analysis_report(conn, interval, schemas=schemas, require_choice_above=limit,
+                                                 host=_report_host(conn, connection, workspace))
     try:
         return _single_flight_read("/api/live/report", payload, workspace, work,
                                    options=options, exclusive=True)
@@ -2111,6 +2110,8 @@ _WRITE_PATHS = _WRITE_PATHS + _CSV_IMPORT_WRITE_PATHS
 # and _CONNECTION_PATHS: _remote_response fills credentials only after
 # validating the saved link, group consent and endpoint.
 from .remote_service import PATHS as _REMOTE_PATHS
+from .remote_trace import PATHS as _REMOTE_TRACE_PATHS
+_WRITE_PATHS = _WRITE_PATHS + ("/api/remote/trace/run",)
 #: Remote management actions (remote_actions.py for the three service actions,
 #: remote_cluster_actions.py for the Galera and InnoDB Cluster actions). plan reads
 #: the host and issues a one-use review token; run is a risky host write that owns
@@ -3571,6 +3572,260 @@ def _session_capture_response(payload, workspace):
     return {"id": job.id, "state": job.state}
 
 
+def _remote_trace_response(path, payload, workspace):
+    """Reject extra/missing keys before looking up any host or credential."""
+    from . import remote_actions, remote_trace
+    expected = remote_trace.FIELDS[path]
+    if set(payload) != expected:
+        raise ValueError('Send exactly these fields: ' + ', '.join(sorted(expected)) + '.')
+    if workspace is None:
+        raise ValueError('This operation requires a running workspace.')
+    try:
+        return remote_trace.response(path, payload, workspace)
+    except remote_actions.RemoteActionRefusal as exc:
+        secrets = request_secrets.values()
+        raise remote_actions.RemoteActionRefusal(
+            remote_trace._redact_text(str(exc), secrets), code=exc.code,
+            fix=remote_trace._redact_text(exc.fix, secrets) if exc.fix is not None else None,
+            sudoers_line=remote_trace._redact_text(exc.sudoers_line, secrets) if exc.sudoers_line is not None else None
+        ) from None
+    except (ValueError, ConnectorError) as exc:
+        raise ValueError(remote_trace._redact_text(str(exc), request_secrets.values())) from None
+
+
+def _host_secrets(conn, connection, target, workspace):
+    """Collect the SSH secret and SQL password of this connection for redaction."""
+    from . import remote_service, ssh_connections
+    found = []
+
+    def add(value):
+        if isinstance(value, str) and value and value not in found:
+            found.append(value)
+
+    add(getattr(conn, 'password', None))
+    if isinstance(connection, dict):
+        add(connection.get('password'))
+    for value in request_secrets.values():
+        add(value)
+    if workspace is not None and getattr(workspace, 'store', None) is not None:
+        if isinstance(connection, dict) and connection.get('profile_id'):
+            try:
+                filled = workspace.store.connection_with_saved_password(connection)
+                add(filled.get('password'))
+            except Exception:
+                pass
+        ssh = target.get('ssh') if isinstance(target, dict) else None
+        if ssh is None and isinstance(connection, dict) and connection.get('profile_id'):
+            try:
+                link = workspace.store.remote_access_effective(connection['profile_id'])
+                if link and link.get('ssh_connection_id'):
+                    ssh = ssh_connections.get(workspace.store, link['ssh_connection_id'])
+            except Exception:
+                ssh = None
+        if ssh is not None:
+            try:
+                add(remote_service._secret(ssh))
+            except Exception:
+                pass
+    return tuple(found)
+
+
+def _host_attach(conn, connection, workspace):
+    """The proved target of an already open SSH session, for automatic reads.
+
+    Returns ``(target, pid, paths, start_time)``, or None when no session or
+    in-session proof exists. A cache lookup only (never a sign-in). Raises
+    ValueError (or ConnectorError) when the link, the proof or the process
+    does not hold.
+    """
+    import copy
+    from . import host_metrics, remote_actions, remote_trace
+    profile_id = connection.get('profile_id')
+    if workspace is None or not profile_id:
+        return None
+    with host_metrics.session_for(workspace.store, profile_id) as remote:
+        if remote is None:
+            return None
+        target = remote_trace._target(workspace, connection)
+        with remote_trace._LOCK:
+            cached = copy.deepcopy(remote_trace._registry(workspace)['proofs'].get(profile_id))
+        if (not isinstance(cached, dict)
+                or cached.get('link_core') != target['link_core']
+                or cached.get('trust') != target['trust']
+                or cached.get('identity') != target['identity']
+                or not isinstance(cached.get('proof'), dict)
+                or cached['proof'].get('status') != 'proved'
+                or cached['proof'].get('pid') is None
+                or cached['proof'].get('start_time') is None):
+            return None
+        pid = remote_trace._refresh_pid(conn, cached['proof'])
+        if pid is None or pid != cached['proof']['pid']:
+            raise ValueError('The proved process changed. Read host again.')
+        try:
+            start_time = remote_trace._start_time(remote, pid)
+        except remote_actions.RemoteActionRefusal as exc:
+            if exc.code == 'pid_unreadable':
+                raise ValueError('The proved process changed. Read host again.') from None
+            raise
+        if start_time != cached['proof']['start_time']:
+            raise ValueError('The proved process changed. Read host again.')
+        paths = remote_trace._paths(conn)
+        return target, pid, paths, start_time
+
+
+def _host_second_sample(conn, workspace, attached, profile_id):
+    """The closing host sample under its own look-only lease, after rechecking
+    that the same process still runs."""
+    import copy
+    from . import host_metrics, remote_trace
+    target, pid, paths, start_time = attached
+    with host_metrics.session_for(workspace.store, profile_id) as remote:
+        if remote is None:
+            raise ValueError('The SSH session closed. Read host to open it again.')
+        sample = host_metrics.take_sample(remote, pid, paths=paths)
+        remote_trace._current(workspace, target)
+        with remote_trace._LOCK:
+            cached = copy.deepcopy(remote_trace._registry(workspace)['proofs'].get(profile_id))
+        proof = cached.get('proof') if isinstance(cached, dict) else None
+        current_pid = remote_trace._refresh_pid(conn, proof)
+        if current_pid != pid or remote_trace._start_time(remote, pid) != start_time:
+            raise ValueError('The database process changed between host samples.')
+        return sample
+
+
+def _status_rates(first, second, restarted=False):
+    """Per-second SQL status rates over two Health samples (host cross-checks)."""
+    from . import remote_trace
+    return {} if restarted else remote_trace._status_rates(first, second)
+
+
+def _report_host(conn, connection, workspace):
+    """Host input for the Full analysis report, which never opens SSH.
+
+    None when the connection has no Remote management link (the checklist's
+    OS line stays "not checked"); a ``no_session`` stub when no proved
+    session is open; otherwise a callable that report.analysis_report calls
+    after its views, so the host window spans the report's own windows.
+    """
+    from . import health, host_metrics, host_rules, remote_trace
+    profile_id = connection.get('profile_id')
+    if workspace is None or not profile_id:
+        return None
+    try:
+        if not workspace.store.remote_access_effective(profile_id):
+            return None
+    except ValueError:
+        return None
+    unavailable = {'state': 'no_session', 'reason': 'Read host to open its SSH session.',
+                   'link': 'remote-management'}
+    attached = None
+    try:
+        attached = _host_attach(conn, connection, workspace)
+        if attached is None:
+            return unavailable
+        variables = remote_trace._sql_variables(conn)
+        sql_first = health.take_sample(conn)
+        with host_metrics.session_for(workspace.store, profile_id) as remote:
+            if remote is None:
+                raise ValueError('The SSH session closed. Read host to open it again.')
+            host_first = host_metrics.take_sample(remote, attached[1], paths=attached[2])
+    except (ValueError, ConnectorError) as exc:
+        secrets = _host_secrets(conn, connection, attached[0] if attached else None, workspace)
+        return dict(unavailable, reason=remote_trace._redact_text(str(exc), secrets))
+
+    def finish(_runs):
+        secrets = _host_secrets(conn, connection, attached[0], workspace)
+        try:
+            sql_second = health.take_sample(conn)
+            host_second = _host_second_sample(conn, workspace, attached, profile_id)
+            sql = {'variables': variables, 'status': sql_second['status'],
+                   'status_rates': _status_rates(sql_first, sql_second)}
+            family = host_rules.host_family(host_metrics.compare(host_first, host_second), sql)
+            return {'family': remote_trace._redact_value(family, secrets)}
+        except (ValueError, ConnectorError) as exc:
+            return dict(unavailable, reason=remote_trace._redact_text(str(exc), secrets))
+    return finish
+
+
+def _health_host_response(conn, payload, workspace):
+    """Share Health's sample window with an already open, proved SSH host.
+
+    This path never calls a session opener or galera_host.run. An in-session
+    proof and current endpoint/key/link are required, even for Files sessions.
+    """
+    from . import health, host_metrics, host_rules, remote_trace
+    interval = health._check_interval(payload.get('interval', health.DEFAULT_INTERVAL))
+    with_identity = payload.get('with_identity') is True
+    connection = payload.get('connection') or {}
+    profile_id = connection.get('profile_id')
+    unavailable = {'state': 'no_session', 'reason': 'Read host to open its SSH session.',
+                   'link': 'remote-management'}
+    attached = None
+    try:
+        attached = _host_attach(conn, connection, workspace)
+    except (ValueError, ConnectorError) as exc:
+        secrets = _host_secrets(conn, connection, None, workspace)
+        unavailable['reason'] = remote_trace._redact_text(str(exc), secrets)
+    host_ready = attached is not None
+    if not host_ready:
+        report = health.health_report(conn, interval, with_identity=with_identity)
+        report['host'] = unavailable
+        return report
+
+    # Reuse Health's readers, arithmetic and identity rules. Sampling the host
+    # does not add a second sleep window or launch a background read.
+    read_cancel.check()
+    if with_identity:
+        first = health.take_sample(conn, with_identity=True, include_variables=True)
+        variables = first['variables']
+    else:
+        variables = health.read_variables(conn)
+        first = health.take_sample(conn)
+    host_first = None
+    try:
+        with host_metrics.session_for(workspace.store, profile_id) as remote:
+            if remote is None:
+                unavailable['reason'] = 'The SSH session closed. Read host to open it again.'
+            else:
+                host_first = host_metrics.take_sample(remote, attached[1], paths=attached[2])
+    except (ValueError, ConnectorError) as exc:
+        secrets = _host_secrets(conn, connection, attached[0], workspace)
+        unavailable['reason'] = remote_trace._redact_text(str(exc), secrets)
+    remaining = interval - (time.monotonic() - first['t'])
+    if remaining > 0:
+        read_cancel.wait(remaining)
+    read_cancel.check()
+    second = health.take_sample(conn, with_identity=with_identity)
+    report = health.compute_health(first, second, variables, interval)
+    if with_identity:
+        a, b = first['reading_server'], second['reading_server']
+        if a.get('verified') and b.get('verified'):
+            if a['server_key'] != b['server_key'] or a['server']['version'] != b['server']['version']:
+                raise ValueError('The server changed between Health samples. Refresh to sample again.')
+            report['reading_server'] = b
+        else:
+            report['reading_server'] = {'verified': False, 'error':
+                'The server identity could not be verified for both Health samples. Refresh to sample again.'}
+        report['notes'][-1] = ('Statuses are rules of thumb, not verdicts; each metric and diagnostic says which '
+                              "rule it uses. Each window includes this tool's status and identity checks and "
+                              'their connections.')
+    report['host'] = unavailable
+    if host_first is not None:
+        secrets = _host_secrets(conn, connection, attached[0], workspace)
+        try:
+            host_second = _host_second_sample(conn, workspace, attached, profile_id)
+            # Health reads its own few variables; the host checks need more.
+            variables = remote_trace._sql_variables(conn, variables)
+            rates = _status_rates(first, second, restarted=bool(report.get('restarted')))
+            family = host_rules.host_family(host_metrics.compare(host_first, host_second),
+                                            {'variables': variables, 'status': second['status'],
+                                             'status_rates': rates})
+            report['host'] = remote_trace._redact_value(family, secrets)
+        except (ValueError, ConnectorError) as exc:
+            unavailable['reason'] = remote_trace._redact_text(str(exc), secrets)
+    return report
+
+
 def _remote_response(path, payload, workspace):
     """Exact Remote management requests; local metadata never opens a server."""
     from . import connection_groups, dbops, remote_service
@@ -3753,6 +4008,8 @@ def api_response(path, payload, workspace=None):
     if not isinstance(payload, dict):
         raise ValueError("Expected a JSON request object.")
     request_secrets.capture_many(_secret_values(payload))
+    if path in _REMOTE_TRACE_PATHS:
+        return _remote_trace_response(path, payload, workspace)
     if path in _REMOTE_PATHS:
         if workspace is None:
             raise ValueError("This operation requires a running workspace.")
@@ -4483,6 +4740,8 @@ class WorkspaceServer(ThreadingHTTPServer):
             lifecycle = getattr(self, "lifecycle", None)
             if lifecycle is not None:
                 lifecycle.shutdown()
+            from . import remote_trace
+            remote_trace.shutdown(self)
             # Stop running Galera SSH recovery commands and mark spawned runs
             # Outcome unknown before the backend exits. Never let a failure
             # here skip closing the editor, jobs or lifecycle tools.
@@ -4627,7 +4886,7 @@ _SQL_OUTCOME_PATHS = _WRITE_PATHS + ("/api/table-data/apply", "/api/table-data/c
                                      "/api/editor/rollback", "/api/editor/stop", "/api/editor/close",
                                      "/api/editor/use", "/api/lifecycle/cancel", "/api/live/cancel",
                                      "/api/live/cluster/recovery/cancel", "/api/remote/action/cancel",
-                                     "/api/import/csv/stop")
+                                     "/api/import/csv/stop", "/api/remote/trace/cancel")
 
 
 def _unexpected_error_message(path):
@@ -5133,7 +5392,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                              "/api/live/duckdb-profile/prepare") + _LIFECYCLE_PATHS \
                 + _REPLICATION_PATHS + _CATALOG_PATHS + _OBJECT_SEARCH_PATHS + _VARIABLE_PATHS + _TOPOLOGY_CHANGE_PATHS + _ACTION_PATHS + _ACCOUNT_PATHS + _DIAGRAM_PATHS + _SCHEMA_VERSION_PATHS + _COMPARE_PATHS + _APP_UPDATE_PATHS \
                 + _CLIENT_PATHS + _MANAGED_SHELL_PATHS + _NEWS_PATHS + _SETTINGS_PATHS + _PARAM_VERSION_PATHS + _CSV_IMPORT_PATHS + _SLOW_LOG_PATHS \
-                + _SSH_CONNECTION_PATHS + _FILES_PATHS + _CLUSTER_RECOVERY_PATHS + _REMOTE_PATHS + _REMOTE_ACTION_PATHS + ("/api/live/readiness", "/api/connections/import") \
+                + _SSH_CONNECTION_PATHS + _FILES_PATHS + _CLUSTER_RECOVERY_PATHS + _REMOTE_PATHS + _REMOTE_ACTION_PATHS + _REMOTE_TRACE_PATHS + ("/api/live/readiness", "/api/connections/import") \
                 + _BASELINE_PATHS \
                 + (_ACTION_PROGRESS_PATH, "/api/live/proxysql/digests", "/api/live/readyset",
                    "/api/live/readyset/explain-cache", "/api/live/readyset/export-caches"):
@@ -5199,7 +5458,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             self._send_error(409 if exc.code in ("busy", "identity_mismatch", "too_many_sessions") else 400,
                              error)
         except Exception as exc:
-            if self.path in _REMOTE_ACTION_PATHS:
+            if self.path in _REMOTE_ACTION_PATHS + _REMOTE_TRACE_PATHS:
                 from .remote_actions import RemoteActionRefusal
                 if isinstance(exc, RemoteActionRefusal):
                     # A refusal sent nothing to the host and issued no token. The code

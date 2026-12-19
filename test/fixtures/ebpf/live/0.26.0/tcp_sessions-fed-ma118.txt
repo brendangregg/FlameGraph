@@ -1,0 +1,11 @@
+stdin:29:7-37: WARNING: Return value discarded.
+      delete(@conn_ts, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:38:7-34: WARNING: Return value discarded.
+      delete(@owned, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{"type": "attached_probes", "count": 2, "data": {"probes": 2}}
+{"type": "map", "data": {"@closes": {"127.0.0.1,inbound": 25}}}
+{"type": "map", "data": {"@duration_count": {"127.0.0.1,inbound": 25}}}
+{"type": "map", "data": {"@duration_ms": {"127.0.0.1,inbound": 1739}}}
+{"type": "map", "data": {"@opens": {"127.0.0.1,inbound": 25}}}

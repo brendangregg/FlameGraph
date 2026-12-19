@@ -217,22 +217,21 @@ def _is_pxc_node(galera_node):
 
 def _topology_pending_rows(workspace, group_name, member_specs=(), connection=None):
     """Yield pending host-command audits conflicting with this topology or any listed member."""
-    placeholders = ','.join('?' for _ in HOST_CLAIM_OPERATIONS)
-    if connection is None:
-        rows = [row for row in workspace.store.audit_records(status='pending')
-                if row.get('operation') in HOST_CLAIM_OPERATIONS]
-    else:
-        query = 'SELECT id, attempted_at, operation, target FROM audit WHERE status = ? AND operation IN (%s)' % placeholders
-        rows = [
-            {'id': key, 'attempted_at': attempted_at, 'operation': operation, 'target': json.loads(target or '{}')}
-            for key, attempted_at, operation, target in connection.execute(query, ('pending',) + HOST_CLAIM_OPERATIONS)
-        ]
+    # Preserve topology handling of Recovery advisor rows; share recording
+    # cooldown and expiry with the per-host reader, including BEGIN IMMEDIATE.
+    rows = remote_actions._host_claim_rows(workspace, connection, recovery_unknown=False)
     topo_claim = _topology_claim_id(workspace, group_name) if group_name else None
     member_pids = set()
     member_claims = set()
     member_ssh_units = set()
     member_fixed_gcomms = set()
+    member_host_keys = set()
+    member_key_units = []
     for pid, ssh_id, unit, gcomm_uuid in member_specs:
+        m_keys = remote_actions._saved_match_host_key_claims(workspace, ssh_id, connection)
+        if m_keys:
+            member_host_keys.update(m_keys)
+            member_key_units.append((m_keys, unit))
         if pid:
             member_pids.add(pid)
         if ssh_id and unit:
@@ -245,6 +244,30 @@ def _topology_pending_rows(workspace, group_name, member_specs=(), connection=No
         target = row.get('target') or {}
         if not isinstance(target, dict):
             continue
+        if row.get('operation') == remote_actions.TRACE_OPERATION:
+            if (member_host_keys
+                    and member_host_keys.intersection(
+                        remote_actions._row_host_key_claims(workspace, target, connection))):
+                yield row
+                continue
+        elif member_key_units:
+            row_keys = remote_actions._row_host_key_claims(workspace, target, connection, include_members=False)
+            row_unit = target.get('unit')
+            if row_keys and any(
+                m_keys.intersection(row_keys) and (not m_unit or not row_unit or m_unit == row_unit)
+                for m_keys, m_unit in member_key_units
+            ):
+                yield row
+                continue
+            row_member_keys = remote_actions._row_member_host_key_claims(workspace, target, connection)
+            row_member_units = remote_actions._row_member_units(target)
+            if row_member_keys and any(
+                m_keys.intersection(row_member_keys)
+                and (not m_unit or not row_member_units or m_unit in row_member_units)
+                for m_keys, m_unit in member_key_units
+            ):
+                yield row
+                continue
         if topo_claim is not None and target.get('topology_claim') == topo_claim:
             yield row
             continue
@@ -319,19 +342,8 @@ def _claim_cluster_attempt(audit, profile_id, ssh_id, unit, workspace, command, 
     norm_gr_group = galera_recovery._uuid(gr_group_name)
     cluster_claim = remote_actions._cluster_claim_id(
         workspace, galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group)
-
-    def transaction():
-        conn = store._transaction()
-        try:
-            _check_no_pending(profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
-                              galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group)
-            _check_no_topology_pending(workspace, group_name, member_specs=member_specs, connection=conn)
-            return conn
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute('ROLLBACK')
-            conn.close()
-            raise
+    initial_key_claims = (remote_actions._host_key_claims(target.get('host_key_fingerprint'))
+                          or remote_actions._valid_claim_hashes(target.get('host_key_claims')))
 
     def insert(row):
         row = dict(row)
@@ -356,9 +368,40 @@ def _claim_cluster_attempt(audit, profile_id, ssh_id, unit, workspace, command, 
                 if m[3] and galera_recovery._uuid(m[3])
             })
         row['target'] = json.dumps(clean_target)
+
+        # audit_insert opens this transaction before it reads row, so the
+        # host-key claims read under BEGIN IMMEDIATE are the ones stored.
+        def transaction():
+            conn = store._transaction()
+            try:
+                key_claims = initial_key_claims or remote_actions._saved_host_key_claims(workspace, ssh_id, conn)
+                if key_claims:
+                    clean_target['host_key_claims'] = key_claims
+                _check_no_pending(
+                    profile_id, ssh_id, unit, workspace, connection=conn, gcomm_uuid=gcomm_uuid,
+                    galera_cluster_uuid=norm_galera_uuid, gr_group_name=norm_gr_group,
+                    host_key_claims=key_claims,
+                    host_key_fingerprint=target.get('host_key_fingerprint'),
+                )
+                _check_no_topology_pending(workspace, group_name, member_specs=member_specs, connection=conn)
+                if topo_claim is not None:
+                    member_keys = set(key_claims)
+                    for _pid, m_ssh_id, _m_unit, _m_gcomm in member_specs:
+                        member_keys.update(remote_actions._saved_host_key_claims(workspace, m_ssh_id, conn))
+                    if member_keys:
+                        clean_target['member_host_key_claims'] = sorted(member_keys)
+                row['target'] = json.dumps(clean_target)
+                return conn
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute('ROLLBACK')
+                conn.close()
+                raise
+
+        writer._transaction = transaction
         return type(store).audit_insert(writer, row)
 
-    writer._transaction, writer.audit_insert = transaction, insert
+    writer.audit_insert = insert
     audit.store = writer
     try:
         return audit.attempt([command], target=target, verified=verified)
@@ -2830,22 +2873,13 @@ def _verify_cluster_node(workspace, node_ctx, cancel_event):
         # 1. Read systemd state for the verified unit.
         svc = None
         try:
-            res = galera_host.run(
-                ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES, '--timestamp=unix', '--', unit],
-                ssh, ssh_secret, SSH_READ_TIMEOUT,
-                cancel=cancel_event, cap=remote_service.OUTPUT_CAP,
-                host_key_alias=alias, read_only=True, before_login=poll_guard,
-            )
-            out = res.get('output', '')
-            if res.get('exit_code') != 0 and 'timestamp' in out.lower() and re.search(
-                    r'(?:unrecognized|unknown|invalid|unsupported|not supported)', out, re.I):
-                res = galera_host.run(
-                    ['systemctl', 'show', '--property=' + galera_host.SERVICE_PROPERTIES, '--', unit],
-                    ssh, ssh_secret, SSH_READ_TIMEOUT,
+            res = remote_service.read_systemd_show(
+                lambda argv: galera_host.run(
+                    argv, ssh, ssh_secret, SSH_READ_TIMEOUT,
                     cancel=cancel_event, cap=remote_service.OUTPUT_CAP,
                     host_key_alias=alias, read_only=True, before_login=poll_guard,
-                )
-                out = res.get('output', '')
+                ), (unit,),
+            )
             if res.get('outcome') != 'unknown' and res.get('exit_code') not in (None, 255):
                 parsed = remote_service.parse_show(galera_host.parse_text(res), (unit,), hide=(ssh_secret,))
                 svc = remote_service.choose_unit(unit, parsed, None)

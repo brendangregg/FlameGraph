@@ -1,0 +1,5 @@
+{"type": "attached_probes", "data": {"probes": 3}}
+
+
+{"type": "map", "data": {"@offcpu": {ERROR: failed to look up stack id -17 (pid -1): -2
+ERROR: failed to look up stack id -17 (pid -1): -2

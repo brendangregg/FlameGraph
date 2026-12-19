@@ -1,0 +1,39 @@
+stdin:6:3-22: WARNING: Return value discarded.
+  delete(@ts_r, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:29:3-22: WARNING: Return value discarded.
+  delete(@ts_w, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:52:3-22: WARNING: Return value discarded.
+  delete(@ts_f, tid);
+  ~~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 7, "data": {"probes": 7}}
+{"type": "printf", "data": "fs\t1027\t5928\tconnection\tread\t11640\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1404\t8263\tconnection\tread\t33591\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1785\t5928\tconnection\tread\t15649\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1797\t5928\tconnection\tread\t11804\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2174\t8263\tconnection\tread\t22607\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2546\t5928\tconnection\tread\t17515\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2915\t8263\tconnection\tread\t11879\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3275\t5928\tconnection\tread\t18826\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3651\t8263\tconnection\tread\t11993\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4022\t5928\tconnection\tread\t19702\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4407\t8263\tconnection\tread\t20936\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4420\t8263\tconnection\tread\t12263\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4698\t2962\tconnection\twrite\t11202\t#innodb_redo/#ib_redo51\n"}
+{"type": "printf", "data": "fs\t4791\t5928\tconnection\tread\t12822\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5167\t8263\tconnection\tread\t18630\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5540\t5928\tconnection\tread\t15913\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5919\t8263\tconnection\tread\t17237\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6286\t5928\tconnection\tread\t16566\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6299\t5928\tconnection\tread\t11555\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6666\t8263\tconnection\tread\t18373\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7039\t5928\tconnection\tread\t14126\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7410\t8263\tconnection\tread\t16695\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8172\t8263\tconnection\tread\t13696\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8553\t5928\tconnection\tread\t25007\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8565\t5928\tconnection\tread\t11239\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8932\t8263\tconnection\tread\t22586\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9307\t5928\tconnection\tread\t13222\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9696\t8263\tconnection\tread\t34339\tTCP/TCP\n"}

@@ -210,6 +210,7 @@ class TestWorkspaceAPI(unittest.TestCase):
                                   '/api/lifecycle/cancel', '/api/live/cancel',
                                   # Cancelling a host command cannot prove that it did not run.
                                   '/api/live/cluster/recovery/cancel', '/api/remote/action/cancel',
+                                  '/api/remote/trace/cancel',
                                   '/api/import/csv/stop')
         self.assertEqual(set(paths), set(ui._SQL_OUTCOME_PATHS))
         for path in paths:

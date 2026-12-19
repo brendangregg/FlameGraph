@@ -104,6 +104,8 @@ export const SERVER_KINDS = [
   "memory",
   "waits",
   "io",
+  "host",
+  "recordings",
   "locks",
   "indexes",
   "tables",

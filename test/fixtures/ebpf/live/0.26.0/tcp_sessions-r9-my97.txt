@@ -1,0 +1,12 @@
+stdin:29:7-37: WARNING: Return value discarded.
+      delete(@conn_ts, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:38:7-34: WARNING: Return value discarded.
+      delete(@owned, args.skaddr);
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 2, "data": {"probes": 2}}
+{"type": "map", "data": {"@closes": {"127.0.0.1,inbound": 27}}}
+{"type": "map", "data": {"@duration_count": {"127.0.0.1,inbound": 27}}}
+{"type": "map", "data": {"@duration_ms": {"127.0.0.1,inbound": 1181}}}
+{"type": "map", "data": {"@opens": {"127.0.0.1,inbound": 27}}}

@@ -1,0 +1,228 @@
+=== /proc/stat
+cpu  1000500 500 200100 5009000 100100 1000 5000 3000 0 0
+cpu0 1 1 1 1 1 1 1 1 0 0
+intr 1
+ctxt 90002500
+btime 1
+processes 99
+procs_running 1
+procs_blocked 0
+=== /proc/loadavg
+0.10 0.06 0.17 1/120 4321
+=== /proc/uptime
+16178.93 15009.00
+=== /proc/meminfo
+MemTotal:        2001040 kB
+MemFree:          100000 kB
+MemAvailable:    1342772 kB
+SwapTotal:       2000892 kB
+SwapFree:        2000892 kB
+=== /proc/pressure/cpu
+some avg10=0.74 avg60=0.30 avg300=0.20 total=1030000
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+=== /proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=0
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+=== /proc/pressure/io
+some avg10=0.02 avg60=0.01 avg300=0.00 total=100000
+full avg10=0.02 avg60=0.01 avg300=0.00 total=100000
+=== /proc/1234/stat
+1234 (mariadbd) S 1 1234 1234 0 -1 4194560 100 0 0 0 500100 100050 0 0 20 0 1 0 1454 1000000000 1000 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 1 0 0 0 0 0
+=== /proc/1234/status
+Name:	mariadbd
+Threads:	1
+RssAnon:	251136 kB
+RssFile:	29532 kB
+RssShmem:	0 kB
+VmRSS:	280668 kB
+VmSwap:	0 kB
+voluntary_ctxt_switches:	150
+nonvoluntary_ctxt_switches:	545
+=== /proc/1234/oom_score_adj
+0
+=== /proc/1234/limits
+Limit                     Soft Limit           Hard Limit           Units     
+Max processes             7606                 7606                 processes 
+Max open files            32768                32768                files     
+=!= /proc/1234/io permission
+=== /proc/sys/kernel/hostname
+fed-db1
+=== /proc/sys/kernel/osrelease
+7.2.11-300.fc45.x86_64
+=!= /etc/os-release not_regular
+=== /usr/lib/os-release
+NAME="Fedora Linux"
+VERSION="45 (Server Edition)"
+ID=fedora
+VERSION_ID=45
+PRETTY_NAME="Fedora Linux 45 (Server Edition)"
+=== /sys/kernel/mm/transparent_hugepage/enabled
+always [madvise] never
+=== /sys/kernel/mm/transparent_hugepage/defrag
+always defer defer+madvise [madvise] never
+=== /proc/sys/vm/swappiness
+60
+=== /proc/sys/vm/dirty_ratio
+20
+=== /proc/sys/vm/dirty_background_ratio
+10
+=== /proc/sys/vm/dirty_bytes
+0
+=== /proc/sys/vm/dirty_background_bytes
+0
+=== /proc/sys/vm/overcommit_memory
+0
+=== /proc/sys/vm/overcommit_ratio
+50
+=== /proc/sys/net/core/somaxconn
+4096
+=== /proc/sys/net/ipv4/tcp_keepalive_time
+7200
+=== /proc/net/snmp
+Tcp: RtoAlgorithm ActiveOpens RetransSegs OutSegs
+Tcp: 1 5 100 5001000
+=== /proc/net/netstat
+TcpExt: SyncookiesSent ListenOverflows ListenDrops
+TcpExt: 0 0 0
+=== /proc/net/tcp
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   110        0 12345 1 0 100 5 0 10 0
+=== /proc/net/tcp6
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+=== /proc/self/mountinfo
+38 1 0:32 /root / rw,relatime shared:1 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=256,subvol=/root
+37 38 0:7 / /dev rw,nosuid shared:2 - devtmpfs devtmpfs rw,seclabel,size=973312k,nr_inodes=243328,mode=755,inode64
+39 37 0:25 / /dev/shm rw,nosuid,nodev shared:3 - tmpfs tmpfs rw,seclabel,inode64,usrquota
+41 37 0:26 / /dev/pts rw,nosuid,noexec,relatime shared:4 - devpts devpts rw,seclabel,gid=5,mode=600,ptmxmode=000
+42 38 0:24 / /sys rw,nosuid,nodev,noexec,relatime shared:5 - sysfs sysfs rw,seclabel
+43 42 0:8 / /sys/kernel/security rw,nosuid,nodev,noexec,relatime shared:6 - securityfs securityfs rw
+44 42 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:7 - cgroup2 cgroup2 rw,seclabel,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting
+45 42 0:29 / /sys/fs/pstore rw,nosuid,nodev,noexec,relatime shared:8 - pstore none rw,seclabel
+46 42 0:30 / /sys/fs/bpf rw,nosuid,nodev,noexec,relatime shared:9 - bpf bpf rw,mode=700
+47 42 0:19 / /sys/kernel/config rw,nosuid,nodev,noexec,relatime shared:10 - configfs configfs rw
+48 38 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+49 38 0:27 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw,seclabel,size=400208k,nr_inodes=819200,mode=755,inode64
+25 42 0:22 / /sys/fs/selinux rw,nosuid,noexec,relatime shared:11 - selinuxfs selinuxfs rw
+2 48 0:31 / /proc/sys/fs/binfmt_misc rw,relatime shared:14 - autofs systemd-1 rw,fd=43,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=5365
+26 42 0:9 / /sys/kernel/debug rw,nosuid,nodev,noexec,relatime shared:15 - debugfs debugfs rw,seclabel
+27 37 0:35 / /dev/hugepages rw,nosuid,nodev,relatime shared:16 - hugetlbfs hugetlbfs rw,seclabel,pagesize=2M
+28 42 0:14 / /sys/kernel/tracing rw,nosuid,nodev,noexec,relatime shared:17 - tracefs tracefs rw,seclabel
+29 37 0:21 / /dev/mqueue rw,nosuid,nodev,noexec,relatime shared:18 - mqueue mqueue rw,seclabel
+30 42 0:36 / /sys/fs/fuse/connections rw,nosuid,nodev,noexec,relatime shared:19 - fusectl fusectl rw
+32 49 0:37 / /run/credentials/systemd-journald.service rw,nosuid,nodev,noexec,relatime,nosymfollow shared:20 - tmpfs none ro,seclabel,size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+36 49 0:40 / /run/credentials/systemd-resolved.service rw,nosuid,nodev,noexec,relatime,nosymfollow shared:71 - tmpfs none ro,seclabel,size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+52 38 0:45 / /tmp rw,nosuid,nodev shared:115 - tmpfs tmpfs rw,seclabel,nr_inodes=1048576,inode64,usrquota
+57 38 0:32 /var /var rw,relatime shared:157 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=259,subvol=/var
+58 38 0:32 /boot /boot rw,relatime shared:162 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=257,subvol=/boot
+59 38 0:32 /home /home rw,relatime shared:167 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=258,subvol=/home
+121 58 8:2 / /boot/efi rw,relatime shared:172 - vfat /dev/sda2 rw,fmask=0077,dmask=0077,codepage=437,iocharset=ascii,shortname=winnt,errors=remount-ro
+167 2 0:52 / /proc/sys/fs/binfmt_misc rw,nosuid,nodev,noexec,relatime shared:177 - binfmt_misc binfmt_misc rw
+227 49 0:66 / /run/credentials/serial-getty@ttyS0.service rw,nosuid,nodev,noexec,relatime,nosymfollow shared:465 - tmpfs none ro,seclabel,size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+223 26 0:14 / /sys/kernel/debug/tracing rw,nosuid,nodev,noexec,relatime shared:342 - tracefs tracefs rw,seclabel
+211 49 0:58 / /run/user/1000 rw,nosuid,nodev,relatime shared:331 - tmpfs tmpfs rw,seclabel,size=200104k,nr_inodes=50026,mode=700,uid=1000,gid=1000,inode64
+=== /proc/1234/mountinfo
+438 212 0:32 /root / rw,relatime shared:377 master:1 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=256,subvol=/root
+439 438 0:7 / /dev rw,nosuid shared:378 master:2 - devtmpfs devtmpfs rw,seclabel,size=973312k,nr_inodes=243328,mode=755,inode64
+440 439 0:25 / /dev/shm rw,nosuid,nodev shared:379 master:3 - tmpfs tmpfs rw,seclabel,inode64,usrquota
+441 439 0:26 / /dev/pts rw,nosuid,noexec,relatime shared:380 master:4 - devpts devpts rw,seclabel,gid=5,mode=600,ptmxmode=000
+442 439 0:35 / /dev/hugepages rw,nosuid,nodev,relatime shared:381 master:16 - hugetlbfs hugetlbfs rw,seclabel,pagesize=2M
+443 439 0:21 / /dev/mqueue rw,nosuid,nodev,noexec,relatime shared:382 master:18 - mqueue mqueue rw,seclabel
+444 438 0:24 / /sys rw,nosuid,nodev,noexec,relatime shared:383 master:5 - sysfs sysfs rw,seclabel
+445 444 0:8 / /sys/kernel/security rw,nosuid,nodev,noexec,relatime shared:384 master:6 - securityfs securityfs rw
+446 444 0:28 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime shared:385 master:7 - cgroup2 cgroup2 rw,seclabel,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting
+447 444 0:29 / /sys/fs/pstore rw,nosuid,nodev,noexec,relatime shared:387 master:8 - pstore pstore rw,seclabel
+448 444 0:30 / /sys/fs/bpf rw,nosuid,nodev,noexec,relatime shared:388 master:9 - bpf bpf rw,mode=700
+449 444 0:19 / /sys/kernel/config rw,nosuid,nodev,noexec,relatime shared:389 master:10 - configfs configfs rw
+450 444 0:22 / /sys/fs/selinux rw,nosuid,noexec,relatime shared:390 master:11 - selinuxfs selinuxfs rw
+451 444 0:9 / /sys/kernel/debug rw,nosuid,nodev,noexec,relatime shared:391 master:15 - debugfs debugfs rw,seclabel
+452 444 0:14 / /sys/kernel/tracing rw,nosuid,nodev,noexec,relatime shared:392 master:17 - tracefs tracefs rw,seclabel
+453 444 0:36 / /sys/fs/fuse/connections rw,nosuid,nodev,noexec,relatime shared:393 master:19 - fusectl fusectl rw
+457 438 0:27 / /run rw,nosuid,nodev shared:394 master:13 - tmpfs tmpfs rw,seclabel,size=400208k,nr_inodes=819200,mode=755,inode64
+460 438 0:45 / /tmp rw,nosuid,nodev shared:397 master:115 - tmpfs tmpfs rw,seclabel,nr_inodes=1048576,inode64,usrquota
+461 438 0:32 /var /var rw,relatime shared:398 master:157 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=259,subvol=/var
+462 438 0:32 /boot /boot ro,relatime shared:399 master:162 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=257,subvol=/boot
+463 462 8:2 / /boot/efi ro,relatime shared:400 master:172 - vfat /dev/sda2 rw,fmask=0077,dmask=0077,codepage=437,iocharset=ascii,shortname=winnt,errors=remount-ro
+465 438 0:32 /root/etc /etc ro,relatime shared:401 master:1 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=256,subvol=/root
+464 438 0:27 /systemd/inaccessible/dir /home ro,nosuid,nodev,noexec shared:402 master:13 - tmpfs tmpfs rw,seclabel,size=400208k,nr_inodes=819200,mode=755,inode64
+466 438 0:61 / /proc rw,nosuid,nodev,noexec,relatime shared:403 - proc proc rw
+454 466 0:52 / /proc/sys/fs/binfmt_misc rw,nosuid,nodev,noexec,relatime shared:404 - binfmt_misc binfmt_misc rw
+455 438 0:27 /systemd/inaccessible/dir /root ro,nosuid,nodev,noexec shared:405 master:13 - tmpfs tmpfs rw,seclabel,size=400208k,nr_inodes=819200,mode=755,inode64
+456 457 0:27 /systemd/inaccessible/dir /run/credentials ro,nosuid,nodev,noexec shared:395 master:13 - tmpfs tmpfs rw,seclabel,size=400208k,nr_inodes=819200,mode=755,inode64
+458 457 0:27 /systemd/inaccessible/dir /run/user ro,nosuid,nodev,noexec shared:396 master:13 - tmpfs tmpfs rw,seclabel,size=400208k,nr_inodes=819200,mode=755,inode64
+459 446 0:28 /system.slice/mariadb.service/memory.pressure /sys/fs/cgroup/system.slice/mariadb.service/memory.pressure rw,nosuid,nodev,noexec,relatime shared:386 master:7 - cgroup2 cgroup2 rw,seclabel,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting
+467 438 0:32 /root/usr /usr ro,relatime shared:406 master:1 - btrfs /dev/sda3 rw,seclabel,compress=zstd:1,space_cache=v2,subvolid=256,subvol=/root
+229 457 0:66 / /run/credentials/serial-getty@ttyS0.service rw,nosuid,nodev,noexec,relatime,nosymfollow shared:467 master:465 - tmpfs none ro,seclabel,size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+224 451 0:14 / /sys/kernel/debug/tracing rw,nosuid,nodev,noexec,relatime shared:343 master:342 - tracefs tracefs rw,seclabel
+213 457 0:58 / /run/user/1000 rw,nosuid,nodev,relatime shared:332 master:331 - tmpfs tmpfs rw,seclabel,size=200104k,nr_inodes=50026,mode=700,uid=1000,gid=1000,inode64
+=== /proc/1234/cgroup
+0::/system.slice/mariadb.service
+=== /sys/fs/cgroup/system.slice/mariadb.service/cpu.stat
+usage_usec 1
+user_usec 1
+system_usec 1
+nr_periods 100
+nr_throttled 0
+throttled_usec 0
+=!= /sys/fs/cgroup/system.slice/mariadb.service/cpu.max missing
+=== /sys/fs/cgroup/system.slice/mariadb.service/memory.current
+367329280
+=== /sys/fs/cgroup/system.slice/mariadb.service/memory.max
+max
+=== /sys/fs/cgroup/system.slice/mariadb.service/memory.high
+max
+=== /sys/fs/cgroup/system.slice/mariadb.service/memory.events
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+=== /sys/fs/cgroup/system.slice/cpu.max
+max 100000
+=== /sys/fs/cgroup/system.slice/cpu.stat
+nr_periods 0
+nr_throttled 0
+throttled_usec 0
+=== /sys/fs/cgroup/system.slice/memory.max
+max
+=== /sys/fs/cgroup/system.slice/memory.high
+max
+=== /proc/diskstats
+   8       0 sda 3267 1965 512632 14612 90062 86913 4250985 146464 0 93113 174159 0 0 0 0 29010 13082
+   8       1 sda1 113 0 3616 48 0 0 0 0 0 45 48 0 0 0 0 0 0
+   8       2 sda2 91 11 13936 51 1 0 1 1 0 62 52 0 0 0 0 0 0
+   8       3 sda3 3057 1954 490480 14533 94159 86913 4446984 156301 0 96575 164599 0 0 0 0 0 0
+  11       0 sr0 38 0 952 20 0 0 0 0 0 13 20 0 0 0 0 0 0
+ 251       0 zram0 75 0 3128 0 1 0 8 0 0 0 0 0 0 0 0 0 0
+=== /sys/block/sda/queue/scheduler
+[mq-deadline] none
+=== /sys/block/sda/queue/rotational
+0
+=== /sys/block/sda/queue/read_ahead_kb
+128
+=== /sys/block/sda/queue/write_cache
+write back
+=v= /var 4096 4096 5242880 3000000 3000000 0 0 0
+=v= /tmp 4096 4096 262144 250000 250000 1048576 1048500 1048500
+=d= /proc/1234/task
+1234
+=== /proc/1234/task/1234/stat
+1234 (mariadbd) S 1 1 1 0 -1 0 0 0 0 0 1000 10 0 0 20 0 1 0 1454 1 1 1 1 1 1 1 1 1 1 1 1 1 17 1 0 0 0 0 0
+=== /proc/1234/task/1234/status
+Name:	mariadbd
+voluntary_ctxt_switches:	1000
+nonvoluntary_ctxt_switches:	10
+=== /proc/vmstat
+nr_free_pages 12345
+pswpin 0
+pswpout 0
+=== /proc/1234/net/snmp
+Tcp: RtoAlgorithm ActiveOpens RetransSegs OutSegs
+Tcp: 1 5 100 5001000
+=== /proc/1234/net/netstat
+TcpExt: SyncookiesSent ListenOverflows ListenDrops
+TcpExt: 0 0 0
+=== /proc/1234/net/tcp
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   110        0 12345 1 0 100 5 0 10 0
+=== /proc/1234/net/tcp6
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode

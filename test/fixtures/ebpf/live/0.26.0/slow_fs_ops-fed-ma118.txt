@@ -1,0 +1,10 @@
+stdin:6:3-22: WARNING: Return value discarded.
+  delete(@ts_r, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:29:3-22: WARNING: Return value discarded.
+  delete(@ts_w, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:52:3-22: WARNING: Return value discarded.
+  delete(@ts_f, tid);
+  ~~~~~~~~~~~~~~~~~~~
+{"type": "attached_probes", "count": 7, "data": {"probes": 7}}

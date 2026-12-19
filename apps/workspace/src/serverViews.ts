@@ -25,12 +25,14 @@ export const WORKLOAD_VIEWS: { id: ServerKind; label: string; icon: IconName; gr
   { id: "memory", label: "Memory", icon: "memory", group: "Resources" },
   { id: "waits", label: "Waits", icon: "waits", group: "Resources" },
   { id: "io", label: "I/O", icon: "io", group: "Resources" },
+  { id: "host", label: "Host", icon: "server", group: "Host" },
+  { id: "recordings", label: "Recordings", icon: "run", group: "Host" },
 ];
-export const WORKLOAD_KINDS: ServerKind[] = ["top", "sessions", "memory", "waits", "io"];
+export const WORKLOAD_KINDS: ServerKind[] = ["top", "sessions", "memory", "waits", "io", "host", "recordings"];
 /** Server inserts this only after the active connection is known to be
  * VillageSQL. Keeping it outside SERVER_VIEWS also keeps generic palette
  * navigation from offering a product-specific view on other connections. */
 export const EXTENSIONS_VIEW = { id: "extensions" as const, label: "Extensions", icon: "extensions" as const, group: "Setup" };
 export const ALL_SERVER_VIEWS = [...SERVER_VIEWS, EXTENSIONS_VIEW, ...WORKLOAD_VIEWS];
 export const SERVER_GROUPS = ["Overview", "Contention", "Schema", "Setup", "Security"];
-export const WORKLOAD_GROUPS = ["Queries", "Resources"];
+export const WORKLOAD_GROUPS = ["Queries", "Resources", "Host"];

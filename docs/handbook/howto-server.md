@@ -14,6 +14,7 @@ Task guides for the Server and Workload places and the Tuning place. Reading a s
 - [Check an upgrade and dump or restore a database](howto-server.md#check-an-upgrade-and-dump-or-restore-a-database)
 - [Get MySQL Shell](howto-server.md#get-mysql-shell)
 - [Create a database user and edit its grants](howto-server.md#create-a-database-user-and-edit-its-grants)
+- [Read host metrics and record a CPU profile](howto-server.md#read-host-metrics-and-record-a-cpu-profile)
 - [Grade a server and run a full analysis](howto-server.md#grade-a-server-and-run-a-full-analysis)
 
 ## Capture diagnostics automatically when load spikes
@@ -228,6 +229,25 @@ Good to know:
 
 - The typed name binds the review to that account, so a mistake in the list cannot redirect the grants.
 - To find privilege drift between two servers, open the **Compare** tab and pick another saved connection; accounts only on one side and differing grants are listed.
+
+## Read host metrics and record a CPU profile
+
+Use this on a saved connection linked to a Linux host in **Remote management** when you want to see whether the host or `mysqld` is the bottleneck, then profile where `mysqld` spends CPU time.
+
+1. Open **Workload** > **Host**. If the connection is not linked yet, click **Link SSH host**, pair it with its saved **File transfer** SSH connection, and save the link (see [Set up Remote management](howto-connections.md#set-up-remote-management)).
+2. Choose a **Window** (default **10 s**) and click **Read host**. Read the top tiles (**CPU busy**, **Waiting for disk**, **Memory available**, **Swap traffic**, **mysqld memory**, **Busiest disk**), **Checks**, **mysqld threads by kind**, **Disks**, **Pressure**, and **Network**.
+3. Click **open Recordings** (or open **Workload** > **Recordings**), then click **Check this host**. If `bpftrace` or passwordless `sudo` is missing, run the shown install command or add the shown `NOPASSWD:` `sudoers` line on the host first.
+4. On **CPU profile**, keep **Seconds** at **30** (or choose 5 to 120 s) and click **Record**. Review **Command on the host** and **bpftrace program**, then click **Start recording**.
+5. Wait through **Recording** and **Resolving symbols** until **Done** appears, then click frames in the flame graph to inspect where `mysqld` spends CPU, and click **Keep this recording** to save the parsed result on this computer.
+
+What you see: **Host** shows whether CPU, memory, swap, cgroup limits, disk wait, filesystem free space, or network overflows constrain `mysqld`, and **Recordings** turns the `CPU profile` into an interactive flame graph beside **Top statements** and **Waits** counts from the same window.
+
+Good to know:
+
+- SSH never opens when you browse to **Host**, **Recordings**, **Health**, or **Tuning**; it opens only when you click **Read host**, **Check this host**, or **Record**. While that SSH session remains open, **Health** and **Full analysis** include the Host checks automatically.
+- Clicking **Cancel** while a recording runs stops waiting locally; the `bpftrace` timer stops on the host when its set seconds end, and the host stays marked busy until then.
+
+Related: [Host and Recordings](server.md#host-and-recordings) explains every host metric and recording option, and [Set up Remote management](howto-connections.md#set-up-remote-management) covers linking an SSH login.
 
 ## Grade a server and run a full analysis
 

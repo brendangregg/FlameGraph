@@ -20,6 +20,7 @@ import "./editor-insights.css";
 import "./result-grid.css";
 import "./editor-panels.css";
 import "./home.css";
+import "./host.css";
 import "./connections-readiness.css";
 import "./digest.css";
 import "./health.css";

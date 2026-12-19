@@ -126,6 +126,7 @@ class TestRouteTables(unittest.TestCase):
             '/api/live/cluster/action', '/api/live/proxysql/action', '/api/live/readyset/action',
             '/api/live/cluster/recovery/run',  # Host commands change server state: policy and audit apply.
             '/api/import/csv/apply',
+            '/api/remote/trace/run',  # A reviewed bpftrace recording runs as root on the host: policy, token and audit apply.
             '/api/remote/action/run'))  # A reviewed host command: policy, token and audit apply.
 
     def test_recovery_routes_own_consent_without_active_login_precheck(self):

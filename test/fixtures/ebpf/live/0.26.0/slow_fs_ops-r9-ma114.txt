@@ -1,0 +1,11 @@
+stdin:6:3-22: WARNING: Return value discarded.
+  delete(@ts_r, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:29:3-22: WARNING: Return value discarded.
+  delete(@ts_w, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:52:3-22: WARNING: Return value discarded.
+  delete(@ts_f, tid);
+  ~~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 7, "data": {"probes": 7}}

@@ -1,0 +1,35 @@
+{"type": "attached_probes", "data": {"probes": 7}}
+{"type": "printf", "data": "fs\t495\t1870\tconnection\tread\t60101\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t903\t740\tconnection\tread\t69223\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1333\t1870\tconnection\tread\t78323\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t1754\t740\tconnection\tread\t80956\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2172\t1870\tconnection\tread\t78366\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t2588\t740\tconnection\tread\t51947\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3002\t1870\tconnection\tread\t56784\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3407\t740\tconnection\tread\t50019\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3835\t1870\tconnection\tread\t67839\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t3850\t1870\tconnection\tread\t10984\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4257\t740\tconnection\tread\t60964\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t4682\t1870\tconnection\tread\t75762\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5086\t740\tconnection\tread\t48984\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5508\t1870\tconnection\tread\t84468\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t5923\t740\tconnection\tread\t54375\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6336\t1870\tconnection\tread\t65313\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t6779\t740\tconnection\tread\t81023\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7195\t1870\tconnection\tread\t75230\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7609\t740\tconnection\tread\t69651\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t7963\t518\tib_log_writer\twrite\t14083\t#innodb_redo/#ib_redo66\n"}
+{"type": "printf", "data": "fs\t8010\t1870\tconnection\tread\t49519\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8025\t1870\tconnection\tread\t11236\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8431\t740\tconnection\tread\t38860\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8447\t740\tconnection\tread\t12863\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8832\t1870\tconnection\tread\t31073\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t8846\t1870\tconnection\tread\t11452\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9252\t740\tconnection\tread\t61970\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9682\t1870\tconnection\tread\t61151\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t9698\t1870\tconnection\tread\t13372\tTCP/TCP\n"}
+{"type": "printf", "data": "fs\t10118\t740\tconnection\tread\t55737\tTCP/TCP\n"}
+
+
+{"type": "map", "data": {"@ts_r": {"1870": 9430784855051}}}
+{"type": "map", "data": {"@ts_w": {"679": 9430628189031, "738": 9430641931820, "739": 9430665848987, "741": 9430670644896, "518": 9430677634778}}}

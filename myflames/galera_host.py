@@ -22,12 +22,129 @@ import time
 
 from . import dbops, sftp, ssh_tunnel
 from .connector import terminal_text
+from .text_format import _TERMINAL_CONTROLS
 
 # zsh expands a leading =word before executing the remote command.
 RUNNABLE = re.compile(r'(?![=])[A-Za-z0-9_./=:,@+-]{1,4096}')
 ALLOWED_PROGRAMS = ('mysqld', 'mariadbd', 'systemctl', 'galera_new_cluster')
 _SUDO = ('sudo', '-n', '--')
 _CLEANUP_SECONDS = 2.0
+_DEFAULT_CAP = object()
+#: bpftrace output read from one recording. off_cpu at 120 s printed 8.8 MB
+#: on bpftrace 0.26 in the lab (2026-12-18), so 8 MiB was too small.
+TRACE_OUTPUT_CAP = 32 << 20
+TRACE_STDIN_CAP = 64 << 10
+_BPFTRACE = re.compile(r'/usr/(?:local/)?s?bin/bpftrace\Z')
+
+# Fixed /usr/bin/env prefix for older bpftrace releases (before config blocks
+# in 0.20, CHANGELOG #2815, and before the user symbol cache fix in 0.19,
+# CHANGELOG "Improve user symbol resolution", #2386).
+#
+# - BPFTRACE_MAP_KEYS_MAX (default 4096, v0.17.0 man_adoc_bpftrace.adoc:196-202)
+#   also sizes BPF_MAP_TYPE_STACK_TRACE maps before 0.20; off_cpu on 0.17 (and
+#   0.14) fails with "failed to look up stack id -17" (-EEXIST stack map
+#   collisions) at 4096. 16384 (4x default, power of 2 matching stackmap bucket
+#   sizing) sizes ustack(64) at 8 MiB (16384 * 512 B) and kstack(32) at 4 MiB
+#   (16384 * 256 B) for ~12 MiB of stack maps, plus ~6 MiB for off_cpu's four
+#   per-TID hash maps and ~3-11 MiB (8-64 CPUs) per per-CPU aggregation map
+#   (~21-28 MiB total for off_cpu; ~9-31 MiB for syscalls' three per-CPU maps),
+#   giving headroom for mysqld thread/socket maps without excess locked memory.
+# - BPFTRACE_CACHE_USER_SYMBOLS defaults to 0 when ASLR is on before 0.19
+#   (v0.17.0 man_adoc_bpftrace.adoc:211-218), resolving every user stack again
+#   at exit (lab: off_cpu on Debian 12 / 0.17 killed at 170 s; 0.14 needs
+#   +103 s). Every catalog recording filters to one mysqld PID, so caching
+#   (value 1) is correct here.
+TRACE_ENV_BIN = '/usr/bin/env'
+#: The full sudo listing, in the C locale so its section headers are the
+#: untranslated ones the readiness parser reads (sudo translates them, and ssh
+#: may pass the local LANG). env runs as the SSH user, before sudo.
+SUDO_LIST_C = (TRACE_ENV_BIN, 'LC_ALL=C', 'sudo', '-n', '-l')
+TRACE_MAP_KEYS_MAX = 16384
+TRACE_CACHE_USER_SYMBOLS = 1
+TRACE_ENV_MAP_KEYS_NAME = 'BPFTRACE_MAP_KEYS_MAX'
+TRACE_ENV_CACHE_SYMBOLS_NAME = 'BPFTRACE_CACHE_USER_SYMBOLS'
+_TRACE_ENV_MAP_KEYS = '%s=%d' % (TRACE_ENV_MAP_KEYS_NAME, TRACE_MAP_KEYS_MAX)
+_TRACE_ENV_CACHE_SYMBOLS = '%s=%d' % (TRACE_ENV_CACHE_SYMBOLS_NAME, TRACE_CACHE_USER_SYMBOLS)
+_TRACE_ENV_PREFIXES = (
+    (),
+    (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS),
+    (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS, _TRACE_ENV_CACHE_SYMBOLS),
+)
+_TRACE_VERSION_RE = re.compile(r'^v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:[-+][A-Za-z0-9._-]+)?\Z')
+
+
+def _trace_version_tuple(version):
+    if version is None:
+        return None
+    if not isinstance(version, str):
+        raise ValueError('Invalid bpftrace version.')
+    match = _TRACE_VERSION_RE.match(version.strip())
+    if not match:
+        raise ValueError('Invalid bpftrace version.')
+    return (int(match.group(1)), int(match.group(2)))
+
+
+def trace_env_names(version):
+    """Return the environment variable names required for ``version``."""
+    ver = _trace_version_tuple(version)
+    if ver is None or ver >= (0, 20):
+        return ()
+    if ver < (0, 19):
+        return (TRACE_ENV_MAP_KEYS_NAME, TRACE_ENV_CACHE_SYMBOLS_NAME)
+    return (TRACE_ENV_MAP_KEYS_NAME,)
+
+
+def trace_env_prefix(version):
+    """Return the fixed pre-sudo ``/usr/bin/env`` argv tuple for ``version``."""
+    ver = _trace_version_tuple(version)
+    if ver is None or ver >= (0, 20):
+        return ()
+    if ver < (0, 19):
+        return (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS, _TRACE_ENV_CACHE_SYMBOLS)
+    return (TRACE_ENV_BIN, _TRACE_ENV_MAP_KEYS)
+
+
+def trace_defaults_line(path, version):
+    """Return the sudoers ``Defaults!<path> env_keep += ...`` line, or None."""
+    if not isinstance(path, str) or _BPFTRACE.fullmatch(path) is None:
+        raise ValueError('An allowlisted bpftrace path is required.')
+    names = trace_env_names(version)
+    if not names:
+        return None
+    return 'Defaults!%s env_keep += "%s"' % (path, ' '.join(names))
+
+
+def trace_tail(path, version=None):
+    """Return the exact post-sudo trace argv tuple for ``path``."""
+    if not isinstance(path, str) or _BPFTRACE.fullmatch(path) is None:
+        raise ValueError('An allowlisted bpftrace path is required.')
+    _trace_version_tuple(version)
+    return (path, '-f', 'json', '-')
+
+
+def trace_argv(path, version=None, sudo=False):
+    """Return the exact trace argv list, placing ``/usr/bin/env`` before ``sudo -n --``."""
+    prefix = trace_env_prefix(version)
+    tail = trace_tail(path, version=version)
+    return list(prefix + (_SUDO if sudo else ()) + tail)
+
+
+def _trace_tail(args):
+    return (len(args) == 4
+            and _BPFTRACE.fullmatch(args[0]) is not None
+            and args[1:] == ('-f', 'json', '-'))
+
+
+def _trace_command(args):
+    if len(args) < 4:
+        return False
+    tail = args[-4:]
+    if not _trace_tail(tail):
+        return False
+    head = args[:-4]
+    if head[-3:] == _SUDO:
+        head = head[:-3]
+    return head in _TRACE_ENV_PREFIXES
 
 
 # These properties are also the complete read protocol. No caller can add a
@@ -63,7 +180,7 @@ def _validate_service_action(tail):
                      'commands are allowed.')
 
 
-def _command(argv, read_only=False, remote_action=False):
+def _command(argv, read_only=False, remote_action=False, trace=False):
     # Copy before validation: a caller mutating its list cannot change what
     # was validated while SSH options or credentials are being prepared.
     if not isinstance(argv, (list, tuple)) or not argv:
@@ -76,13 +193,24 @@ def _command(argv, read_only=False, remote_action=False):
         raise ValueError('The host read flag must be a boolean.')
     if type(remote_action) is not bool:
         raise ValueError('The remote action flag must be a boolean.')
-    if read_only and remote_action:
-        raise ValueError('A host command cannot be both read-only and a remote action.')
+    if type(trace) is not bool:
+        raise ValueError('The trace flag must be a boolean.')
+    if sum((read_only, remote_action, trace)) > 1:
+        raise ValueError('Host read, remote action and trace modes are exclusive.')
+    if trace:
+        if not _trace_command(args):
+            raise ValueError('Only an allowlisted bpftrace -f json - with optional fixed /usr/bin/env '
+                             'prefix before optional sudo -n -- is allowed.')
+        return ' '.join(args)
     if read_only:
         from .workspace_store import remote_unit
-        if args[:3] == ('systemctl', 'show', '--property=' + SERVICE_PROPERTIES):
+        if len(args) == 2 and _BPFTRACE.fullmatch(args[0]) and args[1] == '--version':
+            pass
+        elif args[:5] == ('sudo', '-n', '-l', '-l', '--') and _trace_tail(args[5:]):
+            pass
+        elif args[:3] == ('systemctl', 'show', '--property=' + SERVICE_PROPERTIES):
             tail = args[3:]
-            if tail and tail[0] == '--timestamp=unix':
+            if tail and tail[0] in ('--timestamp=unix', '--timestamp=utc'):
                 tail = tail[1:]
             if not tail or tail[0] != '--' or not tail[1:]:
                 raise ValueError('Expected fixed service status arguments.')
@@ -93,7 +221,7 @@ def _command(argv, read_only=False, remote_action=False):
                 raise ValueError('Expected one saved service unit or the fixed candidates.')
         elif args == ('systemctl', 'is-enabled', '--', BOOTSTRAP_UNIT):
             pass
-        elif args == ('sudo', '-n', '-l', '-l'):
+        elif args == SUDO_LIST_C or args == ('sudo', '-n', '-l', '-l'):
             pass
         elif args[:5] == ('sudo', '-n', '-l', '-l', '--') and len(args) > 5:
             _validate_service_action(args[5:])
@@ -147,6 +275,50 @@ def parse_text(result):
     return output if isinstance(output, str) else ''
 
 
+_TERMINAL_TRANS = {
+    cp: '\\u%04x' % cp
+    for cp in (
+        tuple(range(0x00, 0x09))
+        + tuple(range(0x0B, 0x20))
+        + tuple(range(0x7F, 0xA0))
+        + (0x061C, 0x200E, 0x200F)
+        + tuple(range(0x202A, 0x202F))
+        + tuple(range(0x2066, 0x206A))
+    )
+}
+
+
+def _bounded_terminal_text(text, cap):
+    """Escape terminal controls up to *cap* output characters without building 6x."""
+    if not text:
+        return text, False
+    if cap <= 0:
+        return '', True
+    if _TERMINAL_CONTROLS.search(text) is None:
+        if len(text) > cap:
+            return text[:cap], True
+        return text, False
+    out = []
+    total = 0
+    idx = 0
+    length = len(text)
+    over = False
+    while idx < length:
+        chunk = text[idx:idx + 65536]
+        idx += len(chunk)
+        if _TERMINAL_CONTROLS.search(chunk) is not None:
+            chunk = chunk.translate(_TERMINAL_TRANS)
+        if total + len(chunk) > cap:
+            need = cap - total
+            if need > 0:
+                out.append(chunk[:need])
+            over = True
+            break
+        out.append(chunk)
+        total += len(chunk)
+    return ''.join(out), over
+
+
 def _safe_output(data, secret, incomplete=False):
     # A cap or interruption can split the final password in the middle,
     # including within a UTF-8 character. Remove that suffix before decoding.
@@ -159,9 +331,9 @@ def _safe_output(data, secret, incomplete=False):
     return terminal_text(dbops.redact(data.decode('utf-8', 'replace'), secret))
 
 
-def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
+def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=_DEFAULT_CAP,
         host_key_alias=None, on_spawn=None, read_only=False, before_login=None,
-        remote_action=False):
+        remote_action=False, trace=False, stdin_bytes=None, parse_only=False):
     """Run once and return exit_code, output, truncated, outcome and reason.
 
     ``ssh_record`` comes from ssh_connections.get and includes its private
@@ -172,16 +344,28 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
     Invalid arguments and authentication setup raise before the remote SSH
     spawn. A failed spawn is error; any interruption after spawn is unknown.
     ``on_spawn()`` runs immediately after Popen succeeds, before helper binding
-    or output setup. Failures before that point never signal a possible run.
+    or output setup, and must not do network or other slow work. Failures before
+    that point never signal a possible run.
     Output is capped in bytes before UTF-8 decoding, and the sanitized text
     is capped at the same budget in characters (each control character
     expands to its six-character escape), so the result never exceeds it.
     """
-    command = _command(argv, read_only=read_only, remote_action=remote_action)  # Before even a local ssh -G configuration read.
+    command = _command(argv, read_only=read_only, remote_action=remote_action, trace=trace)
+    if type(parse_only) is not bool:
+        raise ValueError('The parse-only flag must be a boolean.')
+    if parse_only and not trace:
+        raise ValueError('Only trace mode supports parse-only output.')
+    if stdin_bytes is not None and (not trace or type(stdin_bytes) is not bytes
+                                    or len(stdin_bytes) > TRACE_STDIN_CAP):
+        raise ValueError('Only trace mode accepts program bytes, at most 64 KiB.')
     if (type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0):
         raise ValueError('The SSH command timeout must be a finite positive number of seconds.')
+    if cap is _DEFAULT_CAP:
+        cap = TRACE_OUTPUT_CAP if trace else 1 << 20
     if type(cap) is not int or cap < 0:
         raise ValueError('The SSH command output cap must be a non-negative integer.')
+    if trace:
+        cap = min(cap, TRACE_OUTPUT_CAP)
     if cancel is not None and not callable(getattr(cancel, 'is_set', None)):
         raise ValueError('The cancellation flag must provide is_set().')
     if on_spawn is not None and not callable(on_spawn):
@@ -210,7 +394,7 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
         result['reason'] = 'Cancelled before SSH started; nothing was run.'
         return result
 
-    helper, process, worker = None, None, None
+    helper, process, worker, writer = None, None, None, None
     output = bytearray()
     stopped, changed, drained, overflow = (threading.Event() for _ in range(4))
     failed = []
@@ -237,6 +421,25 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
             drained.set()
             changed.set()
 
+    def feed():
+        # A remote process can stop reading stdin. Keep this bounded by the
+        # same timeout/cancel loop as stdout, then reap before joining it.
+        try:
+            view = memoryview(stdin_bytes or b'')
+            while view and not stopped.is_set() and not (cancel is not None and cancel.is_set()):
+                sent = process.stdin.write(view)
+                if not sent:
+                    raise OSError('SSH stdin closed.')
+                view = view[sent:]
+        except (OSError, ValueError):
+            failed.append(True)
+        finally:
+            try:
+                process.stdin.close()
+            except (OSError, ValueError):
+                failed.append(True)
+            changed.set()
+
     try:
         env, helper = sftp._ssh_environment(secret)
         binary = sftp.find_ssh()
@@ -250,7 +453,7 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
             before_login()
         deadline = time.monotonic() + timeout_s
         try:
-            process = subprocess.Popen(ssh_argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            process = subprocess.Popen(ssh_argv, stdin=subprocess.PIPE if trace else subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, env=env, bufsize=0, **sftp._ssh_process_options())
         except (OSError, subprocess.SubprocessError) as exc:
             result['reason'] = terminal_text(dbops.redact('Could not start SSH: ' + str(exc), secret))
@@ -261,39 +464,47 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
                 on_spawn()
             if helper is not None:
                 helper.bind(process.pid)
-            if os.name == 'nt':
-                ssh_tunnel._join_job(process)
-            reader = threading.Thread(target=drain, name='galera-ssh-output', daemon=True)
-            reader.start()
-            worker = reader  # Only a started thread may be joined in cleanup.
-            while True:
-                changed.clear()
-                if cancel is not None and cancel.is_set():
-                    result['reason'] = 'SSH was cancelled; it may have run.'
-                    break
-                if overflow.is_set():
-                    result['truncated'] = True
-                    result['reason'] = 'SSH output exceeded the %d-byte limit; it may have run.' % cap
-                    break
-                if failed:
-                    result['reason'] = 'SSH output could not be read completely; it may have run.'
-                    break
-                exit_code = process.poll()
-                if drained.is_set() and exit_code is not None:
-                    result['exit_code'] = exit_code
-                    if exit_code == 0:
-                        result['outcome'] = 'ok'
-                    elif exit_code == 255 or exit_code < 0:
-                        result['reason'] = 'SSH ended without confirming the command result; it may have run.'
-                    else:
-                        result['outcome'] = 'error'
-                        result['reason'] = 'The host command exited with status %d.' % exit_code
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    result['reason'] = 'SSH timed out; it may have run.'
-                    break
-                changed.wait(min(remaining, 0.05))
+            if cancel is not None and cancel.is_set():
+                result['reason'] = 'SSH was cancelled; it may have run.'
+            elif deadline - time.monotonic() <= 0:
+                result['reason'] = 'SSH timed out; it may have run.'
+            else:
+                if os.name == 'nt':
+                    ssh_tunnel._join_job(process)
+                reader = threading.Thread(target=drain, name='galera-ssh-output', daemon=True)
+                reader.start()
+                worker = reader  # Only a started thread may be joined in cleanup.
+                if trace:
+                    writer = threading.Thread(target=feed, name='trace-ssh-input', daemon=True)
+                    writer.start()
+                while True:
+                    changed.clear()
+                    if cancel is not None and cancel.is_set():
+                        result['reason'] = 'SSH was cancelled; it may have run.'
+                        break
+                    if overflow.is_set():
+                        result['truncated'] = True
+                        result['reason'] = 'SSH output exceeded the %d-byte limit; it may have run.' % cap
+                        break
+                    if failed:
+                        result['reason'] = 'SSH output could not be read completely; it may have run.'
+                        break
+                    exit_code = process.poll()
+                    if drained.is_set() and exit_code is not None:
+                        result['exit_code'] = exit_code
+                        if exit_code == 0:
+                            result['outcome'] = 'ok'
+                        elif exit_code == 255 or exit_code < 0:
+                            result['reason'] = 'SSH ended without confirming the command result; it may have run.'
+                        else:
+                            result['outcome'] = 'error'
+                            result['reason'] = 'The host command exited with status %d.' % exit_code
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        result['reason'] = 'SSH timed out; it may have run.'
+                        break
+                    changed.wait(min(remaining, 0.05))
         except Exception as exc:
             result['reason'] = terminal_text(dbops.redact('SSH was interrupted; it may have run. ' + str(exc), secret))
     finally:
@@ -319,6 +530,8 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
                     result.update(outcome='unknown', reason='SSH cleanup could not be confirmed; it may have run.')
                 if worker is not None:
                     worker.join(max(0.0, cleanup_deadline - time.monotonic()))
+                if writer is not None:
+                    writer.join(max(0.0, cleanup_deadline - time.monotonic()))
                 if worker is not None and worker.is_alive():
                     result.update(outcome='unknown', reason='SSH output did not finish; it may have run.')
                 else:
@@ -336,22 +549,41 @@ def run(argv, ssh_record, secret, timeout_s, cancel=None, cap=1 << 20,
         result['truncated'] = result['truncated'] or overflow.is_set()
         if result['truncated'] or failed:
             result['outcome'] = 'unknown'
-        data = bytes(output)
-        # Typed facts are parsed from the text before the secret is replaced
-        # (parse_text); only the display text below carries the replacement.
-        text = terminal_text(data.decode('utf-8', 'replace'))
-        output = _safe_output(data, secret, result['outcome'] == 'unknown')
+        raw_text = output.decode('utf-8', 'replace')
+        if parse_only:
+            # Trace callers parse _parse_text directly and never display output,
+            # so skip the full redacted copy and release the bytearray early.
+            output.clear()
+            text, text_over = _bounded_terminal_text(raw_text, cap)
+            del raw_text
+            out_text = ''
+            out_over = False
+        else:
+            # Typed facts are parsed from the text before the secret is replaced
+            # (parse_text); only the display text below carries the replacement.
+            safe_raw = raw_text
+            if result['outcome'] == 'unknown' and secret:
+                encoded = secret.encode('utf-8')
+                for length in range(min(len(output), len(encoded) - 1), 0, -1):
+                    if output.endswith(encoded[:length]):
+                        safe_raw = (bytes(output[:-length]) + b'[redacted]').decode('utf-8', 'replace')
+                        break
+            output.clear()
+            text, text_over = _bounded_terminal_text(raw_text, cap)
+            del raw_text
+            redacted = dbops.redact(safe_raw, secret)
+            del safe_raw
+            out_text, out_over = _bounded_terminal_text(redacted, cap)
+            del redacted
         # terminal_text expands every control character to a six-character
         # escape, so the byte-capped read can still return far more than the
         # cap in characters. Apply the same budget to the sanitized text.
-        if len(output) > cap or len(text) > cap:
-            output = output[:cap]
-            text = text[:cap]
+        if out_over or text_over:
             result['truncated'] = True
             result['outcome'] = 'unknown'
             if result['reason'] is None:
                 result['reason'] = ('The command output exceeded the %d-byte limit after terminal '
                                     'sanitization; it may have run.' % cap)
-        result['output'] = output
+        result['output'] = out_text
         result._parse_text = text
     return result

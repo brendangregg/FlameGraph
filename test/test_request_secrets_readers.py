@@ -15,6 +15,11 @@ import unittest
 _PACKAGE = Path(__file__).resolve().parents[1] / 'myflames'
 _APPROVED = Counter({
     ('ui.py', '_log_unexpected_error', 'request_secrets.values'): 1,
+    # Host and Recordings: the values only redact a refusal or error message
+    # (_remote_trace_response) and join the secrets hidden from host output
+    # (_host_secrets); neither stores, logs or sends them anywhere.
+    ('ui.py', '_remote_trace_response', 'request_secrets.values'): 2,
+    ('ui.py', '_host_secrets', 'request_secrets.values'): 1,
     ('report.py', '_Flight.__init__', 'request_secrets.values'): 1,
     ('report.py', 'run_single_flight', 'registry.values'): 1,
 })

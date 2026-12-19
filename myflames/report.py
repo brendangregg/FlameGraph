@@ -70,6 +70,7 @@ from 8.0.22, setup_instruments PROPERTIES) and degrades with a note.
 """
 import concurrent.futures
 import copy
+import datetime
 import hashlib
 import hmac
 import html
@@ -148,7 +149,8 @@ COVERED = (
     ("observability", "Performance Schema coverage, slow query log and dated version support"),
 )
 NOT_CHECKED = (
-    {"label": "OS memory, swap, CPU and disk", "reason": "Not readable over SQL."},
+    {"label": "OS memory, swap, CPU and disk",
+     "reason": "Not readable over SQL. Link SSH host to check OS memory, swap, CPU and disk."},
     {"label": "Lock tables (who blocks whom)", "reason": ("Locks reads the data_locks table, which holds "
                                                           "the lock-system latch on some versions; open Locks when "
                                                           "Sessions or InnoDB show lock waits.")},
@@ -288,14 +290,16 @@ def _plan(server, interval, schemas, schema_gate, sleep, clock):
 
 
 def analysis_report(conn, interval=DEFAULT_INTERVAL, schemas=None, require_choice_above=ALL_SCHEMAS_TABLE_LIMIT,
-                    workers=MAX_WORKERS, sleep=None, clock=None, cancel=None):
+                    workers=MAX_WORKERS, sleep=None, clock=None, cancel=None, host=None):
     """Return the ``report-1.0`` report. Read-only; see the module docstring.
 
     *interval* (2 to 60 s) is the window of Health, Waits and I/O. *schemas*
     limits Indexes and Tables; without it every user schema is read. If the
     selected scope holds more than *require_choice_above* tables (None: no
     limit), those two views are skipped with a note. *sleep* and *clock*
-    default to the time module's; *cancel* is a threading.Event.
+    default to the time module's; *cancel* is a threading.Event. *host* is
+    the collected host input (see compose_report), or a callable taking the
+    view runs and returning it, called once after the views.
     """
     interval = check_window(interval, MIN_INTERVAL, MAX_INTERVAL)
     schemas = check_schemas(schemas)
@@ -325,7 +329,12 @@ def analysis_report(conn, interval=DEFAULT_INTERVAL, schemas=None, require_choic
     runs = _run_all(conn, _plan(server, interval, schemas, schema_gate, sleep, clock),
                     workers, cancel, password)
     attribution = _attribution(conn, server, runs, workers, cancel, password)
+    if callable(host):
+        # The caller's host reader closes its window after the views ran
+        # (ui._report_host); it returns the family or a no_session stub.
+        host = host(runs)
     return compose_report(server, runs, attribution, interval=interval, schemas=schemas, schema_gate=schema_gate,
+                          host=host,
                           started_at=started_at, elapsed_s=round(time.monotonic() - t0, 3))
 
 # ---- workload attribution ---------------------------------------------------------------------
@@ -514,6 +523,65 @@ def _view_link(view, key=None, label=None):
     if key:
         link["key"] = key
     return link
+
+
+def _age_text(taken_at, now=None):
+    """How long ago an ISO 8601 UTC time was, in words, or None."""
+    if not isinstance(taken_at, str):
+        return None
+    try:
+        when = datetime.datetime.fromisoformat(taken_at[:-1] + "+00:00" if taken_at.endswith("Z") else taken_at)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    seconds = (now if now is not None else time.time()) - when.timestamp()
+    if seconds < 0:
+        return None
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            count = int(seconds // size)
+            return "%d %s%s" % (count, unit, "" if count == 1 else "s")
+    return "less than a minute"
+
+
+def _host_findings(host):
+    """Project the already collected Host family and saved recordings."""
+    if host is None:
+        return []
+    findings = []
+    if host.get("state") == "no_session":
+        reason_text = host.get("reason") or "No open SSH host session is available."
+        findings.append(_finding("host.session", "host", "unknown", "Host unavailable",
+                                 headline="Unknown", verdict=reason_text, why=reason_text,
+                                 links=(_view_link("host", label="Link SSH host"),),
+                                 source={"kind": "diagnostic", "view": "host"}))
+        return findings
+    family = host.get("family") or {}
+    for diagnostic in family.get("diagnostics") or []:
+        key = diagnostic.get("key") or "host"
+        findings.append(_finding("host." + str(key), "host", diagnostic.get("status"),
+                                 diagnostic.get("title") or str(key), diagnostic.get("headline", ""),
+                                 diagnostic.get("verdict", ""), diagnostic.get("why", ""),
+                                 rule=diagnostic.get("rule"), numbers=diagnostic.get("numbers", ()),
+                                 settings=diagnostic.get("settings", ()),
+                                 links=(_view_link("host"),),
+                                 source={"kind": "diagnostic", "view": "host", "key": key}))
+    for index, recording in enumerate(host.get("recordings") or []):
+        taken = recording.get("taken_at") or recording.get("read_at") or "unknown time"
+        age = recording.get("age") or recording.get("age_text") or _age_text(taken)
+        label = "Recording from %s%s" % (taken, " (" + str(age) + " old)" if age else "")
+        result = recording.get("result") or {}
+        for diag_index, diagnostic in enumerate(result.get("diagnostics") or []):
+            key = diagnostic.get("key") or str(diag_index)
+            findings.append(_finding("host.recording.%d.%s" % (index, key), "host",
+                                     diagnostic.get("status"), "%s: %s" % (label, diagnostic.get("title") or key),
+                                     diagnostic.get("headline", ""), diagnostic.get("verdict", ""),
+                                     diagnostic.get("why", ""), rule=diagnostic.get("rule"),
+                                     numbers=diagnostic.get("numbers", ()), settings=diagnostic.get("settings", ()),
+                                     links=(_view_link("recordings", label="Open Recordings"),),
+                                     source={"kind": "diagnostic", "view": "recordings", "key": key}))
+    return findings
 
 
 _DIAG_FAMILY = {"buffer_pool": "memory", "redo": "redo", "table_cache": "caches", "table_definitions": "caches",
@@ -1040,7 +1108,7 @@ def look_first(findings):
 
 
 def compose_report(server, runs, attribution, interval=DEFAULT_INTERVAL, schemas=None, schema_gate=None,
-                   started_at=None, elapsed_s=None):
+                   started_at=None, elapsed_s=None, host=None):
     """The ``report-1.0`` report from the views' results. Pure."""
     def rep(key):
         run = runs.get(key) or {}
@@ -1080,6 +1148,8 @@ def compose_report(server, runs, attribution, interval=DEFAULT_INTERVAL, schemas
     instruments = rep("instruments")
     if instruments:
         findings += _instruments_findings(instruments)
+    host_findings = _host_findings(host)
+    findings += host_findings
     findings = rank_findings(findings)
 
     views, failures = [], []
@@ -1104,10 +1174,11 @@ def compose_report(server, runs, attribution, interval=DEFAULT_INTERVAL, schemas
         by_family.setdefault(f["family"], []).append(f)
     view_status = {v["key"]: v["status"] for v in views}
     sections = []
-    for key, title, sources in SECTIONS:
+    section_specs = SECTIONS + (("host", "OS memory, swap, CPU and disk", ("host",)),) if host is not None else SECTIONS
+    for key, title, sources in section_specs:
         items = by_family.get(key, [])
         counts = {s: sum(1 for f in items if f["status"] == s) for s in STATUSES}
-        missing = [VIEW_LABELS[v] for v in sources if view_status.get(v) in ("failed", "skipped")]
+        missing = [VIEW_LABELS.get(v, v.title()) for v in sources if view_status.get(v) in ("failed", "skipped")]
         notes = []
         if missing:
             notes.append("Missing because a view failed or was skipped: %s." % ", ".join(missing))
@@ -1156,6 +1227,10 @@ def compose_report(server, runs, attribution, interval=DEFAULT_INTERVAL, schemas
             len(failures), len(views), "; ".join("%s: %s" % (f["label"], f["error"]) for f in failures)))
     comment = server.var("version_comment")
     village_fields = {"server_base": server.base} if server.flavor == "villagesql" else {}
+    # The OS line leaves "not checked" only when host data was read.
+    host_checked = isinstance(host, dict) and host.get("state") != "no_session"
+    checklist_not_checked = [item for item in NOT_CHECKED
+                             if item["label"] != "OS memory, swap, CPU and disk" or not host_checked]
     return {
         "schema_version": SCHEMA_VERSION,
         "myflames_version": __version__,
@@ -1182,7 +1257,7 @@ def compose_report(server, runs, attribution, interval=DEFAULT_INTERVAL, schemas
         "findings": findings,
         "sections": sections,
         "attribution": _redact_attribution(attribution),
-        "checklist": {"covered": [{"key": k, "label": l} for k, l in COVERED], "not_checked": list(NOT_CHECKED)},
+        "checklist": {"covered": [{"key": k, "label": l} for k, l in COVERED], "not_checked": checklist_not_checked},
         "health_metrics": health_metrics(health),
         "notes": notes,
     }

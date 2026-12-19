@@ -102,6 +102,23 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
 
 
+def _spawn_stamp(attempted_at):
+    """When SSH started, never earlier than the claim's own creation time.
+
+    A backward wall-clock step between the claim and the spawn would store a
+    start before the claim, which acknowledgement rejects as invalid; the row
+    could then never be acknowledged and would block the host for good.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        created = datetime.datetime.fromisoformat(attempted_at.replace('Z', '+00:00'))
+        if created.utcoffset() is not None and created > now:
+            now = created
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        pass
+    return now.isoformat()
+
+
 def _hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
                                      ensure_ascii=True, allow_nan=False).encode('ascii')).hexdigest()
@@ -1623,9 +1640,25 @@ def _remote_pending(node, workspace, connection=None):
     blocks a recovery run too: one host command at a time per node. Only the
     check is shared; Recovery advisor acknowledgement never clears these rows."""
     from . import remote_actions
+    ssh_id = node.get('ssh_id') or node.get('ssh_connection_id')
+    if not ssh_id:
+        link = (workspace.store.remote_access_get(node['node']) if connection is None else
+                workspace.store._remote_access_read(connection, node['node'])) or {}
+        ssh_id = link.get('ssh_connection_id')
+    if not ssh_id:
+        if connection is None:
+            saved_node = workspace.store.galera_node_effective(node['node']) or {}
+        else:
+            from .workspace_store import _galera_key
+            saved_node = workspace.store._galera_node_read(connection, _galera_key(node['node']), node['node']) or {}
+        ssh_id = saved_node.get('ssh_connection_id')
     for row in remote_actions._pending_rows(
-            node['node'], None, None, workspace, connection=connection,
+            node['node'], ssh_id, None, workspace, connection=connection,
             gcomm_uuid=node.get('last_proved_gcomm_uuid')):
+        if row.get('operation') == remote_actions.TRACE_OPERATION:
+            raise ValueError(
+                'A recording still holds this host. Wait for its recording lease to end; '
+                'no acknowledgement is needed. Nothing was run.')
         if (row.get('operation') in (remote_actions.OPERATION, remote_actions.CLUSTER_OPERATION)
                 and row.get('status', 'pending') == 'pending'):
             raise ValueError(
@@ -1778,12 +1811,12 @@ def _record_spawn(audit):
     """
     connection = audit.store._transaction()
     try:
-        row = connection.execute('SELECT target FROM audit WHERE id = ? AND status = ? AND operation = ?',
+        row = connection.execute('SELECT target, attempted_at FROM audit WHERE id = ? AND status = ? AND operation = ?',
                                  (audit.id, 'pending', OPERATION)).fetchone()
         if row is None:
             raise ValueError('The pending host-command audit could not record when SSH started.')
         target = json.loads(row[0])
-        target['spawned_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        target['spawned_at'] = _spawn_stamp(row[1])
         connection.execute('UPDATE audit SET target = ? WHERE id = ?', (json.dumps(target), audit.id))
         connection.execute('COMMIT')
     except BaseException:
@@ -2050,7 +2083,12 @@ def _run_locked(payload, workspace, session):
                 raise ValueError('This command progress ID was already used. Review again. Nothing was run.')
             progress.cancel = event
             progress.set('checking')
-            target = {'node': node['node'], 'gcomm_uuid': node.get('last_proved_gcomm_uuid'), 'ssh_id': ssh['id']}
+            target = {
+                'node': node['node'],
+                'gcomm_uuid': node.get('last_proved_gcomm_uuid'),
+                'ssh_id': ssh['id'],
+                'host_key_fingerprint': trust['fingerprint'],
+            }
             with run_state['lock']:
                 if registry.closed or shutdown_event.is_set():
                     raise ValueError('The workspace is closing. Nothing was run.')

@@ -41,6 +41,26 @@ def _expire(key, entry):
 
 @contextlib.contextmanager
 def _session(store, key):
+    with _lease(store, key, True) as session:
+        yield session
+
+
+@contextlib.contextmanager
+def cached_session(store, ssh_connection_id, open_new):
+    """Yield the cached open SFTP session of an SSH connection, or None.
+
+    With ``open_new`` false this never signs in: it yields the session an
+    earlier click already opened (alive, not expired) or None, and leaves the
+    cache untouched when there is none. With ``open_new`` true it behaves
+    exactly like ``_session`` (opens and caches the session). Both share one
+    lock and idle-timer implementation.
+    """
+    with _lease(store, ssh_connection_id, bool(open_new)) as session:
+        yield session
+
+
+@contextlib.contextmanager
+def _lease(store, key, open_new):
     # The cache lock covers only lookup and bookkeeping, so one slow server
     # never blocks Files browsing or SSH connection edits of the others. The
     # sign-in and the remote operation run under the entry's own lock, which
@@ -58,7 +78,12 @@ def _session(store, key):
                 del _SESSIONS[old_key]
                 closing.append(old)
         entry = _SESSIONS.get(cache_key)
-        if entry is None:
+        if not open_new:
+            # Look only: no entry, no cache growth, no timer change.
+            held = entry['session'] if entry is not None else None
+            if held is None or not held.alive():
+                entry = None
+        elif entry is None:
             if len(_SESSIONS) >= MAX_SESSIONS:
                 # Never evict a session with an operation in flight (closing
                 # it would fail that operation); the cap is exceeded until an
@@ -70,20 +95,32 @@ def _session(store, key):
                         break
             entry = {'session': None, 'idle': now, 'timer': None, 'lock': threading.Lock()}
             _SESSIONS[cache_key] = entry
-        if entry['timer'] is not None:
+        if entry is not None and entry['timer'] is not None:
             entry['timer'].cancel()
         # A timer started before this acquisition can be running already:
         # touching idle keeps its check from expiring a session in use.
-        entry['idle'] = now
-        _SESSIONS.move_to_end(cache_key)
+        if entry is not None:
+            entry['idle'] = now
+            _SESSIONS.move_to_end(cache_key)
     for old in closing:
         _close_entry(old)
+    if entry is None:
+        yield None
+        return
     with entry['lock']:
         with _CACHE_LOCK:
-            if _SESSIONS.get(cache_key) is not entry:
-                # Dropped, expired or evicted while waiting for the lock.
-                raise sftp.SftpError('The SSH connection changed while it was opened. Try again.')
+            gone = _SESSIONS.get(cache_key) is not entry
+        if gone and not open_new:
+            yield None
+            return
+        if gone:
+            # Dropped, expired or evicted while waiting for the lock.
+            raise sftp.SftpError('The SSH connection changed while it was opened. Try again.')
         try:
+            if entry['session'] is None and not open_new:
+                # The opener failed or closed while this caller waited.
+                yield None
+                return
             if entry['session'] is None:
                 session = ssh_connections.open_session(record)
                 with _CACHE_LOCK:

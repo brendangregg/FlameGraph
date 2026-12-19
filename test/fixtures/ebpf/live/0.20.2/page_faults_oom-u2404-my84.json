@@ -1,0 +1,13 @@
+{
+  "argv": "sudo -n -- /usr/bin/bpftrace -f json -",
+  "bpftrace_version": "v0.20.2",
+  "entry": "page_faults_oom",
+  "exit_code": 0,
+  "kernel": "6.8.0-155-generic",
+  "kill_budget_s": 25,
+  "pid": 825,
+  "requested_seconds": 10,
+  "seconds": 11,
+  "server_version": "8.4.13",
+  "vm": "u2404-my84"
+}

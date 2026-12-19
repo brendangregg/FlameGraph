@@ -446,6 +446,14 @@ class TestRateMath(HealthCase):
         self.assertEqual(slow['bp_hit_ratio']['status'], 'watch')
         self.assertIn('only 6 disk reads per second', slow['bp_hit_ratio']['why'])
 
+    def test_hit_ratio_without_page_requests_has_no_tile_sentence(self):
+        # A window with no page requests has no ratio; the detail would become the tile's value text.
+        idle = by_key(compute(after()))
+        self.assertIsNone(idle['bp_hit_ratio']['value'])
+        self.assertEqual(idle['bp_hit_ratio']['status'], 'info')
+        self.assertEqual(idle['bp_hit_ratio']['detail'], '')
+        self.assertIn('too few to judge', idle['bp_hit_ratio']['why'])
+
     def test_row_lock_time_average_and_current(self):
         m = by_key(compute(after(Innodb_row_lock_waits=4, Innodb_row_lock_time=2000,
                                  Innodb_row_lock_current_waits='2')))
@@ -1555,6 +1563,9 @@ class TestHealthAPI(HealthCase):
 
     def test_saved_password_is_filled_for_the_request(self):
         class Store(object):
+            def remote_access_effective(self, profile_id):
+                return None  # No Remote management link: plain Health.
+
             def connection_with_saved_password(self, connection):
                 return dict(connection, password='from-keychain')
 

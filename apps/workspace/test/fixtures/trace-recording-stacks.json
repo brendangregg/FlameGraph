@@ -1,0 +1,49 @@
+{
+ "recording_id": "rec-1",
+ "catalog_id": "cpu_profile",
+ "state": "done",
+ "started_at": "2026-12-18T18:01:00+00:00",
+ "duration_s": 30,
+ "host": "db1",
+ "pid": 1234,
+ "result": {
+  "kind": "stacks",
+  "total": 380,
+  "truncated": false,
+  "early_stop_ratio": 0.04,
+  "early_stop_note": "4% of samples stop before reaching the thread entry (missing frame pointers).",
+  "stacks": [
+   {
+    "thread": "connection",
+    "count": 120,
+    "frames": [
+     "start_thread",
+     "pfs_spawn_thread",
+     "handle_connection",
+     "do_command",
+     "dispatch_command",
+     "mysql_execute_command",
+     "ha_innobase::index_read",
+     "row_search_mvcc"
+    ]
+   },
+   {
+    "thread": "ib_log_flush",
+    "count": 9,
+    "frames": [
+     "start_thread",
+     "log_flusher",
+     "fsync"
+    ]
+   }
+  ]
+ },
+ "context": {
+  "top_statements": [],
+  "waits": [],
+  "window": {
+   "from": "2026-12-18T18:01:00+00:00",
+   "to": "2026-12-18T18:01:30+00:00"
+  }
+ }
+}

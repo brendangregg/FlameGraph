@@ -638,6 +638,7 @@ class SftpSession(object):
         self._next_id = 0
         self._askpass = None
         self._ready = False  # True once the server answered INIT (signed in).
+        self.extensions = frozenset()  # Names the server advertised in VERSION.
         self.process = None
         self._owns_group = _process is None
         try:
@@ -658,6 +659,7 @@ class SftpSession(object):
             while packet.at < len(packet.data):
                 name, _value = packet.string(), packet.string()  # Bounded name/value pairs.
                 extensions.add(name)
+            self.extensions = frozenset(extensions)
             self.read_chunk = self.write_chunk = SAFE_CHUNK
             if b'limits@openssh.com' in extensions:
                 self._limits()
@@ -899,6 +901,13 @@ class SftpSession(object):
         replacement or a concurrent rewrite. Parent symlinks are permitted.
         The caller reports REALPATH separately when presenting evidence.
         """
+        return self._read_small(path, limit, pseudo=False)
+
+    def read_pseudo(self, path, limit=65536):
+        """Read a regular procfs or sysfs file through EOF, ignoring its size."""
+        return self._read_small(path, limit, pseudo=True)
+
+    def _read_small(self, path, limit, pseudo):
         if (not isinstance(path, str) or not path.startswith('/') or '..' in path
                 or re.fullmatch(r'[A-Za-z0-9_./-]{1,4096}', path) is None):
             raise SftpError('Use an absolute remote path without parent traversal or special characters.', reason='io')
@@ -908,7 +917,7 @@ class SftpSession(object):
         def regular(attrs):
             if attrs['mode'] is None or not statmod.S_ISREG(attrs['mode']):
                 raise SftpError('The remote path must be a regular file.', reason='not_regular')
-            if attrs['size'] is None:
+            if not pseudo and attrs['size'] is None:
                 raise SftpError('The SFTP server did not report the file size.', reason='io')
 
         with self.lock:
@@ -916,7 +925,7 @@ class SftpSession(object):
                 before = self.lstat(path)
                 regular(before)
                 size = before['size']
-                if size > limit:
+                if not pseudo and size > limit:
                     raise SftpError('The remote file exceeds the %d-byte limit.' % limit, reason='too_large')
                 handle = self._handle(OPEN, _string(remote_path(path)) + _u32(1) + _u32(0))
                 try:
@@ -924,20 +933,24 @@ class SftpSession(object):
                     opened = packet.attrs()
                     packet.end()
                     regular(opened)
-                    if opened['size'] != size:
+                    if not pseudo and opened['size'] != size:
                         raise SftpError('The remote file changed while it was opened; read it again.', reason='changed')
                     output = bytearray()
                     deadline = time.monotonic() + READ_SMALL_DEADLINE
-                    while len(output) < size:
+                    while pseudo or len(output) < size:
                         read_cancel.check()
                         if time.monotonic() >= deadline:
                             raise SftpError('The SFTP server did not finish the file read within %g seconds.'
                                             % READ_SMALL_DEADLINE, reason='io')
-                        amount = min(self.read_chunk, size - len(output))
+                        # A one-byte probe distinguishes an exact limit from a
+                        # file that is too large, including when limit is zero.
+                        amount = min(self.read_chunk, (limit + 1 if pseudo else size) - len(output))
                         try:
                             packet = self._request(READ, _string(handle) + struct.pack('>QI', len(output), amount), DATA)
                         except SftpError as exc:
                             if exc.code == 1:
+                                if pseudo:
+                                    break
                                 raise SftpError('The remote file became shorter while reading.', code=1, reason='changed') from None
                             raise
                         chunk = packet.string()
@@ -947,6 +960,8 @@ class SftpSession(object):
                         if len(chunk) > amount:
                             raise SftpError('The SFTP server returned an oversized file chunk.', reason='io')
                         output.extend(chunk)
+                        if pseudo and len(output) > limit:
+                            raise SftpError('The remote file exceeds the %d-byte limit.' % limit, reason='too_large')
                 except BaseException:
                     # A failed CLOSE must not erase a permission or file-change
                     # reason from the read. The session still owns its cleanup.
@@ -967,6 +982,75 @@ class SftpSession(object):
                                'the data directory, often mysql, then read again.' % path)
                 raise SftpError(message, code=exc.code, reason=reason) from None
 
+    def read_head(self, path, size):
+        """Read up to ``size`` (1..64) leading bytes of one regular remote file.
+
+        Same checks as read_small: LSTAT refuses links and special files before
+        OPEN, and FSTAT checks the opened handle before the one READ, which the
+        packet timeout bounds. SFTP v3 has no no-follow OPEN, so a link swapped
+        in between can still reach another regular file.
+        """
+        if (not isinstance(path, str) or not path.startswith('/') or '..' in path
+                or re.fullmatch(r'[A-Za-z0-9_./-]{1,4096}', path) is None):
+            raise SftpError('Use an absolute remote path without parent traversal or special characters.', reason='io')
+        if type(size) is not int or not 1 <= size <= 64:
+            raise ValueError('The head read size must be an integer between 1 and 64 bytes.')
+
+        with self.lock:
+            try:
+                before = self.lstat(path)
+                if before['mode'] is None or not statmod.S_ISREG(before['mode']):
+                    raise SftpError('The remote path must be a regular file.', reason='not_regular')
+                handle = self._handle(OPEN, _string(remote_path(path)) + _u32(1) + _u32(0))
+                try:
+                    packet = self._request(FSTAT, _string(handle), ATTRS)
+                    opened = packet.attrs()
+                    packet.end()
+                    if opened['mode'] is None or not statmod.S_ISREG(opened['mode']):
+                        raise SftpError('The remote path must be a regular file.', reason='not_regular')
+                    read_cancel.check()
+                    try:
+                        packet = self._request(READ, _string(handle) + struct.pack('>QI', 0, size), DATA)
+                        chunk = packet.string()
+                        packet.end()
+                        if len(chunk) > size:
+                            raise SftpError('The SFTP server returned an oversized file chunk.', reason='io')
+                    except SftpError as exc:
+                        if exc.code == 1:
+                            chunk = b''
+                        else:
+                            raise
+                except BaseException:
+                    try:
+                        self._finish_handle(handle)
+                    except SftpError:
+                        pass
+                    raise
+                self._finish_handle(handle)
+                return bytes(chunk)
+            except SftpError as exc:
+                reason = {2: 'missing', 3: 'permission'}.get(exc.code, getattr(exc, 'reason', 'io'))
+                if reason not in ('missing', 'not_regular', 'too_large', 'changed', 'permission', 'io'):
+                    reason = 'io'
+                message = str(exc)
+                if reason == 'permission':
+                    message = ('The SSH user cannot read %s (permission denied). Add it to the group that owns '
+                               'the data directory, often mysql, then read again.' % path)
+                raise SftpError(message, code=exc.code, reason=reason) from None
+
+    def statvfs(self, path):
+        """Return OpenSSH statvfs fields when the server advertises support."""
+        with self.lock:
+            if b'statvfs@openssh.com' not in self.extensions:
+                raise SftpError('The SFTP server does not support statvfs.', reason='unsupported')
+            reply = self._request(EXTENDED, _string('statvfs@openssh.com') +
+                                  _string(remote_path(path)), EXTENDED_REPLY)
+            names = ('bsize', 'frsize', 'blocks', 'bfree', 'bavail', 'files',
+                     'ffree', 'favail', 'fsid', 'flag', 'namemax')
+            result = {name: reply.uint64() for name in names}
+            reply.end()
+            return result
+
     def realpath(self, path):
         with self.lock:
             packet = self._request(REALPATH, _string(remote_path(path)), NAME)
@@ -977,35 +1061,68 @@ class SftpSession(object):
             packet.end()
             return result
 
-    def listdir(self, path):
+    def listdir(self, path, limit=None, timeout_s=None):
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError('The directory listing limit must be a non-negative integer.')
+        if timeout_s is not None and (type(timeout_s) not in (int, float) or not (0 <= timeout_s < float('inf'))):
+            raise ValueError('The directory listing timeout must be a finite non-negative number.')
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        # A bounded listing (Host's thread list) also caps the bytes of names
+        # it keeps; File transfer, which passes neither, keeps MAX_ENTRIES only.
+        max_name_bytes = 1024 * 1024 if (limit is not None or timeout_s is not None) else None
         with self.lock:
             handle = self._handle(OPENDIR, _string(remote_path(path)))
             result = []
             seen = 0
+            name_bytes = 0
             try:
-                while True:
-                    try:
-                        packet = self._request(READDIR, _string(handle), NAME)
-                    except SftpError as exc:
-                        if exc.code == 1:
-                            return result
-                        raise
-                    count = packet.uint()
-                    if not count or count > MAX_ENTRIES - seen or count > len(packet.data) // 12:
-                        raise SftpError('The SFTP directory listing is empty or too large.')
-                    seen += count
-                    for _ in range(count):
-                        name = packet.text()
-                        packet.string()  # longname is display data, never parsed.
-                        attrs = packet.attrs()
-                        # OpenSSH lists "." and ".." in every folder: skip them,
-                        # and refuse any other name that could act as a path.
-                        if name not in ('.', '..'):
-                            attrs['name'] = entry_name(name)
-                            result.append(attrs)
-                    packet.end()
-            finally:
-                self._finish_handle(handle)
+                if limit != 0:
+                    while True:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise SftpError(
+                                'The SFTP directory listing exceeded the %g-second deadline.' % timeout_s,
+                                reason='deadline')
+                        try:
+                            packet = self._request(READDIR, _string(handle), NAME)
+                        except SftpError as exc:
+                            if exc.code == 1:
+                                break
+                            raise
+                        count = packet.uint()
+                        if not count or count > MAX_ENTRIES - seen or count > len(packet.data) // 12:
+                            raise SftpError('The SFTP directory listing is empty or too large.')
+                        seen += count
+                        reached = False
+                        for _ in range(count):
+                            name = packet.text()
+                            packet.string()  # longname is display data, never parsed.
+                            attrs = packet.attrs()
+                            # OpenSSH lists "." and ".." in every folder: skip them,
+                            # and refuse any other name that could act as a path.
+                            if name not in ('.', '..'):
+                                clean = entry_name(name)
+                                size = len(clean.encode('utf-8'))
+                                if max_name_bytes is not None and name_bytes + size > max_name_bytes:
+                                    raise SftpError(
+                                        'The SFTP directory listing exceeded the 1 MiB name limit.',
+                                        reason='too_large')
+                                name_bytes += size
+                                attrs['name'] = clean
+                                result.append(attrs)
+                                if limit is not None and len(result) >= limit:
+                                    reached = True
+                                    break
+                        if reached:
+                            break
+                        packet.end()
+            except BaseException:
+                try:
+                    self._finish_handle(handle)
+                except SftpError:
+                    pass
+                raise
+            self._finish_handle(handle)
+            return result
 
     def mkdir(self, path):
         with self.lock:

@@ -1,0 +1,5 @@
+{
+  "synthetic": true,
+  "version": "0.17.0",
+  "output": "{\"type\":\"stats\",\"data\":{\"@stats\":{\"count\":3,\"avg\":2}}}\n"
+}

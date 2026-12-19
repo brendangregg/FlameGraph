@@ -1,0 +1,13 @@
+{
+  "argv": "sudo -n -- /usr/bin/env BPFTRACE_MAP_KEYS_MAX=16384 BPFTRACE_CACHE_USER_SYMBOLS=1 /usr/bin/bpftrace -f json -",
+  "bpftrace_version": "v0.17.0",
+  "entry": "slow_fs_ops",
+  "exit_code": 0,
+  "kernel": "6.1.0-59-amd64",
+  "kill_budget_s": 25,
+  "pid": 490,
+  "requested_seconds": 10,
+  "seconds": 12,
+  "server_version": "8.4.13-13",
+  "vm": "deb12-ps84"
+}

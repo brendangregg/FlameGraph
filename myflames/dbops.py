@@ -6846,6 +6846,45 @@ def _redact_secret_call_values(text):
     return ''.join(parts) + text[kept:]
 
 
+_ESCAPED_CONTROLS = (
+    (("\0", "\\0"), ("\n", "\\n"), ("\r", "\\r"), ("\x1a", "\\Z")),
+    (("\0", "\\u0000"), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t"), ("\x1a", "\\u001a")),
+    (("\0", "\\x00"), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t"), ("\x1a", "\\x1a")),
+    (("\0", "\\0"), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")),
+)
+
+
+def secret_variants(password):
+    """Literal spellings of a known password, including SQL and newline forms.
+
+    Callers hiding several credentials must collect every variant before
+    generic credential redaction can alter any of those literal spellings.
+    """
+    if not password:
+        return set()
+    normalized = password.replace("\r\n", "\n")
+    variants = set()
+    for form in (password, normalized, normalized.replace("\n", "\r\n")):
+        variants.update((form, form.replace("'", "''"),
+                         form.replace("\\", "\\\\").replace("'", "\\'"),
+                         form.replace('"', '""'),
+                         form.replace("\\", "\\\\").replace('"', '\\"'),
+                         form.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"')))
+        if any(char in form for char in "\0\n\r\t\x1a"):
+            # Escaped control characters, each convention with every quote
+            # choice (none, \', \", both): the client's escape set
+            # (mysql-server mysys/escape_string.cc escape_string_for_mysql:
+            # NUL, LF, CR, Ctrl-Z as \Z; TAB stays raw), JSON, Python repr and
+            # C-style, as host diagnostics print them.
+            for table in _ESCAPED_CONTROLS:
+                escaped = form.replace("\\", "\\\\")
+                for char, spelled in table:
+                    escaped = escaped.replace(char, spelled)
+                single = escaped.replace("'", "\\'")
+                variants.update((escaped, single, escaped.replace('"', '\\"'), single.replace('"', '\\"')))
+    return variants
+
+
 def redact(text, password=None, quoted=True, *, prose=False):
     """*text* with secrets replaced by ``[redacted]``: the literals after
     IDENTIFIED BY / AS / USING, PASSWORD('...'), SET PASSWORD, SOURCE_PASSWORD,
@@ -6860,16 +6899,9 @@ def redact(text, password=None, quoted=True, *, prose=False):
     if text is None:
         return None
     text = str(text)
-    if password:
-        normalized = password.replace("\r\n", "\n")
-        variants = set()
-        for form in (password, normalized, normalized.replace("\n", "\r\n")):
-            variants.update((form, form.replace("'", "''"),
-                             form.replace("\\", "\\\\").replace("'", "\\'"),
-                             form.replace('"', '""')))
-        for variant in sorted(variants, key=len, reverse=True):
-            if variant:
-                text = text.replace(variant, REDACTED)
+    for variant in sorted(secret_variants(password), key=len, reverse=True):
+        if variant:
+            text = text.replace(variant, REDACTED)
     # These are candidate checks, not SQL parsing. The substitutions insert
     # only [redacted] and quotes, so they cannot create a missing keyword.
     # Preserve Python re.I's non-ASCII equivalences by folding the four

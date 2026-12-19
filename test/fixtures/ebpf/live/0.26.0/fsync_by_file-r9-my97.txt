@@ -1,0 +1,51 @@
+stdin:13:41-56: WARNING: Addrspace mismatch
+          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
+                                        ~~~~~~~~~~~~~~~
+stdin:33:41-56: WARNING: Addrspace mismatch
+          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
+                                        ~~~~~~~~~~~~~~~
+stdin:10:11-37: WARNING: Addrspace mismatch
+      if ($fd < (uint64)$fdt.max_fds) {
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:30:11-37: WARNING: Addrspace mismatch
+      if ($fd < (uint64)$fdt.max_fds) {
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:13:41-56: WARNING: Addrspace mismatch
+          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
+                                        ~~~~~~~~~~~~~~~
+stdin:33:41-56: WARNING: Addrspace mismatch
+          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
+                                        ~~~~~~~~~~~~~~~
+stdin:10:11-37: WARNING: Addrspace mismatch
+      if ($fd < (uint64)$fdt.max_fds) {
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:30:11-37: WARNING: Addrspace mismatch
+      if ($fd < (uint64)$fdt.max_fds) {
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:13:41-56: WARNING: Addrspace mismatch
+          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
+                                        ~~~~~~~~~~~~~~~
+stdin:33:41-56: WARNING: Addrspace mismatch
+          $fp = kptr((uint64 *)($farr + $fd * (uint64)8));
+                                        ~~~~~~~~~~~~~~~
+stdin:10:11-37: WARNING: Addrspace mismatch
+      if ($fd < (uint64)$fdt.max_fds) {
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:30:11-37: WARNING: Addrspace mismatch
+      if ($fd < (uint64)$fdt.max_fds) {
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~
+stdin:44:3-20: WARNING: Return value discarded.
+  delete(@ts, tid);
+  ~~~~~~~~~~~~~~~~~
+stdin:45:3-22: WARNING: Return value discarded.
+  delete(@file, tid);
+  ~~~~~~~~~~~~~~~~~~~
+stdin:69:3-20: WARNING: Return value discarded.
+  delete(@ts, tid);
+  ~~~~~~~~~~~~~~~~~
+stdin:70:3-22: WARNING: Return value discarded.
+  delete(@file, tid);
+  ~~~~~~~~~~~~~~~~~~~
+WARNING: Kernel version (5.14.0-741.22.1.el9_9.x86_64) is lower than the minimum supported kernel version (5.15.0). Some features/scripts may not work as expected.
+{"type": "attached_probes", "count": 5, "data": {"probes": 5}}
+{"type": "hist", "data": {"@fsync_us": {"#innodb_redo,#ib_redo45_tmp": [{"min": 512, "max": 1023, "count": 1}], "mysql,#innodb_redo": [{"min": 1024, "max": 2047, "count": 1}], "#innodb_redo,#ib_redo42": [{"min": 256, "max": 511, "count": 1},{"min": 512, "max": 1023, "count": 0},{"min": 1024, "max": 2047, "count": 1}], "lab_cat,sbtest1.ibd": [{"min": 256, "max": 511, "count": 7}], "mysql,undo_001": [{"min": 256, "max": 511, "count": 10}], "mysql,undo_002": [{"min": 256, "max": 511, "count": 7},{"min": 512, "max": 1023, "count": 3}], "#innodb_redo,#ib_redo45": [{"min": 256, "max": 511, "count": 1},{"min": 512, "max": 1023, "count": 169},{"min": 1024, "max": 2047, "count": 466},{"min": 2048, "max": 4095, "count": 243},{"min": 4096, "max": 8191, "count": 72},{"min": 8192, "max": 16383, "count": 3}], "#innodb_redo,#ib_redo44": [{"min": 512, "max": 1023, "count": 185},{"min": 1024, "max": 2047, "count": 491},{"min": 2048, "max": 4095, "count": 301},{"min": 4096, "max": 8191, "count": 69},{"min": 8192, "max": 16383, "count": 4},{"min": 16384, "max": 32767, "count": 1}], "mysql,binlog.000003": [{"min": 512, "max": 1023, "count": 77},{"min": 1024, "max": 2047, "count": 229},{"min": 2048, "max": 4095, "count": 708},{"min": 4096, "max": 8191, "count": 615},{"min": 8192, "max": 16383, "count": 34},{"min": 16384, "max": 32767, "count": 3}]}}}

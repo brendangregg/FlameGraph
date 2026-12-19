@@ -91,7 +91,7 @@ class HostRunnerTests(unittest.TestCase):
                     stream.close()
 
     def local_run(self, code, argv=None, record=None, secret=None, timeout_s=3,
-                  cancel=None, cap=1 << 20, after_spawn=None, host_key_alias=ALIAS, on_spawn=None):
+                  cancel=None, cap=1 << 20, after_spawn=None, host_key_alias=ALIAS, on_spawn=None, **mode):
         """Capture the actual SSH invocation, but run bounded local Python."""
         def spawn(args, **kwargs):
             self.spawns.append((list(args), dict(kwargs)))
@@ -104,7 +104,7 @@ class HostRunnerTests(unittest.TestCase):
         with mock.patch.object(subprocess, 'Popen', side_effect=spawn):
             result = galera_host.run(argv or ['systemctl', 'start', 'mariadb.service'],
                                      record or self.record, secret, timeout_s,
-                                     cancel=cancel, cap=cap, host_key_alias=host_key_alias, on_spawn=on_spawn)
+                                     cancel=cancel, cap=cap, host_key_alias=host_key_alias, on_spawn=on_spawn, **mode)
         self.assertEqual(set(result), {'exit_code', 'output', 'truncated', 'outcome', 'reason'})
         self.assertIsInstance(result['output'], str)
         self.assertIs(type(result['truncated']), bool)
@@ -756,6 +756,80 @@ class HostRunnerTests(unittest.TestCase):
                     galera_host.run(['mysqld', '--wsrep-recover'], record, 'secret', 1,
                                     host_key_alias=self.ALIAS)
                 spawn.assert_not_called()
+
+
+class TraceTransportTests(unittest.TestCase):
+    setUp = HostRunnerTests.setUp
+    reap_processes = HostRunnerTests.reap_processes
+    local_run = HostRunnerTests.local_run
+    ALIAS = HostRunnerTests.ALIAS
+
+    def test_exact_trace_and_read_shapes(self):
+        for binary in ('/usr/bin/bpftrace', '/usr/sbin/bpftrace',
+                       '/usr/local/bin/bpftrace', '/usr/local/sbin/bpftrace'):
+            for prefix in ([], ['sudo', '-n', '--']):
+                args = prefix + [binary, '-f', 'json', '-']
+                self.assertEqual(galera_host._command(args, trace=True), ' '.join(args))
+                for flags in ({}, {'read_only': True}, {'remote_action': True}):
+                    with self.assertRaises(ValueError):
+                        galera_host._command(args, **flags)
+            for args in ([binary, '--version'], ['sudo', '-n', '-l', '-l', '--', binary, '-f', 'json', '-']):
+                self.assertEqual(galera_host._command(args, read_only=True), ' '.join(args))
+                with self.assertRaises(ValueError):
+                    galera_host._command(args, trace=True)
+
+    def test_all_outside_allowlist_shapes_refused_before_transport(self):
+        binaries = ('bpftrace', '/bin/bpftrace', '/tmp/bpftrace', '/usr/bin/../bin/bpftrace',
+                    '/usr//bin/bpftrace', './bpftrace', 'bpftrace-old', 'env', 'sh', '=bpftrace')
+        cases = [[b, '-f', 'json', '-'] for b in binaries]
+        cases += [['/usr/bin/bpftrace', *tail] for tail in ([], ['--version'], ['-e', '1'], ['-f', 'text', '-'],
+                  ['-f', 'json', '/tmp/program'], ['-f', 'json', '-', 'extra'], ['-f', 'json'],
+                  ['-f', 'json', '-', '-c', 'id'])]
+        cases += [prefix + ['/usr/bin/bpftrace', '-f', 'json', '-'] for prefix in
+                  (['sudo'], ['sudo', '-n'], ['sudo', '--'], ['sudo', '-S', '--'],
+                   ['sudo', '-n', '-u', 'root', '--'], ['sudo', '-n', '--', 'sudo', '-n', '--'])]
+        with mock.patch.object(subprocess, 'Popen') as spawn, mock.patch.object(sftp, 'ssh_options') as options:
+            for args in cases:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    galera_host.run(args, self.record, None, 1, trace=True, host_key_alias=self.ALIAS)
+            for flags in ({'trace': 1}, {'trace': None}, {'trace': True, 'read_only': True},
+                          {'trace': True, 'remote_action': True}):
+                with self.subTest(flags=flags), self.assertRaises(ValueError):
+                    galera_host.run(['/usr/bin/bpftrace', '-f', 'json', '-'], self.record, None, 1,
+                                    host_key_alias=self.ALIAS, **flags)
+            for value in ('x', bytearray(b'x'), b'x' * 65537, True, 1):
+                with self.subTest(value=type(value)), self.assertRaises(ValueError):
+                    galera_host.run(['/usr/bin/bpftrace', '-f', 'json', '-'], self.record, None, 1,
+                                    trace=True, stdin_bytes=value, host_key_alias=self.ALIAS)
+            for flags in ({}, {'read_only': True}, {'remote_action': True}):
+                with self.assertRaises(ValueError):
+                    galera_host.run(['systemctl', 'start', 'mysql.service'], self.record, None, 1,
+                                    stdin_bytes=b'x', host_key_alias=self.ALIAS, **flags)
+            spawn.assert_not_called()
+            options.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'posix', 'local process boundary uses POSIX')
+    def test_program_on_stdin_never_argv_and_eof_delivered(self):
+        program = b'interval:s:5 { exit(); }\n' + b' ' * 65000
+        result = self.local_run('import sys; data=sys.stdin.buffer.read(); print(len(data))',
+                                argv=['sudo', '-n', '--', '/usr/bin/bpftrace', '-f', 'json', '-'],
+                                trace=True, stdin_bytes=program)
+        self.assertEqual(result['outcome'], 'ok')
+        self.assertEqual(result['output'], str(len(program)) + '\n')
+        self.assertNotIn(program[:23].decode(), ' '.join(self.spawns[0][0]))
+        self.assertEqual(self.spawns[0][1]['stdin'], subprocess.PIPE)
+
+    @unittest.skipUnless(os.name == 'posix', 'local process boundary uses POSIX')
+    def test_trace_output_cap_and_blocked_stdin_cleanup(self):
+        result = self.local_run('import sys; sys.stdout.buffer.write(b"x" * (33 << 20))',
+                                argv=['/usr/bin/bpftrace', '-f', 'json', '-'], trace=True,
+                                stdin_bytes=b'', cap=64 << 20)
+        self.assertTrue(result['truncated'])
+        self.assertEqual(len(result['output']), 32 << 20)
+        result = self.local_run('import time; time.sleep(10)', argv=['/usr/bin/bpftrace', '-f', 'json', '-'],
+                                trace=True, stdin_bytes=b'x' * 65536, timeout_s=0.1)
+        self.assertEqual(result['outcome'], 'unknown')
+        self.assertFalse(any(t.name == 'trace-ssh-input' for t in threading.enumerate()))
 
 
 if __name__ == '__main__':

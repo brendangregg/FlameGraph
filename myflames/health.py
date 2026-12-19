@@ -848,7 +848,9 @@ def _buffer_pool(w):
                                         if w.engine == "mysql" else read_ahead + "nothing is added."),
             "%", sources, value=ratio, status=status, observation=observation,
             rule="hit_ratio" if status != "info" else "none",
-            detail="%s disk reads per %s requests" % (_count_text(disk), _count_text(requests)),
+            # No ratio exists without page requests: the tile shows a dash, not a sentence.
+            detail=("%s disk reads per %s requests" % (_count_text(disk), _count_text(requests))
+                    if ratio is not None else ""),
             learn="lru", inputs=inputs))
     out.append(_metric(
         "bp_disk_reads", group, "Pages read from disk",
