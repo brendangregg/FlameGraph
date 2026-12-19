@@ -1002,5 +1002,60 @@ class PrivilegeCatalogTest(unittest.TestCase):
         self.assertEqual(p.normalize_privilege('Replication client', 'mariadb'), 'BINLOG MONITOR')
 
 
+class DuckdbProfilePrivilege(unittest.TestCase):
+    """Show DuckDB's plan: run_in_duckdb (MariaDB DuckDB plugin,
+    storage/duckdb/duckdb_udf.cc:74) and CALL dbms_duckdb.query (AliSQL,
+    sql/package/proc.cc:128) both check global SUPER."""
+
+    DUCKDB_SERVERS = (('mariadb', '11.4.14-MariaDB'), ('mariadb', '11.8.10-MariaDB'),
+                      ('mysql', '8.0.44-3-alisql-dev'), ('mysql', '8.0.44-3-alisql'))
+
+    def model(self, lines, engine, version):
+        model = p.parse_grants(lines, engine, version)
+        model.update(account='app@%')
+        return model
+
+    def test_report_key(self):
+        self.assertIn(('duckdb_profile', 'action'), p.ACTION_KEYS)
+
+    def test_denied_without_super_with_grant_suggestion(self):
+        for engine, version in self.DUCKDB_SERVERS:
+            with self.subTest(version=version):
+                answer = p.can(self.model(['GRANT SELECT, PROCESS ON *.* TO `app`@`%`'], engine, version),
+                               'duckdb_profile')
+                self.assertEqual(answer['state'], 'denied')
+                self.assertTrue(answer['available'])
+                self.assertTrue(answer['grey_out'])
+                self.assertEqual(answer['missing'], ['SUPER'])
+                self.assertEqual(answer['grant_sql'], 'GRANT SUPER ON *.* TO `app`@`%`;')
+                granted = p.parse_grants([answer['grant_sql']], engine, version)
+                self.assertTrue(p.can(granted, 'duckdb_profile')['allowed'])
+
+    def test_allowed_with_super_or_all(self):
+        for engine, version in self.DUCKDB_SERVERS:
+            for grant in ('GRANT SUPER ON *.* TO `app`@`%`', 'GRANT ALL PRIVILEGES ON *.* TO `app`@`%`'):
+                with self.subTest(version=version, grant=grant):
+                    answer = p.can(self.model([grant], engine, version), 'duckdb_profile')
+                    self.assertEqual(answer['state'], 'allowed')
+
+    def test_database_level_super_is_not_enough(self):
+        # SUPER exists only at the global level; a database grant never satisfies it.
+        answer = p.can(self.model(['GRANT ALL PRIVILEGES ON `duck_lab`.* TO `app`@`%`'], 'mariadb',
+                                  '11.8.10-MariaDB'), 'duckdb_profile')
+        self.assertEqual(answer['state'], 'denied')
+
+    def test_unreadable_grants_stay_unknown(self):
+        unreadable = p.parse_grants([], 'mariadb', '11.8.10-MariaDB', checked=False)
+        self.assertIsNone(p.can(unreadable, 'duckdb_profile')['allowed'])
+
+    def test_not_available_on_servers_without_duckdb(self):
+        for engine, version in (('mysql', '8.4.11'), ('mysql', '8.0.46'), ('mysql', '9.7.2'),
+                                ('mysql', '8.4.11-11'), ('mysql', '8.4.11-villagesql-0.0.8')):
+            with self.subTest(version=version):
+                answer = p.can(self.model(['GRANT SUPER ON *.* TO `app`@`%`'], engine, version), 'duckdb_profile')
+                self.assertFalse(answer['available'])
+                self.assertIn('Only MariaDB with the DuckDB plugin and AliSQL run DuckDB.', answer['reason'])
+
+
 if __name__ == '__main__':
     unittest.main()

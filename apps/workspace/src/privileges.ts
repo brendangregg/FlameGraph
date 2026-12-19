@@ -177,6 +177,7 @@ export const ACTION_LABELS: Record<string, string> = {
   backup_lock: "LOCK INSTANCE FOR BACKUP",
   instruments_presets: "Apply instrument presets",
   read_only_bypass: "Write while the server is read-only",
+  duckdb_profile: "Show DuckDB's plan",
   create_user: "New user",
   create_role: "New role",
   drop_user: "Drop user",

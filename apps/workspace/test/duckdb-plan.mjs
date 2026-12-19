@@ -3,7 +3,7 @@
 // Deliberately not run in the worker copy, which has no node_modules.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { open, pause } from './perf-harness.mjs';
+import { assertPrivilege, open, pause, privilegeAnswer } from './perf-harness.mjs';
 import { setEditorText, waitForEditorText } from './editor-helpers.mjs';
 
 const ok = body => ({ status: 200, body });
@@ -153,6 +153,27 @@ try {
   assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount + 1, 'busy click does not prepare again');
   await page.keyboard.press('Escape');
   prepareDelay = 0;
+
+  // A SUPER denial in the shared privileges report of the capture's own
+  // connection disables the button before any click: the reason and the
+  // advisory GRANT open without a preparation request. Allowed re-enables it.
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('denied', 'SUPER', {
+    reason: 'Needs SUPER; This account does not have it.', grant_sql: 'GRANT SUPER ON *.* TO `root`@`localhost`;' }) });
+  await analyze();
+  const gatedCount = calls('live/duckdb-profile/prepare').length;
+  await assertPrivilege(page, anchor, 'denied');
+  assert.match(await page.$eval(anchor, el => el.title), /Needs SUPER; This account does not have it\. Connected as root@localhost\./);
+  await h.button("Show DuckDB's plan", '.duckdb-plan-notice ');
+  await page.waitForSelector('.why-disabled:popover-open');
+  assert.match(await h.text('.why-disabled:popover-open'), /Needs SUPER/);
+  assert.match(await h.text('.why-disabled:popover-open'), /GRANT SUPER ON \*\.\* TO `root`@`localhost`;/);
+  assert.equal(calls('live/duckdb-profile/prepare').length, gatedCount, 'a known SUPER denial never prepares');
+  await page.keyboard.press('Escape');
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('allowed', 'SUPER') });
+  await page.waitForFunction(s => document.querySelector(s)?.getAttribute('aria-disabled') === 'false', {}, anchor);
+  assert.equal(await page.$eval(anchor, el => el.dataset.privilegeState), 'allowed');
+  assert.equal(calls('live/duckdb-profile/prepare').length, gatedCount, 're-enabling prepares nothing by itself');
+  await h.setPrivileges({});
 
   // A new capture resets availability. Preparation opens exact text, runs nothing.
   nextCapture = { ...capture, duckdb: metadata };
