@@ -1965,6 +1965,68 @@ class DocsSyncWorkflowTest(unittest.TestCase):
         result = subprocess.run([sys.executable, "-c", code, "3.7.2"], capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 1, result.stderr)
 
+    def run_verify_record_step(self, evidence, version="3.8.0"):
+        """The release job's 'Fetch Linux verify-signed job record' step under bash -e with a fake gh."""
+        script = workflow_step(REPO / ".github/workflows/docs-sync.yml", "Fetch Linux verify-signed job record")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            runner_temp = tmp / "runner"
+            runner_temp.mkdir()
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "python3").symlink_to(sys.executable)
+            source = tmp / "evidence.json"
+            source.write_text(evidence, encoding="utf-8")
+            calls = tmp / "calls"
+            fake = bin_dir / "gh"
+            fake.write_text(
+                '#!/bin/bash\nprintf "%s\\0" "$@" >> "$CALLS"\nprintf "\\n" >> "$CALLS"\n'
+                'if [ "$1" = release ]; then\n'
+                '  while [ $# -gt 0 ]; do\n'
+                '    if [ "$1" = --dir ]; then cp "$SOURCE" "$2/linux-verify-signed-evidence.json"; fi\n'
+                '    shift\n'
+                '  done\n'
+                'elif [ "$1" = api ]; then printf "%s\\n" "$2"; fi\n', encoding="utf-8")
+            fake.chmod(0o755)
+            env_file = tmp / "github_env"
+            env_file.write_text("")
+            env = {"PATH": "%s:/usr/bin:/bin" % bin_dir, "TAG": "v" + version, "VERSION": version,
+                   "GITHUB_REPOSITORY": "vgrippa/myflames", "RUNNER_TEMP": str(runner_temp),
+                   "GITHUB_ENV": str(env_file), "CALLS": str(calls), "SOURCE": str(source)}
+            done = subprocess.run(["bash", "-e", "-c", script], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, universal_newlines=True)
+            recorded = [line.split("\0")[:-1] for line in calls.read_text().splitlines()] if calls.exists() else []
+            outputs = {name: (runner_temp / name).read_text() for name in ("linux-verify-jobs.json", "linux-verify-run.json")
+                       if (runner_temp / name).exists()}
+            return done, recorded, outputs, env_file.read_text()
+
+    def test_linux_verify_record_step_reads_the_run_named_by_the_evidence_in_the_same_step(self):
+        # GITHUB_ENV reaches only later steps; the 3.8.0 publish failed with "runs//attempts//jobs" (HTTP 404).
+        done, calls, outputs, written = self.run_verify_record_step(
+            '{"run_id": 50529695928, "run_attempt": 2, "commit": "060a015b28765e2d67899583e743fd1a4da738bc"}')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        jobs = "repos/vgrippa/myflames/actions/runs/50529695928/attempts/2/jobs?per_page=100"
+        run = "repos/vgrippa/myflames/actions/runs/50529695928"
+        self.assertEqual([call for call in calls if call[0] == "api"], [["api", jobs], ["api", run]])
+        self.assertEqual(outputs, {"linux-verify-jobs.json": jobs + "\n", "linux-verify-run.json": run + "\n"})
+        self.assertEqual(written, "LINUX_VERIFY_RUN_ID=50529695928\nLINUX_VERIFY_RUN_ATTEMPT=2\n")
+
+    def test_linux_verify_record_step_refuses_evidence_without_positive_integer_ids(self):
+        for evidence in ('{"run_attempt": 1}', '{"run_id": 0, "run_attempt": 1}', '{"run_id": "5", "run_attempt": 1}',
+                         '{"run_id": true, "run_attempt": 1}', '{"run_id": 5, "run_attempt": -1}',
+                         '{"run_id": 5.0, "run_attempt": 1}', '[5, 1]', 'not json', ''):
+            with self.subTest(evidence=evidence):
+                done, calls, outputs, written = self.run_verify_record_step(evidence)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual([call for call in calls if call[0] == "api"], [])
+                self.assertEqual(outputs, {})
+                self.assertEqual(written, "")
+
+    def test_linux_verify_record_step_skips_releases_before_3_7_3(self):
+        done, calls, outputs, written = self.run_verify_record_step('{"run_id": 5, "run_attempt": 1}', version="3.7.2")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((calls, outputs, written), ([], {}, ""))
+
     def test_release_version_branches_handle_prereleases_and_docs_sync_pins_actions(self):
         workflow_path = REPO / ".github/workflows/docs-sync.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
