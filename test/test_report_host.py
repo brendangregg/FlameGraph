@@ -107,6 +107,38 @@ class TestHostReport(unittest.TestCase):
         for text in texts:
             self.assertNotIn("[redacted]", text)
 
+    def test_quoted_plain_advice_survives_compose_and_export(self):
+        advice = "Investigate queries using 'temporary tables'."
+        composed = report._finding("checks.test", "security", "watch", "Title", action={"text": advice})
+        self.assertEqual(composed["action"]["text"], advice)
+        result = _report({"family": {"diagnostics": [DIAGNOSTIC]}})
+        target = next(f for f in result["findings"] if f["id"] == "host.memory_pressure")
+        target["action"] = {"text": advice}
+        for fmt in ("text", "markdown", "html", "json"):
+            with self.subTest(fmt=fmt):
+                output = report.export(result, fmt)
+                self.assertNotIn("temporary tables'[redacted]", output)
+                self.assertNotIn("using '[redacted]'", output)
+                if fmt in ("html", "markdown"):
+                    import html as html_mod
+                    self.assertIn(html_mod.escape(advice), output)
+                elif fmt == "json":
+                    self.assertIn(json.dumps(advice)[1:-1], output)
+                else:
+                    self.assertIn(advice, output)
+
+    def test_saved_recording_with_malformed_setting_names_does_not_fail(self):
+        diagnostic = dict(DIAGNOSTIC, key="fsync_latency",
+                          settings=[{"name": ["x"], "value": "s3cret-value"},
+                                    {"name": "innodb_flush_method", "alias": {"a": 1}, "value": "O_DIRECT"}])
+        host = {"family": {"diagnostics": []},
+                "recordings": [{"taken_at": "2026-12-18T18:00:00Z", "result": {"diagnostics": [diagnostic]}}]}
+        result = _report(host)
+        finding = next(f for f in result["findings"] if f["id"] == "host.recording.0.fsync_latency")
+        self.assertEqual([s.get("value") for s in finding["settings"]], ["[redacted]", "[redacted]"])
+        for fmt in ("text", "markdown", "html", "digest", "json"):
+            self.assertNotIn("s3cret-value", report.export(result, fmt))
+
     def test_malformed_saved_recording_validates_against_schema(self):
         schema = json.loads((Path(__file__).resolve().parent.parent / "docs/schemas/report-1.0.json").read_text())
         recording = {

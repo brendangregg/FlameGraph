@@ -458,7 +458,11 @@ def _redact_setting(setting):
         return setting
     name = setting.get("name") or ""
     alias = setting.get("alias") or ""
-    if not (setting.get("sensitive") or (name and dbops.sensitive(name)) or (alias and dbops.sensitive(alias))):
+    # A name that is not text (a damaged saved recording) cannot be judged:
+    # hide its value rather than show it or fail the report.
+    malformed = not isinstance(name, str) or not isinstance(alias, str)
+    if not (setting.get("sensitive") or malformed or (name and dbops.sensitive(name))
+            or (alias and dbops.sensitive(alias))):
         return setting
     out = dict(setting, sensitive=True)
     for key in ("value", "display", "default"):
@@ -499,7 +503,9 @@ def _finding(fid, family, status, title, headline="", verdict="", why="", rule=N
     if isinstance(action, dict):
         action = dict(action)
         if isinstance(action.get("text"), str):
-            action["text"] = dbops.redact(action["text"])
+            # Advice is prose: keep quoted words after a plain "using", still
+            # hide credentials (IDENTIFIED BY, SET PASSWORD, URLs).
+            action["text"] = dbops.redact(action["text"], prose=True)
         if isinstance(action.get("sql"), str):
             action["sql"] = dbops.redact(action["sql"])
         if isinstance(action.get("config"), str):
@@ -2029,7 +2035,7 @@ def _sanitize_report(report):
             if isinstance(item.get("action"), dict):
                 act = dict(item["action"])
                 if isinstance(act.get("text"), str):
-                    act["text"] = dbops.redact(act["text"])
+                    act["text"] = dbops.redact(act["text"], prose=True)
                 if isinstance(act.get("sql"), str):
                     act["sql"] = dbops.redact(act["sql"])
                 if isinstance(act.get("config"), str):
