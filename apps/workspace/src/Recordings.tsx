@@ -463,6 +463,12 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
   async function cancel(r: Recording) {
     try {
       const answer = await traceCancel(r.recording_id);
+      if (answer.state && answer.state !== "cancelled" && answer.state !== "running" && answer.state !== "resolving") {
+        // The recording finished before Stop took effect: show its own outcome.
+        merge({ ...r, state: answer.state });
+        setCancelNote((n) => { const next = { ...n }; delete next[r.recording_id]; return next; });
+        return;
+      }
       const ends = answer.busy_until || (r.started_at && r.duration_s ? new Date(Date.parse(r.started_at) + r.duration_s * 1000).toISOString() : null);
       if (answer.busy_until) setBusyUntil(answer.busy_until);
       else if (ends) setBusyUntil(ends);

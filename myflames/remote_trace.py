@@ -1214,7 +1214,8 @@ def _execute(workspace, job, audit):
                 context_sample('second')
             thread_snapshot = context_samples.get('threads') or {'threads': {}, 'note': None}
             if cancelled_at_exit:
-                state, message, parsed = 'cancelled', CANCEL_MESSAGE, None
+                state, message, parsed = 'cancelled', (CANCEL_MESSAGE if job['spawned'] else
+                                                       'Cancelled before SSH started; nothing was run.'), None
             elif truncated:
                 state, message, parsed = 'failed', ('Recording output exceeded the %d MiB limit. Record for fewer '
                                                     'seconds.' % (OUTPUT_CAP >> 20)), None
@@ -1332,8 +1333,10 @@ def cancel(payload, workspace):
         result['busy_until'] = _iso(busy) if busy is not None else None
         if worker is None or worker.is_alive():
             result['message'] = 'Stop requested; waiting for the local SSH process to end.'
-        else:
+        elif result.get('state') == 'cancelled':
             result['message'] = CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.'
+        # A recording that finished before Stop took effect keeps its own
+        # state and message: Stop never claims a cancellation it did not make.
         return result
 
 

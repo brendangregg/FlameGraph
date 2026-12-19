@@ -420,3 +420,50 @@ class RecordingCompletionTests(TraceHarness):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StopReplyTruthTests(RecordingCompletionTests):
+    """Stop never claims a cancellation the worker did not make."""
+
+    def test_stop_during_post_trace_read_replies_with_the_finished_state(self):
+        import threading
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def sample(conn):
+            calls.append(1)
+            if len(calls) == 2:
+                entered.set()
+                release.wait(5)
+            raise ValueError('optional context unavailable')
+
+        self.context_reader.side_effect = sample
+        started = self.start()
+        self.assertTrue(entered.wait(5))
+        job = self.workspace.remote_traces['jobs'][started['recording_id']]
+        replies = []
+        stopper = threading.Thread(target=lambda: replies.append(
+            remote_trace.cancel({'recording_id': started['recording_id']}, self.workspace)))
+        stopper.start()
+        self.assertTrue(job['event'].wait(5))
+        release.set()
+        stopper.join(5)
+        reply, = replies
+        self.assertEqual(reply['state'], 'done', reply)
+        self.assertNotEqual(reply.get('message'), remote_trace.CANCEL_MESSAGE)
+        self.assertIsNone(reply.get('busy_until'))
+
+    def test_stop_before_ssh_started_says_nothing_was_run(self):
+        plan = self.planned()
+
+        def unspawned(argv, ssh, secret, timeout, **kwargs):
+            if not kwargs.get('trace'):
+                return self._fake_host_run(argv, ssh, secret, timeout, **kwargs)
+            kwargs['before_login']()
+            kwargs['cancel'].set()
+            return {'outcome': 'unknown', 'output': '', 'reason': 'cancelled'}
+
+        with mock.patch.object(galera_host, 'run', side_effect=unspawned):
+            result = self.finish(self.start(plan))
+        self.assertEqual(result['state'], 'cancelled', result)
+        self.assertEqual(result['message'], 'Cancelled before SSH started; nothing was run.')
