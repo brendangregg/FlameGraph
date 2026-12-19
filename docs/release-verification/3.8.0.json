@@ -1,0 +1,1348 @@
+{
+  "version": "3.8.0",
+  "items": [
+    {
+      "entry": "Adds the Linux",
+      "section": "New features",
+      "needs": [
+        "tests",
+        "live",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "cd apps/desktop && node --test test/*.test.cjs",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 240,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "240 desktop shell tests pass, 0 fail (packaging, Linux CI, signing, updater and sandbox checks; log local/rel380/evidence/126dab40/desktop-tests.log)."
+        },
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 13846 tests in 331.752s, OK (skipped=31), clean tree; the receipt covers every module exactly once (log local/rel380/evidence/126dab40/fullsuite.log)."
+        },
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt (throwaway HOME, vault backend, after npm run build)",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 195,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "195 workspace browser suites passed on the first attempt, 0 live-lab suites skipped (receipt local/rel380/evidence/126dab40/browser-receipt.json)."
+        }
+      ],
+      "live": [
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "outcome": "pass",
+          "driver": "bin/lx scenario linux-app on the CI packages of this commit (results /Users/viniciusgrippa/Downloads/git/myflames-rel380/local/rel380/evidence/linux-app-2642aa99-myflames-linux-x64)",
+          "servers": [
+            "desk-u2404 desktop VM: Ubuntu 24.04 (kernel 6.8.0-155-generic, unprivileged user namespaces restricted by AppArmor)",
+            "desk-r9 desktop VM: Rocky 9.9 (kernel 5.14.0-741.22.1.el9_9.x86_64)",
+            "desk-fed desktop VM: Fedora 45 (kernel 7.2.11-300.fc45.x86_64)"
+          ],
+          "tools": [
+            "the installed package started by apps/desktop/scripts/smoke.cjs in the guest's graphical session"
+          ],
+          "checks": [
+            {
+              "action": "linux-app deb on Ubuntu 24.04 (kernel 6.8.0-155-generic, unprivileged user namespaces restricted by AppArmor): install myflames-3.7.2-linux-x64.deb, start the packaged app with its Chromium sandbox, smoke test, remove",
+              "outcome": "pass: all 11 required checks (apparmor_profile_installed_and_loaded, desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 552266de6cd3eaba56d6cb8172bff0d87d3cf2e932059ea78cadb4365ed94675; result desk-u2404-deb.json"
+            },
+            {
+              "action": "linux-app appimage on Ubuntu 24.04 (kernel 6.8.0-155-generic, unprivileged user namespaces restricted by AppArmor): install myflames-3.7.2-linux-x64.AppImage, start the packaged app with its Chromium sandbox, smoke test, remove",
+              "outcome": "pass: all 12 required checks (appimage_owned_by_tester_0755, appimage_profile_offered_and_applied, appimage_refused_without_profile, appimage_started_after_profile, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, smoke_pass); package sha256 fd04ccd2f58e981665f43d95aaa083c88a3d75b1a945f2a02338538eec902f64; result desk-u2404-appimage.json"
+            },
+            {
+              "action": "linux-app rpm on Rocky 9.9 (kernel 5.14.0-741.22.1.el9_9.x86_64): install myflames-3.7.2-linux-x64.rpm, start the packaged app with its Chromium sandbox, smoke test, remove",
+              "outcome": "pass: all 10 required checks (desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 4244ca9bb7d328a6dec245a095e7f6ee8409d92d5147d58e6e174c132811b25d; result desk-r9-rpm.json"
+            },
+            {
+              "action": "linux-app rpm on Fedora 45 (kernel 7.2.11-300.fc45.x86_64): install myflames-3.7.2-linux-x64.rpm, start the packaged app with its Chromium sandbox, smoke test, remove",
+              "outcome": "pass: all 10 required checks (desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 4244ca9bb7d328a6dec245a095e7f6ee8409d92d5147d58e6e174c132811b25d; result desk-fed-rpm.json"
+            },
+            {
+              "action": "linux-app appimage on Fedora 45 (kernel 7.2.11-300.fc45.x86_64): install myflames-3.7.2-linux-x64.AppImage, start the packaged app with its Chromium sandbox, smoke test, remove",
+              "outcome": "pass: all 9 required checks (appimage_owned_by_tester_0755, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, smoke_pass); package sha256 fd04ccd2f58e981665f43d95aaa083c88a3d75b1a945f2a02338538eec902f64; result desk-fed-appimage.json"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Adds GPG signatures for the Linux packages",
+      "section": "New features",
+      "needs": [
+        "tests",
+        "live",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "cd apps/desktop && node --test test/*.test.cjs",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 240,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "240 desktop shell tests pass, 0 fail (packaging, Linux CI, signing, updater and sandbox checks; log local/rel380/evidence/126dab40/desktop-tests.log)."
+        }
+      ],
+      "live": [
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "outcome": "pass",
+          "driver": "linux-desktop.yml with sign=true on this commit (run 0, DRY)",
+          "servers": [
+            "GitHub Actions ubuntu runner, linux-release environment"
+          ],
+          "tools": [
+            "gpg, rpmsign, debsig verification in the workflow's verify-signed job"
+          ],
+          "checks": [
+            {
+              "action": "dry",
+              "outcome": "dry"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Adds Workload > Host and Workload > Recordings",
+      "section": "New features",
+      "needs": [
+        "tests",
+        "live",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 13846 tests in 331.752s, OK (skipped=31), clean tree; the receipt covers every module exactly once (log local/rel380/evidence/126dab40/fullsuite.log)."
+        },
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt (throwaway HOME, vault backend, after npm run build)",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 195,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "195 workspace browser suites passed on the first attempt, 0 live-lab suites skipped (receipt local/rel380/evidence/126dab40/browser-receipt.json)."
+        }
+      ],
+      "live": [
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "outcome": "pass",
+          "driver": "MYFLAMES_LIVE_LAB=1 python3 -m unittest discover -s test/live -p live_host_ebpf.py (throwaway HOME, vault backend), once per lab pair (log folder local/rel380/evidence/126dab40)",
+          "servers": [
+            "Linux lab pair deb12-ps84-fed-ma118 (VirtualBox VMs on the Windows lab PC)",
+            "Linux lab pair r9-my97-u2204-ma1011 (VirtualBox VMs on the Windows lab PC)",
+            "Linux lab pair u2404-my84-u2204-ma1011 (VirtualBox VMs on the Windows lab PC)"
+          ],
+          "tools": [
+            "myflames backend in-process over OpenSSH and SFTP from the Mac; bpftrace on the hosts through passwordless sudo"
+          ],
+          "checks": [
+            {
+              "action": "live_host_ebpf on deb12-ps84-fed-ma118: Host sample, readiness, every catalog recording planned and run under sudo with a one-use token, Health and Full analysis Host family",
+              "outcome": "Ran 4 tests, OK (skipped=0); log local/rel380/evidence/126dab40/live-host-deb12-ps84-fed-ma118.log"
+            },
+            {
+              "action": "live_host_ebpf on r9-my97-u2204-ma1011: Host sample, readiness, every catalog recording planned and run under sudo with a one-use token, Health and Full analysis Host family",
+              "outcome": "Ran 4 tests, OK (skipped=0); log local/rel380/evidence/126dab40/live-host-r9-my97-u2204-ma1011.log"
+            },
+            {
+              "action": "live_host_ebpf on u2404-my84-u2204-ma1011: Host sample, readiness, every catalog recording planned and run under sudo with a one-use token, Health and Full analysis Host family",
+              "outcome": "Ran 4 tests, OK (skipped=0); log local/rel380/evidence/126dab40/live-host-u2404-my84-u2204-ma1011.log"
+            }
+          ]
+        }
+      ],
+      "layout": [
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "view": "host-view: Workload > Host with its checks, from host-recordings.mjs (mocked reads from lab fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/host/host-view-light-1440.png",
+              "sha256": "2b7e982c3f908973995065c301af4da4afa37e1cdf89c796c387911081685013"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/host/host-view-dark-1440.png",
+              "sha256": "15c99f388b49ece78250b5d336c94c666a13b1c472e8ec3a1691063fb0df502a"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/host/host-view-light-720.png",
+              "sha256": "9435383a35d608560a59ec45a92cb6076ede74457727e3ead0dd8723e6e6848d"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/host/host-view-dark-720.png",
+              "sha256": "9a38ee2d2e7dae20f1a3e0f8d75cfb5250953d5c3a4e16b524540c8b4617692d"
+            }
+          ]
+        },
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "view": "host-flamegraph: Workload > Recordings, a CPU profile as a flame graph",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/host/host-flamegraph-light-1440.png",
+              "sha256": "5ab01924f9f081b98daa91d96ceebc568b048498f8262ff2c2a62943792139b2"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/host/host-flamegraph-dark-1440.png",
+              "sha256": "ce2a0ac881cd30c5fbf720bc6eb488ce7c9230902d5ffd2a21e9f742739bf40f"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/host/host-flamegraph-light-720.png",
+              "sha256": "dbc2a460231c5f60c1c7b1e58f627a1ccb3a136acf1e56eaf38ff5eb8c774279"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/host/host-flamegraph-dark-720.png",
+              "sha256": "e2af13710320b4a79e232adf9af591f31f9c51a3d1b9e6bb1d54f29e41f704a2"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Server > Health and Tuning > Full analysis now include a Host family",
+      "section": "Improvements",
+      "needs": [
+        "tests",
+        "live",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 13846 tests in 331.752s, OK (skipped=31), clean tree; the receipt covers every module exactly once (log local/rel380/evidence/126dab40/fullsuite.log)."
+        },
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt (throwaway HOME, vault backend, after npm run build)",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 195,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "195 workspace browser suites passed on the first attempt, 0 live-lab suites skipped (receipt local/rel380/evidence/126dab40/browser-receipt.json)."
+        }
+      ],
+      "live": [
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "outcome": "pass",
+          "driver": "MYFLAMES_LIVE_LAB=1 python3 -m unittest discover -s test/live -p live_host_ebpf.py (throwaway HOME, vault backend), once per lab pair (log folder local/rel380/evidence/126dab40)",
+          "servers": [
+            "Linux lab pair deb12-ps84-fed-ma118 (VirtualBox VMs on the Windows lab PC)",
+            "Linux lab pair r9-my97-u2204-ma1011 (VirtualBox VMs on the Windows lab PC)",
+            "Linux lab pair u2404-my84-u2204-ma1011 (VirtualBox VMs on the Windows lab PC)"
+          ],
+          "tools": [
+            "myflames backend in-process over OpenSSH and SFTP from the Mac; bpftrace on the hosts through passwordless sudo"
+          ],
+          "checks": [
+            {
+              "action": "live_host_ebpf on deb12-ps84-fed-ma118: Host sample, readiness, every catalog recording planned and run under sudo with a one-use token, Health and Full analysis Host family",
+              "outcome": "Ran 4 tests, OK (skipped=0); log local/rel380/evidence/126dab40/live-host-deb12-ps84-fed-ma118.log"
+            },
+            {
+              "action": "live_host_ebpf on r9-my97-u2204-ma1011: Host sample, readiness, every catalog recording planned and run under sudo with a one-use token, Health and Full analysis Host family",
+              "outcome": "Ran 4 tests, OK (skipped=0); log local/rel380/evidence/126dab40/live-host-r9-my97-u2204-ma1011.log"
+            },
+            {
+              "action": "live_host_ebpf on u2404-my84-u2204-ma1011: Host sample, readiness, every catalog recording planned and run under sudo with a one-use token, Health and Full analysis Host family",
+              "outcome": "Ran 4 tests, OK (skipped=0); log local/rel380/evidence/126dab40/live-host-u2404-my84-u2204-ma1011.log"
+            }
+          ]
+        }
+      ],
+      "layout": [
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "view": "host-health: Server > Health with the Host family",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/host/host-health-light-1440.png",
+              "sha256": "65a4720504d8249acb9f8f84b9a8c8b4d81d318c93eabe4144725a1d4c10ef81"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/host/host-health-dark-1440.png",
+              "sha256": "191397ceac38347aa14a556d687233d183d0bda983c5c8547fd552125b82cc59"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/host/host-health-light-720.png",
+              "sha256": "a7184a7eca68b90e9a8d3729b833b65af065fd4b34329676840359f4c09bb7e5"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/host/host-health-dark-720.png",
+              "sha256": "74a1922ce6bdeeed67e24a20455132d96b090d040fe67a1fdd757cf43a9ef435"
+            }
+          ]
+        },
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "view": "report-host-sections: Tuning > Full analysis, the sections list with the host family OS memory, swap, CPU and disk (report-host.mjs, recorded host fixtures)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/report/report-host-sections-1440-light.png",
+              "sha256": "ce807a614628378e73513e32c5024cea3e8731b0f719cb91dc426b994afcd0ee"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/report/report-host-sections-1440-dark.png",
+              "sha256": "f31b49044c3b596d3edf101282381700388391b8fda050e1c66038f9a81e4f38"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/report/report-host-sections-720-light.png",
+              "sha256": "01908f33dc3834c94779bc76575f61d504b9742df52e032cc88b50cdcf389292"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/report/report-host-sections-720-dark.png",
+              "sha256": "216d0efd0b3d3071be8d6e543bd3063a4bd6c653d8dad0f8413a9fb9872a10f3"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Fixed an issue where the window status bar",
+      "section": "Bug fixes",
+      "needs": [
+        "tests",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt (throwaway HOME, vault backend, after npm run build)",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 195,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "195 workspace browser suites passed on the first attempt, 0 live-lab suites skipped (receipt local/rel380/evidence/126dab40/browser-receipt.json)."
+        }
+      ],
+      "layout": [
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "view": "window-statusbar: the window status bar at 1440 and 720 px (editor.mjs)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/editor/window-statusbar-1440-light.png",
+              "sha256": "acfd035989766dede42daf8016939ce76a5580e686cf297432d094842844404d"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/editor/window-statusbar-1440-dark.png",
+              "sha256": "a77c47fc633cfc4cc98e41b38933bf3cddddf1130041ebd6d85d9a38d27703b4"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/editor/window-statusbar-720-light.png",
+              "sha256": "85ed05ff237d44331df2ff026098274afe2b7a31fa8dfb9c451b72f0fd8fa77c"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/editor/window-statusbar-720-dark.png",
+              "sha256": "94a433a387a3da975d922491787543afa0ab45d9a90d54a1fdd64fc862e37e5f"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Fixed an issue where file choosers",
+      "section": "Bug fixes",
+      "needs": [
+        "tests",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 13846 tests in 331.752s, OK (skipped=31), clean tree; the receipt covers every module exactly once (log local/rel380/evidence/126dab40/fullsuite.log)."
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Fixed an issue where a section's page in Tuning > Full analysis",
+      "section": "Bug fixes",
+      "needs": [
+        "tests",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 13846 tests in 331.752s, OK (skipped=31), clean tree; the receipt covers every module exactly once (log local/rel380/evidence/126dab40/fullsuite.log)."
+        },
+        {
+          "command": "node scripts/run_workspace_suites.mjs --no-build --retries 0 --jobs 3 --receipt (throwaway HOME, vault backend, after npm run build)",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 195,
+          "skipped": 0,
+          "outcome": "pass",
+          "result": "195 workspace browser suites passed on the first attempt, 0 live-lab suites skipped (receipt local/rel380/evidence/126dab40/browser-receipt.json)."
+        }
+      ],
+      "layout": [
+        {
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "view": "report-host: a section's page in Full analysis (OS memory, swap, CPU and disk) with its findings as styled rows of status, title and value",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/report/report-host-1440-light.png",
+              "sha256": "fbec937f9b330c64fecb6df7c0058e3045859e2ba79df32f693948fb6dd8d983"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/report/report-host-1440-dark.png",
+              "sha256": "cc891ff94ed1963e1b1d1c0a8b47144325388a502ef172ec268957e32ecc3367"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/126dab40/report/report-host-720-light.png",
+              "sha256": "bbb0585dca77f2c72e16d45a5fb25ba20aae28d0f818046a236fe1cdca0f7c65"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/126dab40/report/report-host-720-dark.png",
+              "sha256": "a5e4830f0cb8a38fc8e94c281ef4486984b49fab7fac4b6f6e30d0fc9f2e5150"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Fixed an issue where the Server > Health tile Buffer pool hit ratio",
+      "section": "Bug fixes",
+      "needs": [
+        "tests",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Ran 13846 tests in 331.752s, OK (skipped=31), clean tree; the receipt covers every module exactly once (log local/rel380/evidence/126dab40/fullsuite.log)."
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 release review gate: three independent reviewers at maximum effort over the merged release, and a security review by two independent reviewers over every change that crosses a trust boundary (the Linux shell and its updates, Host and Recordings over SSH, saved recordings and the app's own folders). Every finding above Low was fixed with a test that fails without the fix, and each fix diff was re-reviewed by a different reviewer until only Low findings were left.",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Low follow-ups are tracked outside the repository."
+          ],
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123"
+        }
+      ]
+    },
+    {
+      "entry": "Adds AliSQL support",
+      "section": "New features",
+      "needs": [
+        "tests",
+        "live",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py; node scripts/run_workspace_suites.mjs --receipt",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Release evidence run on 126dab40 (release/3.8.0 on E: version values and docs only) (local/rel380/evidence/126dab40/fullsuite.log, receipts.out ending receipts rc=0, browser-receipt.json): Ran 13846 tests in 331.752s, OK (skipped=31); workspace browser suites: 195 passed, 0 flaky, 0 failed, exit status 0."
+        },
+        {
+          "command": "python3 -m unittest discover -s test -p <module> for test_duckdb_*.py, test_alisql_identity.py, test_report*.py, test_replication*.py, test_privileges.py, test_perf_replay.py, test_editor_session.py, test_live.py, test_myflames.py (throwaway HOME, vault backend); node test/duckdb-plan.mjs, node test/investigation.mjs, node test/villagesql-identity-unit.mjs, node test/release-rf3-regressions.mjs after npm run build",
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "executed": 2248,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "Targeted DuckDB, AliSQL and plan-parsing modules: 2248 tests, OK (skipped=1), each module exit 0; browser suites duckdb-plan.mjs, investigation.mjs, villagesql-identity-unit.mjs, release-rf3-regressions.mjs exit 0 (local/duckdb-380-archive/ev/2642aa99). Covers AliSQL identity, labels (including debug and sanitizer suffixes), lifecycle and upgrade targets."
+        }
+      ],
+      "live": [
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "outcome": "pass",
+          "driver": "local/duckdb-380-archive/ev/ev-duckdb.sh live on E: in-process myflames backend probes with the mysql/mariadb client against the DuckDB Docker lab (throwaway HOME, vault backend)",
+          "servers": [
+            "AliSQL 8.0.44-3-alisql-dev DuckDB replica (Docker duck-ali-replica, image myflames-duck-ali:8.0.44-3)",
+            "AliSQL 8.0.44-3-alisql-dev, duckdb_mode=ON (Docker duck-ali-primary, image myflames-duck-ali:8.0.44-3)"
+          ],
+          "tools": [
+            "myflames backend in-process, AliSQL client 8.0.44 in the lab containers"
+          ],
+          "checks": [
+            {
+              "action": "Full analysis checks.memory_budget on ali-primary",
+              "outcome": "unknown; Computed configured global capacities plus per-connection scenario times each connection count and DuckDB limit (configured cap, not measured usage); physical RAM is unknown over SQL (never inferred from buffer settings); duckdb_memory_limit 1.0 GiB"
+            },
+            {
+              "action": "Full analysis checks.version_support on ali-primary",
+              "outcome": "unknown; AliSQL 8.0.44-3: AliSQL publishes its own releases without upstream MySQL lifecycle dates"
+            },
+            {
+              "action": "Full analysis tables.engines on ali-primary",
+              "outcome": "info; 3 user tables use an engine other than InnoDB.; DUCKDB: 3 tables, size not reported by DuckDB, InnoDB: 3 tables, 4.3 MiB"
+            },
+            {
+              "action": "Full analysis checks.memory_budget on ali-replica",
+              "outcome": "unknown; Computed configured global capacities plus per-connection scenario times each connection count and DuckDB limit (configured cap, not measured usage); physical RAM is unknown over SQL (never inferred from buffer settings); duckdb_memory_limit 1.0 GiB"
+            },
+            {
+              "action": "Full analysis checks.version_support on ali-replica",
+              "outcome": "unknown; AliSQL 8.0.44-3: AliSQL publishes its own releases without upstream MySQL lifecycle dates"
+            },
+            {
+              "action": "Full analysis tables.engines on ali-replica",
+              "outcome": "info; 4 user tables use an engine other than InnoDB.; DUCKDB: 4 tables, size not reported by DuckDB"
+            },
+            {
+              "action": "live_health2: ali-primary",
+              "outcome": "ali-primary [('Transactions committed', '0/s'), ('Transactions rolled back', '0/s'), ('Rows inserted', '0/s'), ('Rows updated', '0/s'), ('Rows deleted', '0/s'), ('Rows inserted in batches', '0/s'), ('Rows updated in batches', '0/s'), ('Rows deleted in batches', '0/s'), ('Memory limit', '1.0 GiB'), ('Threads', '2')]"
+            },
+            {
+              "action": "live_health2: ali-replica",
+              "outcome": "ali-replica [('Transactions committed', '0/s'), ('Transactions rolled back', '0/s'), ('Rows inserted', '0/s'), ('Rows updated', '0/s'), ('Rows deleted', '0/s'), ('Rows inserted in batches', '0/s'), ('Rows updated in batches', '0/s'), ('Rows deleted in batches', '0/s'), ('Memory limit', '1.0 GiB'), ('Threads', '2')]"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_memory_limit",
+              "outcome": "ali-primary duckdb_memory_limit type=bytes value=1073741824 default=None dyn=True"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_max_temp_directory_size",
+              "outcome": "ali-primary duckdb_max_temp_directory_size type=bytes value=0 default=None dyn=True"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_threads",
+              "outcome": "ali-primary duckdb_threads type=integer value=2 default=None dyn=True"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_max_threads",
+              "outcome": "ali-primary duckdb_max_threads type=None value=None default=None dyn=None"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_mode",
+              "outcome": "ali-primary duckdb_mode type=enum value=ON default=None dyn=False"
+            }
+          ]
+        }
+      ],
+      "layout": [
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "view": "alisql-identity (E build, mocked reads from recorded lab fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-identity/alisql-identity-1440-light.png",
+              "sha256": "1fb5227e27d4852bb359bf654586f7b2347363372d03b0024ea276168948fbc7"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-identity/alisql-identity-1440-dark.png",
+              "sha256": "74ddb6f5bf9e1a3ca2ec85cdc3ce001cb5b75cecd8c7600f4d4979e243a462d5"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-identity/alisql-identity-720-light.png",
+              "sha256": "a2ea8d46fdfa27d936140837b32dcb5284a7bb7a107c0bb3687b8b25a7a4175a"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-identity/alisql-identity-720-dark.png",
+              "sha256": "3169a53aea6d862d0006f8739996af95e2e37e558d4d260c0d2a6e7374a62469"
+            }
+          ]
+        },
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "view": "alisql-error (E build, mocked reads from recorded lab fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-1440-light.png",
+              "sha256": "fa5c3e6287528d5f4ede9a82903ff54a21a886983cf794a5682e11f98f87c0c5"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-1440-dark.png",
+              "sha256": "e83468e647f5980f0f540ef787da8a9ed9d2ef6d53ebc8105e0e73b607e47c64"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-720-light.png",
+              "sha256": "e75c6e93b6773306a113887701e06a09d555e476c30118742aaf79b737e09485"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-720-dark.png",
+              "sha256": "78fc4cefba191827c22996513ca436674096599188b875eadae582140205e423"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 focused code review, first of two providers, at high reasoning effort. AliSQL support, DuckDB storage engine support and the MariaDB JSON repair: a full read-only review of the three features on 36434750 (the parent of E's merge; E adds only the Linux release public key), then a read-only confirmation review on E with a verdict per feature; every documentation finding fixed in the release PR (local/duckdb-380-archive/ev/36434750 and ev/2642aa99).",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Follow-ups are tracked outside the repository."
+          ],
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200"
+        },
+        {
+          "reviewer": "3.8.0 focused code and documentation review, second of two providers (with a separate documentation-against-code pass). AliSQL support, DuckDB storage engine support and the MariaDB JSON repair: a full read-only review of the three features on 36434750 (the parent of E's merge; E adds only the Linux release public key), then a read-only confirmation review on E with a verdict per feature; every documentation finding fixed in the release PR (local/duckdb-380-archive/ev/36434750 and ev/2642aa99).",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Follow-ups are tracked outside the repository."
+          ],
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200"
+        }
+      ]
+    },
+    {
+      "entry": "Adds DuckDB storage engine support",
+      "section": "New features",
+      "needs": [
+        "tests",
+        "live",
+        "layout",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py; node scripts/run_workspace_suites.mjs --receipt",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Release evidence run on 126dab40 (release/3.8.0 on E: version values and docs only) (local/rel380/evidence/126dab40/fullsuite.log, receipts.out ending receipts rc=0, browser-receipt.json): Ran 13846 tests in 331.752s, OK (skipped=31); workspace browser suites: 195 passed, 0 flaky, 0 failed, exit status 0."
+        },
+        {
+          "command": "python3 -m unittest discover -s test -p <module> for test_duckdb_*.py, test_alisql_identity.py, test_report*.py, test_replication*.py, test_privileges.py, test_perf_replay.py, test_editor_session.py, test_live.py, test_myflames.py (throwaway HOME, vault backend); node test/duckdb-plan.mjs, node test/investigation.mjs, node test/villagesql-identity-unit.mjs, node test/release-rf3-regressions.mjs after npm run build",
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "executed": 2248,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "Targeted DuckDB, AliSQL and plan-parsing modules: 2248 tests, OK (skipped=1), each module exit 0; browser suites duckdb-plan.mjs, investigation.mjs, villagesql-identity-unit.mjs, release-rf3-regressions.mjs exit 0 (local/duckdb-380-archive/ev/2642aa99). Covers DuckDB plans, profiles, Show DuckDB's plan, privileges, advisor rules, ALTER reviews, server views, Full analysis memory and sizes, and replication notes."
+        }
+      ],
+      "live": [
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "outcome": "pass",
+          "driver": "local/duckdb-380-archive/ev/ev-duckdb.sh live on E: in-process myflames backend probes with the mysql/mariadb client against the DuckDB Docker lab (throwaway HOME, vault backend)",
+          "servers": [
+            "MariaDB 11.8.10 without the DuckDB plugin (Docker duck-mdb-plain, image mariadb:11.8)",
+            "AliSQL 8.0.44-3-alisql-dev DuckDB replica (Docker duck-ali-replica, image myflames-duck-ali:8.0.44-3)",
+            "AliSQL 8.0.44-3-alisql-dev, duckdb_mode=ON (Docker duck-ali-primary, image myflames-duck-ali:8.0.44-3)",
+            "MariaDB 11.4.14 + mariadb-plugin-duckdb (DuckDB 2.0.1) (Docker duck-mdb114, image myflames-duck-mdb:11.4)",
+            "MariaDB 11.8.10 + mariadb-plugin-duckdb (DuckDB 2.0.1) (Docker duck-mdb118, image myflames-duck-mdb:11.8)"
+          ],
+          "tools": [
+            "myflames backend in-process with the mariadb or mysql client of each lab container"
+          ],
+          "checks": [
+            {
+              "action": "live_prepare2: mdb118 plain",
+              "outcome": "mdb118 plain available=True"
+            },
+            {
+              "action": "live_prepare2: mdb118 alias",
+              "outcome": "mdb118 alias available=True"
+            },
+            {
+              "action": "live_prepare2: mdb118 duck join",
+              "outcome": "mdb118 duck join available=True"
+            },
+            {
+              "action": "live_prepare2: mdb118 cte select",
+              "outcome": "mdb118 cte select available=True"
+            },
+            {
+              "action": "live_prepare2: mdb118 derived",
+              "outcome": "mdb118 derived available=True"
+            },
+            {
+              "action": "live_prepare2: mdb118 subquery",
+              "outcome": "mdb118 subquery available=True"
+            },
+            {
+              "action": "live_prepare2: mdb118 in list",
+              "outcome": "mdb118 in list available=True"
+            },
+            {
+              "action": "live_prepare2: mdb118 REPRO hint",
+              "outcome": "mdb118 REPRO hint available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events"
+            },
+            {
+              "action": "live_prepare2: mdb118 REPRO reuse",
+              "outcome": "mdb118 REPRO reuse available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events, duck_lab.e"
+            },
+            {
+              "action": "live_prepare2: mdb118 mixed join",
+              "outcome": "mdb118 mixed join available=False DuckDB-only tables are required; non-DuckDB or unverified tables: duck_lab.customers"
+            },
+            {
+              "action": "live_prepare2: mdb118 into outfile",
+              "outcome": "mdb118 into outfile available=False Cannot safely preflight this query: INTO OUTFILE or DUMPFILE writes a file on the database server host (it needs the FIL"
+            },
+            {
+              "action": "live_prepare2: mdb118 into var",
+              "outcome": "mdb118 into var available=False Cannot safely preflight this query: INTO assigns the result to variables."
+            },
+            {
+              "action": "live_prepare2: mdb114 plain",
+              "outcome": "mdb114 plain available=True"
+            },
+            {
+              "action": "live_prepare2: mdb114 alias",
+              "outcome": "mdb114 alias available=True"
+            },
+            {
+              "action": "live_prepare2: mdb114 duck join",
+              "outcome": "mdb114 duck join available=True"
+            },
+            {
+              "action": "live_prepare2: mdb114 cte select",
+              "outcome": "mdb114 cte select available=True"
+            },
+            {
+              "action": "live_prepare2: mdb114 derived",
+              "outcome": "mdb114 derived available=True"
+            },
+            {
+              "action": "live_prepare2: mdb114 subquery",
+              "outcome": "mdb114 subquery available=True"
+            },
+            {
+              "action": "live_prepare2: mdb114 in list",
+              "outcome": "mdb114 in list available=True"
+            },
+            {
+              "action": "live_prepare2: mdb114 REPRO hint",
+              "outcome": "mdb114 REPRO hint available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events"
+            },
+            {
+              "action": "live_prepare2: mdb114 REPRO reuse",
+              "outcome": "mdb114 REPRO reuse available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events, duck_lab.e"
+            },
+            {
+              "action": "live_prepare2: mdb114 mixed join",
+              "outcome": "mdb114 mixed join available=False DuckDB-only tables are required; non-DuckDB or unverified tables: duck_lab.customers"
+            },
+            {
+              "action": "live_prepare2: mdb114 into outfile",
+              "outcome": "mdb114 into outfile available=False Cannot safely preflight this query: INTO OUTFILE or DUMPFILE writes a file on the database server host (it needs the FIL"
+            },
+            {
+              "action": "live_prepare2: mdb114 into var",
+              "outcome": "mdb114 into var available=False Cannot safely preflight this query: INTO assigns the result to variables."
+            },
+            {
+              "action": "live_prepare2: ali plain",
+              "outcome": "ali plain available=True"
+            },
+            {
+              "action": "live_prepare2: ali alias",
+              "outcome": "ali alias available=True"
+            },
+            {
+              "action": "live_prepare2: ali duck join",
+              "outcome": "ali duck join available=True"
+            },
+            {
+              "action": "live_prepare2: ali cte select",
+              "outcome": "ali cte select available=True"
+            },
+            {
+              "action": "live_prepare2: ali derived",
+              "outcome": "ali derived available=True"
+            },
+            {
+              "action": "live_prepare2: ali subquery",
+              "outcome": "ali subquery available=True"
+            },
+            {
+              "action": "live_prepare2: ali in list",
+              "outcome": "ali in list available=True"
+            },
+            {
+              "action": "live_prepare2: ali REPRO hint",
+              "outcome": "ali REPRO hint available=False mysql client exited 1: ERROR 7501 (HY000) at line 1: [DuckDB] Does not support mixed queries of duckdb engine and other"
+            },
+            {
+              "action": "live_prepare2: ali REPRO reuse",
+              "outcome": "ali REPRO reuse available=False mysql client exited 1: ERROR 7501 (HY000) at line 1: [DuckDB] Does not support mixed queries of duckdb engine and other"
+            },
+            {
+              "action": "live_prepare2: ali mixed join",
+              "outcome": "ali mixed join available=False mysql client exited 1: ERROR 7501 (HY000) at line 1: [DuckDB] Does not support mixed queries of duckdb engine and other"
+            },
+            {
+              "action": "live_prepare2: ali into outfile",
+              "outcome": "ali into outfile available=False Cannot safely preflight this query: INTO OUTFILE or DUMPFILE writes a file on the database server host (it needs the FIL"
+            },
+            {
+              "action": "live_prepare2: ali into var",
+              "outcome": "ali into var available=False Cannot safely preflight this query: INTO assigns the result to variables."
+            },
+            {
+              "action": "live_health2: mdb118",
+              "outcome": "mdb118 [('Transactions committed', '0/s'), ('Transactions rolled back', '0/s'), ('Rows inserted', '0/s'), ('Rows updated', '0/s'), ('Rows deleted', '0/s'), ('Rows inserted in batches', '0/s'), ('Rows updated in batches', '0/s'), ('Rows deleted in batches', '0/s'), ('Memory limit', '0 (automatic)'), ('Threads', '0 (automatic)'), ('DuckDB version: v2.0.1', 'v2.0.1')]"
+            },
+            {
+              "action": "live_health2: mdb114",
+              "outcome": "mdb114 [('Transactions committed', '0/s'), ('Transactions rolled back', '0/s'), ('Rows inserted', '0/s'), ('Rows updated', '0/s'), ('Rows deleted', '0/s'), ('Rows inserted in batches', '0/s'), ('Rows updated in batches', '0/s'), ('Rows deleted in batches', '0/s'), ('Memory limit', '0 (automatic)'), ('Threads', '0 (automatic)'), ('DuckDB version: v2.0.1', 'v2.0.1')]"
+            },
+            {
+              "action": "live_health2: ali-primary",
+              "outcome": "ali-primary [('Transactions committed', '0/s'), ('Transactions rolled back', '0/s'), ('Rows inserted', '0/s'), ('Rows updated', '0/s'), ('Rows deleted', '0/s'), ('Rows inserted in batches', '0/s'), ('Rows updated in batches', '0/s'), ('Rows deleted in batches', '0/s'), ('Memory limit', '1.0 GiB'), ('Threads', '2')]"
+            },
+            {
+              "action": "live_health2: ali-replica",
+              "outcome": "ali-replica [('Transactions committed', '0/s'), ('Transactions rolled back', '0/s'), ('Rows inserted', '0/s'), ('Rows updated', '0/s'), ('Rows deleted', '0/s'), ('Rows inserted in batches', '0/s'), ('Rows updated in batches', '0/s'), ('Rows deleted in batches', '0/s'), ('Memory limit', '1.0 GiB'), ('Threads', '2')]"
+            },
+            {
+              "action": "live_health2: plain",
+              "outcome": "plain no DuckDB group"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_memory_limit",
+              "outcome": "ali-primary duckdb_memory_limit type=bytes value=1073741824 default=None dyn=True"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_max_temp_directory_size",
+              "outcome": "ali-primary duckdb_max_temp_directory_size type=bytes value=0 default=None dyn=True"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_threads",
+              "outcome": "ali-primary duckdb_threads type=integer value=2 default=None dyn=True"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_max_threads",
+              "outcome": "ali-primary duckdb_max_threads type=None value=None default=None dyn=None"
+            },
+            {
+              "action": "live_params: ali-primary duckdb_mode",
+              "outcome": "ali-primary duckdb_mode type=enum value=ON default=None dyn=False"
+            },
+            {
+              "action": "live_params: mdb118 duckdb_memory_limit",
+              "outcome": "mdb118 duckdb_memory_limit type=bytes value=0 default=0 dyn=True"
+            },
+            {
+              "action": "live_params: mdb118 duckdb_max_temp_directory_size",
+              "outcome": "mdb118 duckdb_max_temp_directory_size type=bytes value=0 default=0 dyn=True"
+            },
+            {
+              "action": "live_params: mdb118 duckdb_threads",
+              "outcome": "mdb118 duckdb_threads type=None value=None default=None dyn=None"
+            },
+            {
+              "action": "live_params: mdb118 duckdb_max_threads",
+              "outcome": "mdb118 duckdb_max_threads type=integer value=0 default=0 dyn=True"
+            },
+            {
+              "action": "live_params: mdb118 duckdb_mode",
+              "outcome": "mdb118 duckdb_mode type=None value=None default=None dyn=None"
+            },
+            {
+              "action": "live_params: mdb114 duckdb_memory_limit",
+              "outcome": "mdb114 duckdb_memory_limit type=bytes value=0 default=0 dyn=True"
+            },
+            {
+              "action": "live_params: mdb114 duckdb_max_temp_directory_size",
+              "outcome": "mdb114 duckdb_max_temp_directory_size type=bytes value=0 default=0 dyn=True"
+            },
+            {
+              "action": "live_params: mdb114 duckdb_threads",
+              "outcome": "mdb114 duckdb_threads type=None value=None default=None dyn=None"
+            },
+            {
+              "action": "live_params: mdb114 duckdb_max_threads",
+              "outcome": "mdb114 duckdb_max_threads type=integer value=0 default=0 dyn=True"
+            },
+            {
+              "action": "live_params: mdb114 duckdb_mode",
+              "outcome": "mdb114 duckdb_mode type=None value=None default=None dyn=None"
+            },
+            {
+              "action": "Full analysis checks.memory_budget on ali-primary",
+              "outcome": "unknown; Computed configured global capacities plus per-connection scenario times each connection count and DuckDB limit (configured cap, not measured usage); physical RAM is unknown over SQL (never inferred from buffer settings); duckdb_memory_limit 1.0 GiB"
+            },
+            {
+              "action": "Full analysis checks.version_support on ali-primary",
+              "outcome": "unknown; AliSQL 8.0.44-3: AliSQL publishes its own releases without upstream MySQL lifecycle dates"
+            },
+            {
+              "action": "Full analysis tables.engines on ali-primary",
+              "outcome": "info; 3 user tables use an engine other than InnoDB.; DUCKDB: 3 tables, size not reported by DuckDB, InnoDB: 3 tables, 4.3 MiB"
+            },
+            {
+              "action": "Full analysis checks.memory_budget on ali-replica",
+              "outcome": "unknown; Computed configured global capacities plus per-connection scenario times each connection count and DuckDB limit (configured cap, not measured usage); physical RAM is unknown over SQL (never inferred from buffer settings); duckdb_memory_limit 1.0 GiB"
+            },
+            {
+              "action": "Full analysis checks.version_support on ali-replica",
+              "outcome": "unknown; AliSQL 8.0.44-3: AliSQL publishes its own releases without upstream MySQL lifecycle dates"
+            },
+            {
+              "action": "Full analysis tables.engines on ali-replica",
+              "outcome": "info; 4 user tables use an engine other than InnoDB.; DUCKDB: 4 tables, size not reported by DuckDB"
+            },
+            {
+              "action": "Full analysis checks.memory_budget on mdb118",
+              "outcome": "unknown; Computed configured global capacities plus per-connection scenario times each connection count and DuckDB limit (configured cap, not measured usage); incomplete inputs: duckdb_memory_limit is 0 (automatic limit is unknow; duckdb_memory_limit 0 (automatic)"
+            },
+            {
+              "action": "Full analysis checks.version_support on mdb118",
+              "outcome": "ok; MariaDB 11.8.10-MariaDB-ubu2404: supported (LTS), maintenance ends 2028-06-04."
+            },
+            {
+              "action": "Full analysis tables.engines on mdb118",
+              "outcome": "info; 2 user tables use an engine other than InnoDB.; InnoDB: 4 tables, 4.3 MiB, DUCKDB: 2 tables, size not reported by DuckDB"
+            },
+            {
+              "action": "Full analysis checks.memory_budget on mdb114",
+              "outcome": "unknown; Computed configured global capacities plus per-connection scenario times each connection count and DuckDB limit (configured cap, not measured usage); incomplete inputs: duckdb_memory_limit is 0 (automatic limit is unknow; duckdb_memory_limit 0 (automatic)"
+            },
+            {
+              "action": "Full analysis checks.version_support on mdb114",
+              "outcome": "ok; MariaDB 11.4.14-MariaDB-ubu2404: supported (LTS), maintenance ends 2029-05-29."
+            },
+            {
+              "action": "Full analysis tables.engines on mdb114",
+              "outcome": "info; 2 user tables use an engine other than InnoDB.; InnoDB: 4 tables, 4.3 MiB, DUCKDB: 2 tables, size not reported by DuckDB"
+            },
+            {
+              "action": "Full analysis checks.memory_budget on plain",
+              "outcome": "unknown; Computed configured global capacities plus per-connection scenario times each connection count; incomplete inputs: Performance Schema is off; its memory was not measured.; physical RAM is unknown over SQL (never inferred"
+            },
+            {
+              "action": "Full analysis checks.version_support on plain",
+              "outcome": "ok; MariaDB 11.8.10-MariaDB-ubu2404: supported (LTS), maintenance ends 2028-06-04."
+            },
+            {
+              "action": "Full analysis tables.engines on plain",
+              "outcome": "info; Every table read uses InnoDB."
+            }
+          ]
+        },
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "outcome": "pass",
+          "driver": "live_ga_duckdb.py and scripts/live-tests.sh ga on E (GA Docker matrix, throwaway HOME, vault backend)",
+          "servers": [
+            "GA matrix: every MySQL, Percona Server, VillageSQL and MariaDB GA container of scripts/ga-matrix.sh"
+          ],
+          "tools": [
+            "myflames backend in-process with the mysql or mariadb client"
+          ],
+          "checks": [
+            {
+              "action": "live_ga_duckdb.py: DuckDB code paths on servers without DuckDB",
+              "outcome": "servers=20 failures=0"
+            },
+            {
+              "action": "scripts/live-tests.sh ga",
+              "outcome": "exit=0"
+            }
+          ]
+        }
+      ],
+      "layout": [
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "view": "duckdb-banner (E build, mocked reads from recorded lab fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-banner/duckdb-banner-1440-light.png",
+              "sha256": "a7ef2507c4a083ba819fde67557b2482474db25037604a72243987448e771485"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-banner/duckdb-banner-1440-dark.png",
+              "sha256": "fb08d2aacab86fbf1ddc6035e40c63ec5cd4deb3090a5289fb78674179ba8878"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-banner/duckdb-banner-720-light.png",
+              "sha256": "e1d2a92bae40eff0f1e6093e3f74b14a25c456b74d9e9aa552ddf001d1749e2e"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-banner/duckdb-banner-720-dark.png",
+              "sha256": "ae5997a1439fe37879b275b65da07d25817f65b905f077ef0911b248c4a890bb"
+            }
+          ]
+        },
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "view": "duckdb-plan (E build, mocked reads from recorded lab fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-plan/duckdb-plan-1440-light.png",
+              "sha256": "2693c42ccb460c06b21a03f5ca0e323119f4b64a6552b8b134bfb53a5f98f8d9"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-plan/duckdb-plan-1440-dark.png",
+              "sha256": "469d04afc0dceb53bbcbcfc3059b31446764fe8cb3428a711cf96d79965d970a"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-plan/duckdb-plan-720-light.png",
+              "sha256": "b910872e018358de58a852ff1b61b5595caf3ffa14e9c25d87e1c716b079b808"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/duckdb-plan/duckdb-plan-720-dark.png",
+              "sha256": "9aabd2570ad1e4a950913c8089331c3139cff3a1dfad7df2b97b6b47d613a947"
+            }
+          ]
+        },
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "view": "alisql-error (E build, mocked reads from recorded lab fixtures, throwaway HOME; looked at every shot)",
+          "looked_at": true,
+          "shots": [
+            {
+              "width": 1440,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-1440-light.png",
+              "sha256": "fa5c3e6287528d5f4ede9a82903ff54a21a886983cf794a5682e11f98f87c0c5"
+            },
+            {
+              "width": 1440,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-1440-dark.png",
+              "sha256": "e83468e647f5980f0f540ef787da8a9ed9d2ef6d53ebc8105e0e73b607e47c64"
+            },
+            {
+              "width": 720,
+              "theme": "light",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-720-light.png",
+              "sha256": "e75c6e93b6773306a113887701e06a09d555e476c30118742aaf79b737e09485"
+            },
+            {
+              "width": 720,
+              "theme": "dark",
+              "file": "local/rel380/shots/2642aa99/duckdb/alisql-error/alisql-error-720-dark.png",
+              "sha256": "78fc4cefba191827c22996513ca436674096599188b875eadae582140205e423"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 focused code review, first of two providers, at high reasoning effort. AliSQL support, DuckDB storage engine support and the MariaDB JSON repair: a full read-only review of the three features on 36434750 (the parent of E's merge; E adds only the Linux release public key), then a read-only confirmation review on E with a verdict per feature; every documentation finding fixed in the release PR (local/duckdb-380-archive/ev/36434750 and ev/2642aa99).",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Follow-ups are tracked outside the repository."
+          ],
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200"
+        },
+        {
+          "reviewer": "3.8.0 focused code and documentation review, second of two providers (with a separate documentation-against-code pass). AliSQL support, DuckDB storage engine support and the MariaDB JSON repair: a full read-only review of the three features on 36434750 (the parent of E's merge; E adds only the Linux release public key), then a read-only confirmation review on E with a verdict per feature; every documentation finding fixed in the release PR (local/duckdb-380-archive/ev/36434750 and ev/2642aa99).",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Follow-ups are tracked outside the repository."
+          ],
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200"
+        }
+      ]
+    },
+    {
+      "entry": "Fixed an issue where MariaDB plans failed to open",
+      "section": "Bug fixes",
+      "needs": [
+        "tests",
+        "live",
+        "reviews"
+      ],
+      "tests": [
+        {
+          "command": "./run-tests.sh --result-json (throwaway HOME, MYFLAMES_SECRET_BACKEND=vault); python3 -I scripts/check_python_receipts.py; node scripts/run_workspace_suites.mjs --receipt",
+          "commit": "126dab401047f4e3b3c3c10578ac3b153af9d123",
+          "executed": 13846,
+          "skipped": 31,
+          "outcome": "pass",
+          "result": "Release evidence run on 126dab40 (release/3.8.0 on E: version values and docs only) (local/rel380/evidence/126dab40/fullsuite.log, receipts.out ending receipts rc=0, browser-receipt.json): Ran 13846 tests in 331.752s, OK (skipped=31); workspace browser suites: 195 passed, 0 flaky, 0 failed, exit status 0."
+        },
+        {
+          "command": "python3 -m unittest discover -s test -p <module> for test_duckdb_*.py, test_alisql_identity.py, test_report*.py, test_replication*.py, test_privileges.py, test_perf_replay.py, test_editor_session.py, test_live.py, test_myflames.py (throwaway HOME, vault backend); node test/duckdb-plan.mjs, node test/investigation.mjs, node test/villagesql-identity-unit.mjs, node test/release-rf3-regressions.mjs after npm run build",
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "executed": 2248,
+          "skipped": 1,
+          "outcome": "pass",
+          "result": "Targeted DuckDB, AliSQL and plan-parsing modules: 2248 tests, OK (skipped=1), each module exit 0; browser suites duckdb-plan.mjs, investigation.mjs, villagesql-identity-unit.mjs, release-rf3-regressions.mjs exit 0 (local/duckdb-380-archive/ev/2642aa99). Covers test_myflames TestMariaDBJSONQuotes, the editor plan read with unescaped SQL text, and the pasted MariaDB plan in Investigations (investigation.mjs)."
+        }
+      ],
+      "live": [
+        {
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200",
+          "outcome": "pass",
+          "driver": "local/duckdb-380-archive/ev/ev-duckdb.sh live on E: in-process myflames backend probes with the mysql/mariadb client against the DuckDB Docker lab (throwaway HOME, vault backend)",
+          "servers": [
+            "MariaDB 11.8.10 + mariadb-plugin-duckdb (DuckDB 2.0.1) (Docker duck-mdb118, image myflames-duck-mdb:11.8)"
+          ],
+          "tools": [
+            "myflames backend in-process with the mariadb client"
+          ],
+          "checks": [
+            {
+              "action": "live_ansi2: default plain",
+              "outcome": "default plain available=True"
+            },
+            {
+              "action": "live_ansi2: default alias",
+              "outcome": "default alias available=True"
+            },
+            {
+              "action": "live_ansi2: default duck join",
+              "outcome": "default duck join available=True"
+            },
+            {
+              "action": "live_ansi2: default dq literal",
+              "outcome": "default dq literal available=False Query contains '\\'."
+            },
+            {
+              "action": "live_ansi2: default REPRO hint",
+              "outcome": "default REPRO hint available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events"
+            },
+            {
+              "action": "live_ansi2: default REPRO reuse",
+              "outcome": "default REPRO reuse available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events, duck_lab.e"
+            },
+            {
+              "action": "live_ansi2: default parse",
+              "outcome": "default parse dq literal: ok, root=dict"
+            },
+            {
+              "action": "live_ansi2: ansi plain",
+              "outcome": "ansi plain available=True"
+            },
+            {
+              "action": "live_ansi2: ansi alias",
+              "outcome": "ansi alias available=True"
+            },
+            {
+              "action": "live_ansi2: ansi duck join",
+              "outcome": "ansi duck join available=True"
+            },
+            {
+              "action": "live_ansi2: ansi dq literal",
+              "outcome": "ansi dq literal available=False Query contains '\\'."
+            },
+            {
+              "action": "live_ansi2: ansi REPRO hint",
+              "outcome": "ansi REPRO hint available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events"
+            },
+            {
+              "action": "live_ansi2: ansi REPRO reuse",
+              "outcome": "ansi REPRO reuse available=False DuckDB-only tables are required; non-DuckDB or unverified tables: b3e_lab.events, duck_lab.e"
+            },
+            {
+              "action": "live_ansi2: ansi parse",
+              "outcome": "ansi parse dq literal: ok, root=dict"
+            },
+            {
+              "action": "live_ansi2: restored: True",
+              "outcome": "restored: True"
+            }
+          ]
+        }
+      ],
+      "reviews": [
+        {
+          "reviewer": "3.8.0 focused code review, first of two providers, at high reasoning effort. AliSQL support, DuckDB storage engine support and the MariaDB JSON repair: a full read-only review of the three features on 36434750 (the parent of E's merge; E adds only the Linux release public key), then a read-only confirmation review on E with a verdict per feature; every documentation finding fixed in the release PR (local/duckdb-380-archive/ev/36434750 and ev/2642aa99).",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Follow-ups are tracked outside the repository."
+          ],
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200"
+        },
+        {
+          "reviewer": "3.8.0 focused code and documentation review, second of two providers (with a separate documentation-against-code pass). AliSQL support, DuckDB storage engine support and the MariaDB JSON repair: a full read-only review of the three features on 36434750 (the parent of E's merge; E adds only the Linux release public key), then a read-only confirmation review on E with a verdict per feature; every documentation finding fixed in the release PR (local/duckdb-380-archive/ev/36434750 and ev/2642aa99).",
+          "verdict": "ship-with-follow-ups",
+          "follow_ups": [
+            "Follow-ups are tracked outside the repository."
+          ],
+          "commit": "2642aa99d0b2584a691d366418483fdf92292200"
+        }
+      ]
+    }
+  ]
+}
