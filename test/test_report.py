@@ -1552,6 +1552,70 @@ class TestAdditionalCheckFamilies(ReportShape):
         inputs.update(raw)
         return server_checks._memory_budget(Server(variables, {}), inputs), variables, inputs
 
+    def test_gate_alisql_lifecycle_is_unknown(self):
+        server = Server({'version': '8.0.44-3-alisql-dev'}, {})
+        check = server_checks._version_support(server, datetime.date(2026, 12, 19))
+        self.assertEqual(check['status'], 'unknown')
+        self.assertIn('AliSQL 8.0.44-3', check['why'])
+        self.assertIn('own releases', check['why'])
+
+    def test_gate_duckdb_memory_variables_are_collected(self):
+        self.assertIn('duckdb_mode', server_checks.MEMORY_VARIABLES)
+        self.assertIn('duckdb_memory_limit', server_checks.MEMORY_VARIABLES)
+
+    def test_gate_duckdb_memory_limits(self):
+        for name, version, mode, active in (
+                ('mariadb114', '11.4.14-MariaDB', None, True),
+                ('mysql84', '8.0.44-3-alisql-dev', 'ON', True),
+                ('mysql84', '8.0.44-3-alisql-dev', 'OFF', False),
+                ('mysql84', '8.4.8', None, False)):
+            with self.subTest(version=version, mode=mode):
+                _, variables, raw = self.memory(name)
+                variables = dict(variables, version=version)
+                if mode is not None:
+                    variables['duckdb_mode'] = mode
+                baseline = server_checks._memory_budget(Server(variables, {}), raw)
+                variables['duckdb_memory_limit'] = str(1024 ** 3)
+                result = server_checks._memory_budget(Server(variables, {}), raw)
+                if not active:
+                    self.assertEqual(result, baseline)
+                    continue
+                old = next(n['value'] for n in baseline['numbers']
+                           if n['label'].startswith('Known global capacity bytes'))
+                self.assertEqual(self.values(result)['Known global capacity bytes'], old + 1024 ** 3)
+                self.assertIn('and DuckDB limit', result['why'])
+                self.assertEqual(self.values(result)['duckdb_memory_limit'], 1024 ** 3)
+
+    def test_gate_duckdb_automatic_memory_is_incomplete(self):
+        for name, version, mode in (('mariadb114', '11.4.14-MariaDB', None),
+                                    ('mysql84', '8.0.44-3-alisql-dev', 'ON')):
+            with self.subTest(version=version):
+                _, variables, raw = self.memory(name)
+                variables.update(version=version, duckdb_memory_limit='0')
+                if mode:
+                    variables['duckdb_mode'] = mode
+                result = server_checks._memory_budget(Server(variables, {}), raw)
+                self.assertEqual(result['value'], 'partial budget')
+                self.assertIn('duckdb_memory_limit is 0 (automatic limit is unknown)', result['why'])
+                self.assertEqual(result['status'], 'unknown')
+
+    def test_gate_duckdb_status_without_limit_is_incomplete(self):
+        _, variables, raw = self.memory('mariadb114')
+        raw['status']['Duckdb_queries'] = '0'
+        result = server_checks._memory_budget(Server(variables, {}), raw)
+        self.assertEqual(result['value'], 'partial budget')
+        self.assertIn('duckdb_memory_limit', result['why'])
+
+    def test_gate_engine_sizes_explain_unreported_values(self):
+        engines = [{'engine': name, 'tables': 1, 'bytes': size} for name, size in
+                   [('DUCKDB', None), ('Other', None), ('InnoDB', 0)]]
+        findings = report._tables_findings({'summary': {'engines': engines}, 'scope': {'schemas': []}})
+        engine_finding = next(f for f in findings if f['id'] == 'tables.engines')
+        texts = {n['label']: n['text'] for n in engine_finding['numbers']}
+        self.assertEqual(texts['DUCKDB'], '1 table, size not reported by DuckDB')
+        self.assertEqual(texts['Other'], '1 table, size not reported')
+        self.assertEqual(texts['InnoDB'], '1 table, 0 B')
+
     def test_mysql_and_mariadb_replays_and_schema_stay_compatible(self):
         for name, lifecycle, caches, wsrep in (
                 ('mysql80', 'problem', {'myisam_cache': 'watch'}, None),

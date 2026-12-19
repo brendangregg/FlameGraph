@@ -100,7 +100,7 @@ def product_identity(version, version_comment="", codebase=None):
 
 _ALISQL_MARK = re.compile(r"^\s*\d+\.\d+\.\d+\S*?-alisql(?:-|\s|$)", re.I | re.ASCII)
 _ALISQL_VERSION = re.compile(
-    r"^\s*(\d{1,3}\.\d{1,3}\.\d{1,3}(?:-\d{1,6})?)-alisql(?:-[0-9A-Za-z.]{1,40})?\s*$",
+    r"^\s*(\d{1,3}\.\d{1,3}\.\d{1,3}(?:-\d{1,6})?)-alisql(?:-[0-9A-Za-z.]{1,40}){0,5}\s*$",
     re.I | re.ASCII)
 _PERCONA_RELEASE = re.compile(r"^\s*\d+\.\d+\.\d+-\d+(?:\.\d+)?\s*$")
 # Capture only a bounded prerelease; consume oversized labels without keeping

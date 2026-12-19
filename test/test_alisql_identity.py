@@ -52,6 +52,17 @@ def recorded(release, name, file):
 
 
 class TestAliSQLIdentity(unittest.TestCase):
+    def test_gate_bounded_build_suffixes(self):
+        for suffix in ('', '-dev', '-dev-debug', '-dev-asan', '-dev-valgrind-tsan-asan-debug'):
+            with self.subTest(suffix=suffix):
+                version = '8.0.44-3-alisql' + suffix
+                self.assertEqual(server_info.alisql_version(version), '8.0.44-3')
+                self.assertEqual(server_info.server_label({'server_version': version}), 'AliSQL 8.0.44-3')
+        for suffix in ('-', '-dev-', '-' + 'a' * 41, '-a-b-c-d-e-f', '-dev_debug', '-dev/asan'):
+            with self.subTest(malformed=suffix):
+                self.assertIsNone(server_info.alisql_version('8.0.44-3-alisql' + suffix))
+
+
     def test_recorded_alisql_is_a_named_mysql_product(self):
         self.assertEqual(ALISQL_VERSION, "8.0.44-3-alisql-dev")
         self.assertEqual(ALISQL_COMMENT, "Source distribution")

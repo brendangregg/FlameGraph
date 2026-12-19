@@ -34,7 +34,7 @@ NOTE_2C = (
     'source.'
 )
 NOTE_2D = "AliSQL's DuckDB replica guide requires ROW binary logging and GTID on the source."
-NOTE_2E = 'Replicated UPDATEs into DuckDB tables need the full row: use binlog_row_image=FULL on the source. With MINIMAL or NOBLOB, the replica stops on any UPDATE whose row image leaves a column out (MINIMAL logs only the columns the statement sets; NOBLOB leaves out unchanged BLOB and TEXT columns).'
+NOTE_2E = 'Replicated UPDATEs into DuckDB tables need the full row: use binlog_row_image=FULL on the source. With MINIMAL, NOBLOB or FULL_NODUP, the replica stops on any UPDATE whose row image leaves a column out (MINIMAL logs only the columns the statement sets; NOBLOB leaves out unchanged BLOB and TEXT columns; FULL_NODUP leaves unchanged columns out of the after-image).'
 
 DUCKDB_NOTES = (NOTE_2A, NOTE_2B_RT, NOTE_2B_GENERIC, NOTE_2C, NOTE_2D, NOTE_2E)
 
@@ -196,6 +196,22 @@ def _edit_vertical_fields(text, updates):
 
 
 class TestDuckDBReplicationNotes(ReplicationCase):
+    def test_gate_full_nodup_guidance_and_error_detection(self):
+        status_text = _read_text(os.path.join(MARIADB_DIR, 'replica_minimal_image.slave_status.txt'))
+        for has_error in (False, True):
+            with self.subTest(has_error=has_error):
+                text = status_text if has_error else _edit_vertical_fields(status_text, {
+                    'Slave_SQL_Running': 'Yes', 'Last_Errno': '0', 'Last_Error': '',
+                    'Last_SQL_Errno': '0', 'Last_SQL_Error': '', 'Seconds_Behind_Master': '0'})
+                result = rp.read_status(ReplayConn(_mariadb_calls(
+                    text, var_overrides={'binlog_row_image': 'FULL_NODUP'})))
+                if has_error:
+                    self.assertIn(NOTE_2B_RT, result['notes'])
+                else:
+                    self.assertTrue(any('FULL_NODUP' in n and 'unchanged columns' in n
+                                        for n in result['notes']))
+
+
 
     def test_2a_alisql_multi_trx_with_parallel_workers(self):
         # Lab fixture: start_replica_parallel_error.txt records ERROR 7525 with
