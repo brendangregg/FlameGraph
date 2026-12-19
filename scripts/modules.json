@@ -162,7 +162,9 @@
         "apps/workspace/src/unsavedWork.ts",
         "apps/workspace/src/viewOnScreen.ts",
         "apps/workspace/src/wheelZoom.ts",
-        "apps/workspace/src/whyDisabledBus.ts"
+        "apps/workspace/src/whyDisabledBus.ts",
+        "apps/workspace/src/privilegeLabels.ts",
+        "apps/workspace/src/tiles.tsx"
       ],
       "scripts": [],
       "tests": [
@@ -1982,7 +1984,8 @@
         "apps/workspace/src/settings.css",
         "apps/workspace/src/styles.ts",
         "apps/workspace/src/updateStatus.ts",
-        "apps/workspace/src/workspaceCommands.ts"
+        "apps/workspace/src/workspaceCommands.ts",
+        "apps/workspace/src/FreshWorkspaceSheet.tsx"
       ],
       "scripts": [],
       "tests": [
