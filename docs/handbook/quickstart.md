@@ -6,7 +6,7 @@ myflames is a desktop performance workspace for MySQL, MariaDB, Percona Server f
 
 ### macOS, Apple Silicon
 
-Download `myflames-3.7.2-macos-arm64.dmg` from [official downloads](https://github.com/vgrippa/myflames/releases/latest), open it, and drag `myflames.app` to Applications. Open `myflames.app` from Applications; it is signed with a Developer ID and notarized by Apple.
+Download `myflames-3.8.0-macos-arm64.dmg` from [official downloads](https://github.com/vgrippa/myflames/releases/latest), open it, and drag `myflames.app` to Applications. Open `myflames.app` from Applications; it is signed with a Developer ID and notarized by Apple.
 
 A macOS Intel binary is not advertised in this release. Application data lives under `~/Library/Application Support/myflames-desktop`.
 
@@ -14,7 +14,7 @@ A macOS Intel binary is not advertised in this release. Application data lives u
 
 Install [myflames from the Microsoft Store](https://apps.microsoft.com/detail/9NS0NZGL63LF) (Store ID `9NS0NZGL63LF`) on Windows 10 version 1809 (build 17763) or later. Microsoft signs the Store copy, so there is no SmartScreen prompt, and the Store installs its updates (the app's own updater is off and Settings shows "The Microsoft Store installs updates for this copy of myflames."). It keeps its data in `myflames-desktop-store` inside the package at `%LOCALAPPDATA%\Packages\ViniciusGrippa.myflames_y4hxs55rx2ny4\LocalCache\Roaming\myflames-desktop-store`; uninstalling the Store copy deletes it, and saved connections, history and settings do not move between the Store copy and the GitHub installer copy.
 
-For PCs without the Store (such as Windows Server or PCs where the Store is blocked), download `myflames-3.7.2-windows-x64-setup.exe` from [official downloads](https://github.com/vgrippa/myflames/releases/latest) and run it. The installer is not code signed yet, so when Windows SmartScreen shows "Windows protected your PC", choose **More info**, then **Run anyway**. It installs for the current user without an administrator prompt and keeps its data in `%APPDATA%\myflames-desktop`.
+For PCs without the Store (such as Windows Server or PCs where the Store is blocked), download `myflames-3.8.0-windows-x64-setup.exe` from [official downloads](https://github.com/vgrippa/myflames/releases/latest) and run it. The installer is not code signed yet, so when Windows SmartScreen shows "Windows protected your PC", choose **More info**, then **Run anyway**. It installs for the current user without an administrator prompt and keeps its data in `%APPDATA%\myflames-desktop`.
 
 Both Windows copies are tested on Windows 11 x64, and SSH tunnels stop with the app. Read [Server diagnostics & operations](server.md) and the [desktop reference](../DESKTOP.md) before running maintenance jobs.
 

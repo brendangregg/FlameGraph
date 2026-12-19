@@ -17,13 +17,13 @@ The shell remembers theme, sidebar width, Server navigation and Health auto-refr
 The workspace ships as the macOS desktop app: an Apple Silicon
 `.app` that bundles Python and opens directly from Finder, signed with a
 Developer ID, notarized by Apple and attached to the GitHub release as
-`myflames-3.7.2-macos-arm64.dmg`. Windows x64 ships in the
+`myflames-3.8.0-macos-arm64.dmg`. Windows x64 ships in the
 [Microsoft Store](https://apps.microsoft.com/detail/9NS0NZGL63LF) (Store ID
 `9NS0NZGL63LF`, signed by Microsoft and updated by the Store), and an unsigned
-Windows x64 installer (`myflames-3.7.2-windows-x64-setup.exe`) ships beside
+Windows x64 installer (`myflames-3.8.0-windows-x64-setup.exe`) ships beside
 it on GitHub for PCs without the Store. Linux x86_64 packages (`.deb`, `.rpm`,
 and `AppImage`, glibc 2.34 or newer, with in-place updates for `AppImage` and
-release-page update notices for `.deb` and `.rpm`) are delivered in Unreleased.
+release-page update notices for `.deb` and `.rpm`) ship from 3.8.0, GPG-signed.
 All three platforms bundle the official MySQL 8.4 LTS client (`mysql`, `mysqldump`) as the
 last place the app looks for one, so a computer with no client installed can
 connect; installed clients keep precedence.
@@ -446,8 +446,8 @@ Taken in 3.3.3:
   visible instead of waiting to be turned on, waiting one full sampling
   interval after each completed read before starting the next one.
 - Linux x86_64 packages (`.deb`, `.rpm`, and `AppImage` with AppImage in-place
-  updates and release-page update notices for `.deb` and `.rpm`) are delivered
-  in Unreleased.
+  updates and release-page update notices for `.deb` and `.rpm`) ship from
+  3.8.0.
 
 Next, from the same comparison: Unix socket, TLS client certificate and init
 command connections; object editors for routines, triggers, events and views,
