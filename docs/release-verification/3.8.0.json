@@ -39,7 +39,7 @@
         {
           "commit": "2642aa99d0b2584a691d366418483fdf92292200",
           "outcome": "pass",
-          "driver": "bin/lx scenario linux-app on the CI packages of this commit (results /Users/viniciusgrippa/Downloads/git/myflames-rel380/local/rel380/evidence/linux-app-2642aa99-myflames-linux-x64)",
+          "driver": "bin/lx scenario linux-app on the signed CI packages of this commit, run 50526551926 (results local/rel380/evidence/linux-app-2642aa99-myflames-linux-x64-signed)",
           "servers": [
             "desk-u2404 desktop VM: Ubuntu 24.04 (kernel 6.8.0-155-generic, unprivileged user namespaces restricted by AppArmor)",
             "desk-r9 desktop VM: Rocky 9.9 (kernel 5.14.0-741.22.1.el9_9.x86_64)",
@@ -51,23 +51,23 @@
           "checks": [
             {
               "action": "linux-app deb on Ubuntu 24.04 (kernel 6.8.0-155-generic, unprivileged user namespaces restricted by AppArmor): install myflames-3.7.2-linux-x64.deb, start the packaged app with its Chromium sandbox, smoke test, remove",
-              "outcome": "pass: all 11 required checks (apparmor_profile_installed_and_loaded, desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 552266de6cd3eaba56d6cb8172bff0d87d3cf2e932059ea78cadb4365ed94675; result desk-u2404-deb.json"
+              "outcome": "pass: all 11 required checks (apparmor_profile_installed_and_loaded, desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 d2b6a8febe6f1c40576bdba03ca15924ff794358b6ab744e8f77a7557801944d; result desk-u2404-deb.json"
             },
             {
               "action": "linux-app appimage on Ubuntu 24.04 (kernel 6.8.0-155-generic, unprivileged user namespaces restricted by AppArmor): install myflames-3.7.2-linux-x64.AppImage, start the packaged app with its Chromium sandbox, smoke test, remove",
-              "outcome": "pass: all 12 required checks (appimage_owned_by_tester_0755, appimage_profile_offered_and_applied, appimage_refused_without_profile, appimage_started_after_profile, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, smoke_pass); package sha256 fd04ccd2f58e981665f43d95aaa083c88a3d75b1a945f2a02338538eec902f64; result desk-u2404-appimage.json"
+              "outcome": "pass: all 12 required checks (appimage_owned_by_tester_0755, appimage_profile_offered_and_applied, appimage_refused_without_profile, appimage_started_after_profile, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, smoke_pass); package sha256 77b5f74d7ebc8053653380550e7786ee5d0f6b506af435043baff4195b2218a3; result desk-u2404-appimage.json"
             },
             {
               "action": "linux-app rpm on Rocky 9.9 (kernel 5.14.0-741.22.1.el9_9.x86_64): install myflames-3.7.2-linux-x64.rpm, start the packaged app with its Chromium sandbox, smoke test, remove",
-              "outcome": "pass: all 10 required checks (desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 4244ca9bb7d328a6dec245a095e7f6ee8409d92d5147d58e6e174c132811b25d; result desk-r9-rpm.json"
+              "outcome": "pass: all 10 required checks (desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 a661a410a55d96d71c2eb3b158b9f2d470d6032f089c6b189a9857e13da7ae53; result desk-r9-rpm.json"
             },
             {
               "action": "linux-app rpm on Fedora 45 (kernel 7.2.11-300.fc45.x86_64): install myflames-3.7.2-linux-x64.rpm, start the packaged app with its Chromium sandbox, smoke test, remove",
-              "outcome": "pass: all 10 required checks (desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 4244ca9bb7d328a6dec245a095e7f6ee8409d92d5147d58e6e174c132811b25d; result desk-fed-rpm.json"
+              "outcome": "pass: all 10 required checks (desktop_entry_without_no_sandbox, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, sandbox_helper_root_and_expected_mode, smoke_pass); package sha256 a661a410a55d96d71c2eb3b158b9f2d470d6032f089c6b189a9857e13da7ae53; result desk-fed-rpm.json"
             },
             {
               "action": "linux-app appimage on Fedora 45 (kernel 7.2.11-300.fc45.x86_64): install myflames-3.7.2-linux-x64.AppImage, start the packaged app with its Chromium sandbox, smoke test, remove",
-              "outcome": "pass: all 9 required checks (appimage_owned_by_tester_0755, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, smoke_pass); package sha256 fd04ccd2f58e981665f43d95aaa083c88a3d75b1a945f2a02338538eec902f64; result desk-fed-appimage.json"
+              "outcome": "pass: all 9 required checks (appimage_owned_by_tester_0755, install_ok, no_no_sandbox_process, removal_clean, renderer_pid_ns_isolated, renderer_running, renderer_seccomp_2, renderer_user_ns_isolated, smoke_pass); package sha256 77b5f74d7ebc8053653380550e7786ee5d0f6b506af435043baff4195b2218a3; result desk-fed-appimage.json"
             }
           ]
         }
@@ -105,7 +105,7 @@
         {
           "commit": "2642aa99d0b2584a691d366418483fdf92292200",
           "outcome": "pass",
-          "driver": "linux-desktop.yml with sign=true on this commit (run 0, DRY)",
+          "driver": "linux-desktop.yml with sign=true on this commit (run 50526551926, https://github.com/vgrippa/myflames/actions/runs/50526551926)",
           "servers": [
             "GitHub Actions ubuntu runner, linux-release environment"
           ],
@@ -114,8 +114,20 @@
           ],
           "checks": [
             {
-              "action": "dry",
-              "outcome": "dry"
+              "action": "sign job: import the release key and match it to the committed public key, sign the rpm (rpmsign), the deb origin (debsigs), the AppImage (detached .asc) and the SHA256SUMS list, then verify each signature with public-only keyrings and remove the private keyring",
+              "outcome": "pass: every step succeeded (run 50526551926, attempt 1, head 2642aa99)"
+            },
+            {
+              "action": "verify-signed job (no access to the private key): verify the signing evidence signature, the signed SHA256SUMS, the AppImage signature, install and remove the signed deb, query the signed rpm",
+              "outcome": "pass: every step succeeded; linux-verify-signed-evidence.json written"
+            },
+            {
+              "action": "the README steps on Ubuntu 24.04 (desk-u2404): import myflames-release-key.asc, check fingerprint B65445DB4B3F668BC48CD0AAD8EAB77993B2C0D8, gpg --verify the SHA256SUMS.asc and the AppImage .asc, sha256sum --check --ignore-missing",
+              "outcome": "pass: Good signature from \"myflames release signing key\" for both; AppImage and deb checksums OK (local/rel380/evidence/linux-app-2642aa99-myflames-linux-x64-signed/verify-signed.txt)"
+            },
+            {
+              "action": "the README steps on Rocky 9.9 (desk-r9): sudo rpm --import myflames-release-key.asc, rpm --checksig on the signed rpm",
+              "outcome": "pass: digests signatures OK (local/rel380/evidence/linux-app-2642aa99-myflames-linux-x64-signed/verify-signed.txt)"
             }
           ]
         }
