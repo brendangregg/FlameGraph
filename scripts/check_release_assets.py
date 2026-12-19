@@ -99,6 +99,7 @@ LINUX_SIGNING_STEPS = (
 LINUX_VERIFY_SIGNED_CHECKS = (
     "signing_evidence", "checksums", "appimage_signature", "deb_install_remove", "rpm_query",
 )
+LINUX_VERIFY_WORKFLOW = ".github/workflows/linux-desktop.yml"
 
 
 def numeric_version(version):
@@ -447,6 +448,36 @@ def verify_linux_evidence_signature(public_key, evidence_bytes, signature_bytes)
         shutil.rmtree(str(home), ignore_errors=True)
 
 
+def check_verify_signed_run(evidence, run_json, jobs_json, commit):
+    """Bind verify-signed evidence to GitHub's record for that run attempt."""
+    problems = []
+    if not isinstance(evidence, dict):
+        evidence = {}
+    for field in ("run_id", "run_attempt"):
+        value = evidence.get(field)
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            problems.append("linux-verify-signed-evidence.json has no valid positive integer %s." % field)
+
+    if not isinstance(run_json, dict):
+        problems.append("GitHub's Linux workflow run record is not a JSON object.")
+    else:
+        if run_json.get("path") != LINUX_VERIFY_WORKFLOW:
+            problems.append("GitHub's run record does not name %s." % LINUX_VERIFY_WORKFLOW)
+        if run_json.get("head_sha") != commit:
+            problems.append("GitHub's Linux workflow run head_sha does not match the tag commit.")
+
+    jobs = jobs_json.get("jobs") if isinstance(jobs_json, dict) else None
+    if not isinstance(jobs, list):
+        problems.append("GitHub's Linux workflow jobs record has no jobs list.")
+    else:
+        verify_jobs = [job for job in jobs if isinstance(job, dict) and job.get("name") == "verify-signed"]
+        if len(verify_jobs) != 1:
+            problems.append("GitHub's Linux workflow run must have exactly one verify-signed job.")
+        elif verify_jobs[0].get("conclusion") != "success":
+            problems.append("GitHub's verify-signed job did not succeed.")
+    return problems
+
+
 def check_linux_evidence(by_name, version, install_bytes, signing_bytes, signature_bytes,
                          verify_signed_bytes, commit, root, verify_linux_signature):
     """Bind exact downloaded evidence bytes, installed packages and signed assets.
@@ -530,6 +561,10 @@ def check_linux_evidence(by_name, version, install_bytes, signing_bytes, signatu
                 problems.append(f"{LINUX_SIGNING_EVIDENCE} has no valid positive integer {field}.")
             elif field == "run_id" and run_value != signing_value:
                 problems.append(f"{LINUX_VERIFY_SIGNED_EVIDENCE} {field} does not match {LINUX_SIGNING_EVIDENCE}.")
+            elif (field == "run_attempt" and isinstance(run_value, int) and not isinstance(run_value, bool)
+                  and run_value > 0 and run_value < signing_value):
+                problems.append(f"{LINUX_VERIFY_SIGNED_EVIDENCE} run_attempt must not precede "
+                                f"{LINUX_SIGNING_EVIDENCE} run_attempt.")
         checks = document.get("checks")
         if not isinstance(checks, dict):
             problems.append(f"{LINUX_VERIFY_SIGNED_EVIDENCE} checks is not a JSON object.")
@@ -543,6 +578,24 @@ def check_linux_evidence(by_name, version, install_bytes, signing_bytes, signatu
         if not isinstance(document.get("packages"), dict):
             problems.append(f"{LINUX_VERIFY_SIGNED_EVIDENCE} packages is not a JSON object.")
             document["packages"] = {}
+        base = f"myflames-{version}-linux-x64"
+        digest_bindings = (
+            ("signing_evidence_sha256", LINUX_SIGNING_EVIDENCE),
+            ("signing_evidence_signature_sha256", LINUX_SIGNING_EVIDENCE_SIG),
+            ("checksums_sha256", base + "-SHA256SUMS"),
+            ("checksums_signature_sha256", base + "-SHA256SUMS.asc"),
+        )
+        for field, name in digest_bindings:
+            recorded = document.get(field)
+            if not isinstance(recorded, str) or not SHA256_RE.fullmatch(recorded):
+                problems.append(f"{LINUX_VERIFY_SIGNED_EVIDENCE} has no valid sha256 for {name} ({field}).")
+                continue
+            if asset_digest(by_name.get(name)) != recorded:
+                problems.append(f"{LINUX_VERIFY_SIGNED_EVIDENCE} {field} does not match the attached {name} digest.")
+            if field == "signing_evidence_sha256":
+                if not isinstance(signing_bytes, bytes) or recorded != hashlib.sha256(signing_bytes).hexdigest():
+                    problems.append(f"{LINUX_VERIFY_SIGNED_EVIDENCE} {field} does not match the downloaded "
+                                    f"{LINUX_SIGNING_EVIDENCE} bytes.")
     public_key = root / LINUX_PUBLIC_KEY
     committed_fingerprint = None
     if not public_key.is_file():
@@ -703,6 +756,10 @@ def main(argv=None):
                         help="downloaded linux-signing-evidence.json.asc (required from 3.7.3)")
     parser.add_argument("--linux-verify-signed-evidence", type=Path,
                         help="downloaded linux-verify-signed-evidence.json (required from 3.7.3)")
+    parser.add_argument("--linux-verify-run", type=Path,
+                        help="GitHub Actions run JSON for the verify-signed evidence (required from 3.7.3)")
+    parser.add_argument("--linux-verify-jobs", type=Path,
+                        help="GitHub Actions jobs JSON for the verify-signed attempt (required from 3.7.3)")
     args = parser.parse_args(argv)
     try:
         version = release_notes.normalize_version(args.version)
@@ -726,6 +783,7 @@ def main(argv=None):
             print("check_release_assets: cannot read the evidence JSON: %s" % exc, file=sys.stderr)
             return 1
     linux_files, read_problems = {}, []
+    verify_run_problems = []
     if needs_linux(version):
         for name in ("linux_evidence", "linux_signing_evidence", "linux_signing_evidence_sig",
                      "linux_verify_signed_evidence"):
@@ -735,7 +793,18 @@ def main(argv=None):
                     linux_files[name] = path.read_bytes()
                 except OSError as exc:
                     read_problems.append(f"Cannot read {path}: {exc}")
-    problems = read_problems + check(release, version, args.root.resolve(), evidence=evidence,
+        if args.linux_verify_run is None or args.linux_verify_jobs is None:
+            verify_run_problems.append("Linux verify-signed GitHub job record was not checked: pass both "
+                                       "--linux-verify-run and --linux-verify-jobs.")
+        else:
+            try:
+                run_json = json.loads(args.linux_verify_run.read_text(encoding="utf-8"))
+                jobs_json = json.loads(args.linux_verify_jobs.read_text(encoding="utf-8"))
+                signed_evidence = json.loads(linux_files.get("linux_verify_signed_evidence", b"{}"))
+                verify_run_problems.extend(check_verify_signed_run(signed_evidence, run_json, jobs_json, args.commit))
+            except (OSError, ValueError, UnicodeError) as exc:
+                read_problems.append("Cannot read Linux verify-signed GitHub job record: %s" % exc)
+    problems = read_problems + verify_run_problems + check(release, version, args.root.resolve(), evidence=evidence,
                                     commit=args.commit, **linux_files)
     if problems:
         print("Release %s files are incomplete or out of order:" % version, file=sys.stderr)

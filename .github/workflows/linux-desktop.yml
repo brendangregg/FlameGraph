@@ -651,12 +651,22 @@ jobs:
                   for chunk in iter(lambda: package.read(1 << 20), b''):
                       digest.update(chunk)
               packages[name] = digest.hexdigest()
+          def file_sha256(name):
+              digest = hashlib.sha256()
+              with open(name, 'rb') as source:
+                  for chunk in iter(lambda: source.read(1 << 20), b''):
+                      digest.update(chunk)
+              return digest.hexdigest()
           evidence = {
               'job': os.environ['GITHUB_JOB'],
               'commit': os.environ['GITHUB_SHA'],
               'run_id': int(os.environ['GITHUB_RUN_ID']),
               'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
               'packages': packages,
+              'signing_evidence_sha256': file_sha256('linux-signing-evidence.json'),
+              'signing_evidence_signature_sha256': file_sha256('linux-signing-evidence.json.asc'),
+              'checksums_sha256': file_sha256(base + '-SHA256SUMS'),
+              'checksums_signature_sha256': file_sha256(base + '-SHA256SUMS.asc'),
               'checks': {name: 'pass' if outcomes.get(step, {}).get('outcome') == 'success'
                          else 'fail' for name, step in expected.items()},
           }

@@ -355,7 +355,8 @@ test('Linux updater never accepts release signatures, checksums or evidence as i
   write(appimage);
   assert.equal(updater.readManifest(folder, 'linux').file, appimage);
   for (const name of [appimage + '.asc', appimage + '.sha256', 'myflames-99.0.0-linux-x64-SHA256SUMS',
-    'myflames-99.0.0-linux-x64-SHA256SUMS.asc', 'linux-install-evidence.json', 'linux-signing-evidence.json', 'linux-signing-evidence.json.asc']) {
+    'myflames-99.0.0-linux-x64-SHA256SUMS.asc', 'linux-install-evidence.json', 'linux-signing-evidence.json',
+    'linux-signing-evidence.json.asc', 'linux-verify-signed-evidence.json']) {
     write(name);
     assert.throws(() => updater.readManifest(folder, 'linux'), /not valid/, name);
   }
