@@ -1765,7 +1765,9 @@ and adds an AppArmor profile only where AppArmor is enabled and
   installs and queries the deb, removes it, and queries the signed rpm. Only
   after all of these pass does it write `linux-verify-signed-evidence.json`
   (job `verify-signed`, commit, `run_id`, `run_attempt`, the SHA-256 of each
-  package it checked, and a `pass` for each check), remove its keyring, and
+  package it checked, the SHA-256 of `linux-signing-evidence.json` and its
+  `.asc` and of `myflames-VERSION-linux-x64-SHA256SUMS` and its `.asc`, and a
+  `pass` for each check), remove its keyring, and
   upload the same 12 files plus that evidence (13 files) as
   `myflames-linux-x64-signed`, the only artifact a release takes.
 
@@ -1776,8 +1778,18 @@ and adds an AppArmor profile only where AppArmor is enabled and
   `--linux-signing-evidence-sig` and `--linux-verify-signed-evidence`,
   alongside `--commit` and the Windows `--evidence`. The verify-signed evidence
   must name job `verify-signed`, the tag commit, the same `run_id` as the
-  signed signing evidence, a `pass` for every check, and package digests equal
-  to the attached packages. The checker verifies the evidence signature over the exact
+  signed signing evidence and a `run_attempt` no earlier than its attempt, a
+  `pass` for every check, package digests equal to the attached packages, and
+  the four recorded digests equal to the attached signing evidence, its
+  signature, `SHA256SUMS` and its signature (the signing evidence digest also
+  equal to the downloaded bytes). `--linux-verify-run` and
+  `--linux-verify-jobs` take GitHub's run record
+  (`gh api repos/vgrippa/myflames/actions/runs/RUN_ID`) and that attempt's
+  jobs (`.../runs/RUN_ID/attempts/ATTEMPT/jobs`): the run must be
+  `.github/workflows/linux-desktop.yml` on the tag commit with exactly one
+  `verify-signed` job that concluded `success`, so a hand-written evidence file
+  cannot stand in for a failed job. On publish, `docs-sync.yml` (with
+  `actions: read`) fetches both records with its own token and passes them. The checker verifies the evidence signature over the exact
   bytes with a fresh public-only keyring (in a short `/tmp/mfg-*` homedir on
   POSIX hosts) from the committed key, without network access. It runs `gpgv`
   with `--weak-digest SHA1` and `--status-fd 1`, requires exactly one
@@ -1957,7 +1969,8 @@ are the contracts of the tools that check them.
   `--linux-evidence linux-install-evidence.json`,
   `--linux-signing-evidence linux-signing-evidence.json`,
   `--linux-signing-evidence-sig linux-signing-evidence.json.asc` and
-  `--linux-verify-signed-evidence linux-verify-signed-evidence.json`; see the
+  `--linux-verify-signed-evidence linux-verify-signed-evidence.json`,
+  `--linux-verify-run RUN_JSON` and `--linux-verify-jobs JOBS_JSON`; see the
   Signing paragraph under [Linux packaging](#linux-packaging); RELEASE_JSON is the
   `gh api repos/vgrippa/myflames/releases/tags/vX.Y.Z` answer, which carries
   each asset's `digest`; for a draft, which has no tag yet, select the draft
