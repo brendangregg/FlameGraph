@@ -155,7 +155,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/evidence"
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
               --pattern linux-verify-signed-evidence.json --dir "$RUNNER_TEMP/evidence"
-            python3 -I - "$RUNNER_TEMP/evidence/linux-verify-signed-evidence.json" <<'PY'
+            ids=$(python3 -I - "$RUNNER_TEMP/evidence/linux-verify-signed-evidence.json" <<'PY'
           import json, os, sys
           try:
               with open(sys.argv[1], encoding='utf-8') as source:
@@ -171,7 +171,11 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
               output.write('LINUX_VERIFY_RUN_ID=%s\n' % values['run_id'])
               output.write('LINUX_VERIFY_RUN_ATTEMPT=%s\n' % values['run_attempt'])
+          # GITHUB_ENV reaches only later steps, so this step reads the two values from stdout.
+          print('%d %d' % (values['run_id'], values['run_attempt']))
           PY
+            )
+            read -r LINUX_VERIFY_RUN_ID LINUX_VERIFY_RUN_ATTEMPT <<< "$ids"
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_VERIFY_RUN_ID/attempts/$LINUX_VERIFY_RUN_ATTEMPT/jobs?per_page=100" \
               > "$RUNNER_TEMP/linux-verify-jobs.json"
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_VERIFY_RUN_ID" \
