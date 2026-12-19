@@ -1407,6 +1407,12 @@
       "timeout": 240,
       "reason": "Workload Host and Recordings views against the ebpf-1218 contract JSON: the no-link gate, Read host numbers, catalog and confirm with the exact program, a flame graph and a histogram recording, Cancel, a refused plan and the Health Host card; every endpoint mocked, no SSH."
     },
+    "host-refresh-all.mjs": {
+      "kind": "suite",
+      "script": "test:host-refresh-all",
+      "timeout": 180,
+      "reason": "Refresh all host-session ordering (Server.tsx hostRefreshes): newer Host read beats older Health no_session (sends open=false), newer Health no_session skips Host, and an unread Host is always skipped; every endpoint mocked, no SSH."
+    },
     "update-install.mjs": {
       "kind": "suite",
       "script": "test:update-install",

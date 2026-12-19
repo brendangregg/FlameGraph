@@ -245,6 +245,10 @@ type RefreshTask = {
   request: (c: Connection, signal: AbortSignal) => Promise<unknown>;
   accept: (b: Bound<never>) => void | boolean;
 };
+/** Health memory stamped with a monotonic sequence when a new report arrives. */
+type SequencedHealth = HealthMemory & { hostSeq: number };
+/** Host report stamped with the same monotonic sequence so newer observations win. */
+type SequencedHost = Bound<HostResponse> & { seq: number };
 const REFRESH_TEXT: Record<RefreshState, [Tone, string]> = {
   queued: ["info", "Waiting"],
   loading: ["info", "Reading"],
@@ -697,12 +701,21 @@ export function Server({
   // Reports, kept while the place is mounted (never saved). Each one carries
   // the key of the connection it was read from (binding.ts): a report from
   // another connection stays on screen, greyed, with its actions off.
-  const [health, setHealth] = useState<HealthMemory>(emptyHealth);
+  const hostSessionSeq = useRef(0);
+  const [health, setHealth] = useState<SequencedHealth>(() => ({ ...emptyHealth, hostSeq: 0 }));
+  const updateHealth = useCallback((next: (previous: HealthMemory) => HealthMemory) => {
+    const seq = ++hostSessionSeq.current;
+    setHealth((previous) => {
+      const updated = next(previous);
+      if (updated === previous) return previous;
+      return { ...updated, hostSeq: updated.report !== previous.report ? seq : previous.hostSeq };
+    });
+  }, []);
   // A connection switch clears Health's readings and stops Capture when…
   // (a capture on its way finishes for the connection it started on).
   useEffect(() => {
-    setHealth((prev) => switchHealthConnection(prev, activeKey));
-  }, [activeKey]);
+    updateHealth((prev) => switchHealthConnection(prev, activeKey));
+  }, [activeKey, updateHealth]);
   const [innodb, setInnodb] = useState<Bound<InnodbReport> | null>(null);
   const [errorlog, setErrorlog] = useState<Bound<ErrorLogReport> | null>(null);
   const [sessions, setSessions] = useState<Bound<SessionsReport> | null>(null);
@@ -710,7 +723,13 @@ export function Server({
   const [waits, setWaits] = useState<Bound<WaitsReport> | null>(null);
   const [io, setIo] = useState<Bound<IoReport> | null>(null);
   // Host: read only on a click (it opens SSH). Its seconds are not saved with the session.
-  const [host, setHost] = useState<Bound<HostResponse> | null>(null);
+  const [host, setHost] = useState<SequencedHost | null>(null);
+  const acceptHost = useCallback((b: Bound<HostResponse>) => {
+    const seq = ++hostSessionSeq.current;
+    setHost((previous) =>
+      previous && previous.key === b.key && previous.report === b.report ? previous : { ...b, seq },
+    );
+  }, []);
   const [hostInterval, setHostInterval] = useState(10);
   const [locks, setLocks] = useState<Bound<LocksReport> | null>(null);
   const [indexes, setIndexes] = useState<Bound<IndexesReport> | null>(null);
@@ -1187,13 +1206,17 @@ export function Server({
   const reportOfRef = useRef(reportOf);
   reportOfRef.current = reportOf;
   /** Host is in Refresh all only when it was read on this connection by a
-   * click and the host session is still open (Health's host line says
-   * "no_session" when it is not). */
+   * click and the newest observation of the host session on this connection
+   * (Host's last successful read vs Health's last host line) does not say
+   * "no_session". */
   function hostRefreshes(key: string): boolean {
     // Host metrics need no bpftrace or sudo: a successful read is enough.
     if (!host || host.key !== key || !host.report.host) return false;
     const line = health.key === key ? health.report?.host : undefined;
-    return !(line && "state" in line && line.state === "no_session");
+    if (line && "state" in line && line.state === "no_session") {
+      return host.seq > health.hostSeq;
+    }
+    return true;
   }
   /** Read every section with its current settings, whether or not it has
    * been opened. Imported diagrams remain local documents and are never replaced. */
@@ -1225,7 +1248,7 @@ export function Server({
     };
     // with_identity, as Health's own read: a baseline names the server its reading came from.
     add("health", `health:${healthInterval}`, "live/health", (c) => ({ connection: c, interval: healthInterval, with_identity: true }), (b) =>
-        setHealth((previous) => rememberHealth(previous, b as Bound<HealthReport>)),
+        updateHealth((previous) => rememberHealth(previous, b as Bound<HealthReport>)),
       );
     add("memory", `memory:${memoryInterval}`, "live/memory", (c) => ({ connection: c, interval: memoryInterval }), (b) => setMemory(b as Bound<MemoryReport>));
     add("waits", `waits:${waitsInterval}`, "live/waits", (c) => ({ connection: c, interval: waitsInterval }), (b) => setWaits(b as Bound<WaitsReport>));
@@ -1301,7 +1324,7 @@ export function Server({
     // Host reads over SSH, so Refresh all includes it only after a click read it
     // and while that SSH session is still open; it never opens a session itself.
     if (hostRefreshes(key)) {
-      add("host", `host:${hostInterval}`, "remote/host", (c) => ({ connection: c, interval: hostInterval, open: false }), (b) => setHost(b as Bound<HostResponse>));
+      add("host", `host:${hostInterval}`, "remote/host", (c) => ({ connection: c, interval: hostInterval, open: false }), (b) => acceptHost(b as Bound<HostResponse>));
     }
     add("accounts", "accounts", "accounts/list", (c) => ({ connection: c }), (b) => setAccounts(b as Bound<AccountsReport>));
     add("config", "config", "live/config", (c) => ({ connection: c }), (b) => setConfig(b as Bound<ConfigReport>));
@@ -2195,7 +2218,7 @@ export function Server({
             interval={healthInterval}
             onIntervalChange={setHealthInterval}
             memory={health}
-            onMemory={setHealth}
+            onMemory={updateHealth}
             onOpenView={openView}
             onOpenLesson={onOpenLesson}
             performanceSchema={performanceSchema}
@@ -2335,7 +2358,7 @@ export function Server({
             interval={hostInterval}
             onIntervalChange={setHostInterval}
             report={host}
-            onReport={setHost}
+            onReport={acceptHost}
             onOpenRemoteSetup={onOpenRemoteSetup}
             onOpenView={openView}
           />
