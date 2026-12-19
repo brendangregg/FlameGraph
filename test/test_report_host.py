@@ -127,6 +127,45 @@ class TestHostReport(unittest.TestCase):
                 else:
                     self.assertIn(advice, output)
 
+    def test_unquoted_credentials_in_advice_hidden_in_compose_and_export(self):
+        result = _report({"family": {"diagnostics": [DIAGNOSTIC]}})
+        target = next(f for f in result["findings"] if f["id"] == "host.memory_pressure")
+        for advice in ("Set source_password=Unq7secret on the replica.",
+                       "CREATE USER u IDENTIFIED BY Unq7secret",
+                       "ALTER USER u IDENTIFIED WITH caching_sha2_password BY Unq7secret",
+                       "SET GLOBAL wsrep_sst_auth=Unq7secret",
+                       "wsrep_sst_auth = user:Unq7secret"):
+            with self.subTest(advice=advice):
+                composed = report._finding("checks.test", "security", "watch", "Title", action={"text": advice})
+                self.assertNotIn("Unq7secret", composed["action"]["text"])
+                self.assertIn("[redacted]", composed["action"]["text"])
+                target["action"] = {"text": advice}
+                for fmt in ("text", "markdown", "html", "digest", "json"):
+                    self.assertNotIn("Unq7secret", report.export(result, fmt), fmt)
+
+    def test_falsy_malformed_setting_names_hide_values(self):
+        for bad in (0, False, [], {}):
+            for key in ("name", "alias"):
+                with self.subTest(bad=bad, key=key):
+                    setting = {"name": "innodb_flush_method", "value": "Falsy7value", "display": "Falsy7value",
+                               "default": "Falsy7value"}
+                    setting[key] = bad
+                    out = report._redact_setting(setting)
+                    self.assertEqual([out.get(k) for k in ("value", "display", "default")], ["[redacted]"] * 3)
+                    self.assertTrue(out.get("sensitive"))
+        diagnostic = dict(DIAGNOSTIC, key="fsync_latency",
+                          settings=[{"name": 0, "value": "Falsy7value"}, {"name": "x", "alias": False,
+                                                                           "value": "Falsy7value"}])
+        result = _report({"family": {"diagnostics": []},
+                          "recordings": [{"taken_at": "2026-12-18T18:00:00Z",
+                                          "result": {"diagnostics": [diagnostic]}}]})
+        for fmt in ("text", "markdown", "html", "digest", "json"):
+            self.assertNotIn("Falsy7value", report.export(result, fmt), fmt)
+        # A missing name or alias is not malformed: plain settings keep their values.
+        self.assertEqual(report._redact_setting({"name": "innodb_flush_method", "alias": None,
+                                                 "value": "O_DIRECT"})["value"], "O_DIRECT")
+        self.assertEqual(report._redact_setting({"value": "O_DIRECT"})["value"], "O_DIRECT")
+
     def test_saved_recording_with_malformed_setting_names_does_not_fail(self):
         diagnostic = dict(DIAGNOSTIC, key="fsync_latency",
                           settings=[{"name": ["x"], "value": "s3cret-value"},

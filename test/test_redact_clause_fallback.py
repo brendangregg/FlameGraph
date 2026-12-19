@@ -169,6 +169,14 @@ class TestProseAndSecretForms(unittest.TestCase):
             "OPEN c FOR 'SELECT ?' USING 'alice', 'S3cr3t'",
             "USING PASSWORD('S3cr3t')",
             "ERROR 1064 (42000): ... near 'USING 'S3cr3t'' at line 1",
+            # Unquoted credentials: prose mode keeps only quoted values after a
+            # bare USING, never the default's unquoted credential fallbacks.
+            "Set source_password=S3cr3t on the replica.",
+            "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD=S3cr3t",
+            "CREATE USER u IDENTIFIED BY S3cr3t",
+            "ALTER USER u IDENTIFIED WITH caching_sha2_password BY S3cr3t",
+            "SET GLOBAL wsrep_sst_auth=S3cr3t",
+            "wsrep_sst_auth = user:S3cr3t",
         ):
             with self.subTest(kind="prose_still_hides", text=secret_text):
                 clean = dbops.redact(secret_text, prose=True)

@@ -6893,9 +6893,11 @@ def redact(text, password=None, quoted=True, *, prose=False):
     URL credentials, and the connection's own
     *password* anywhere (also with doubled or backslash-escaped SQL quotes).
     Set *quoted* to False for URL passwords in non-SQL server values.
-    Set *prose* to True only for prose-only callers (the upgrade-check report)
-    to keep quoted values after a bare USING outside auth chains, EXECUTE/OPEN
-    USING lists, USING PASSWORD(...), and server syntax-error echoes."""
+    Set *prose* to True only for prose-only callers (the upgrade-check report
+    and Full analysis advice) to keep quoted values after a bare USING outside
+    auth chains, EXECUTE/OPEN USING lists, USING PASSWORD(...), and server
+    syntax-error echoes; every other credential, quoted or not, stays hidden
+    as in the default."""
     if text is None:
         return None
     text = str(text)
@@ -8232,7 +8234,7 @@ def _clause_via_values(gaps, keyword, value_ends, visited_or, start=None, allow_
                     if text.startswith("(", val_at):
                         has_paren = True
                         val_at = gaps.skip(val_at + 1)
-                allow_literal_extra = (matched_kw in ("BY", "AS") and not prose and not has_paren)
+                allow_literal_extra = (matched_kw in ("BY", "AS") and not has_paren)
                 opened = _clause_quote(gaps, val_at, allow_backtick=allow_literal_extra)
                 if opened is not None:
                     quote, quote_at, val_start = opened
@@ -8834,9 +8836,9 @@ def _clause_value_start(gaps, keyword, prose=False, has_options=False):
         if call and text.startswith("(", gaps.skip(at + call.end())):
             at = gaps.skip(gaps.skip(at + call.end()) + 1)
             called = True
-        opened = _clause_quote(gaps, at, allow_backtick=(not prose and not called))
+        opened = _clause_quote(gaps, at, allow_backtick=not called)
         if opened is None:
-            return None if (called or prose) else _clause_bare(gaps, at, skip_calls=True)
+            return None if called else _clause_bare(gaps, at, skip_calls=True)
         if _phantom_value(gaps, keyword.start(), opened[1]):
             return "phantom", opened[1]
         return opened[0], opened[2]
@@ -8865,18 +8867,18 @@ def _clause_value_start(gaps, keyword, prose=False, has_options=False):
             if word != "PASSWORD":
                 return None
             in_options = (has_options and _clause_in_call(gaps, keyword.start(), ("OPTIONS",)))
-            opened = _clause_quote(gaps, at, allow_backtick=(in_options and not prose))
+            opened = _clause_quote(gaps, at, allow_backtick=in_options)
             if opened is not None:
                 if (_is_phantom_after_keyword(gaps, keyword.start(), opened[1])
                         or _comment_closes_literal_clause(gaps, keyword.start(), opened[1])):
                     return "phantom", opened[1]
                 return opened[0], opened[2]
-            if in_options and not prose:
+            if in_options:
                 return _clause_bare(gaps, at, skip_calls=False)
             return None
         at = gaps.skip(operator_end)
         bare_head = None
-        if not prose and bare_allowed and text[operator_end - 1] == "=":
+        if bare_allowed and text[operator_end - 1] == "=":
             if word in _CLAUSE_BARE_PASSWORD_OPTIONS:
                 bare_head = "OPTION"
             elif word == "PASSWORD":
@@ -8929,7 +8931,7 @@ def _clause_value_start(gaps, keyword, prose=False, has_options=False):
         if text.startswith("(", at):
             called_pw = True
             at = gaps.skip(at + 1)
-    allow_bare = (word == "IDENTIFIED" and not prose and not called_pw)
+    allow_bare = (word == "IDENTIFIED" and not called_pw)
     opened = _clause_quote(gaps, at, allow_backtick=allow_bare)
     if opened is None:
         return _clause_bare(gaps, at, skip_calls=False) if allow_bare else None
@@ -9200,9 +9202,10 @@ def _redact_clause_fallback(text, prose=False, folded=_UNSET):
     belongs) value even when glued to its keyword, inside a commented-out
     clause, after an unmatched quote, in VIA/WITH ... OR chains, in
     EXECUTE/OPEN ... USING parameter lists, or joined by literal concatenation.
-    When *prose* is True (upgrade-check report only), a quoted value after a
-    bare USING outside auth chains, EXECUTE/OPEN USING, USING PASSWORD(...),
-    and server syntax-error echoes stays intact. Every keyword's value is found
+    When *prose* is True (upgrade-check report and Full analysis advice), a
+    quoted value after a bare USING outside auth chains, EXECUTE/OPEN USING,
+    USING PASSWORD(...), and server syntax-error echoes stays intact; nothing
+    else differs from the default. Every keyword's value is found
     on the same text and the hidden ranges are merged. Linear: gaps, quotes,
     value ends, OR links, dynamic expressions, concatenation walks, parameter
     positions and parenthesized scans are memoized pass-wide."""

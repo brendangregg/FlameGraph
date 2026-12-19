@@ -456,11 +456,15 @@ def _attribution(conn, server, runs, workers, cancel, password):
 def _redact_setting(setting):
     if not isinstance(setting, dict):
         return setting
-    name = setting.get("name") or ""
-    alias = setting.get("alias") or ""
-    # A name that is not text (a damaged saved recording) cannot be judged:
-    # hide its value rather than show it or fail the report.
-    malformed = not isinstance(name, str) or not isinstance(alias, str)
+    name = setting.get("name")
+    alias = setting.get("alias")
+    # A name that is present but not text (a damaged saved recording, even a
+    # falsy 0, false, [] or {}) cannot be judged: hide its value rather than
+    # show it or fail the report. A missing name or alias is not malformed.
+    malformed = ((name is not None and not isinstance(name, str))
+                 or (alias is not None and not isinstance(alias, str)))
+    name = name if isinstance(name, str) else ""
+    alias = alias if isinstance(alias, str) else ""
     if not (setting.get("sensitive") or malformed or (name and dbops.sensitive(name))
             or (alias and dbops.sensitive(alias))):
         return setting
