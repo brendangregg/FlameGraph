@@ -137,6 +137,31 @@ class TestDuckDBReplayAliases(unittest.TestCase):
                 self.assertEqual(conn.run(current), answer)
                 self.assertEqual([key for key in conn.answers if key not in conn.seen], [])
 
+    def test_checks_aliases_only_exact_pre_duckdb_lists_to_current_variables(self):
+        from myflames.perf_common import PREFLIGHT_VARIABLES
+        from myflames.server_checks import VARIABLES
+        # The alias is derived from VARIABLES, so pin the two names it adds.
+        for name in ('duckdb_mode', 'duckdb_memory_limit'):
+            self.assertIn(name, VARIABLES)
+        names = sorted(set(PREFLIGHT_VARIABLES + VARIABLES))
+        old = [name for name in names if name not in ('duckdb_mode', 'duckdb_memory_limit')]
+        pre_vsql = [name for name in old if name != 'villagesql_server_version']
+        current = statement(names, tag='checks')
+        for variant, answer in ((pre_vsql, RESPONSE), (old, RESPONSE),
+                                (old, RESPONSE.replace('8.4.11', '8.4.11-villagesql-0.0.8'))):
+            with self.subTest(size=len(variant), answer=answer[:20]):
+                recorded = statement(variant, tag='checks')
+                conn = ReplayConn([[recorded, answer]])
+                self.assertEqual(conn.aliases, {current: recorded})
+                self.assertEqual(conn.run(current), answer)
+                self.assertEqual([key for key in conn.answers if key not in conn.seen], [])
+        # A list that differs in any other name is a real change, never aliased.
+        near_miss = statement([name for name in old if name != 'max_connections'], tag='checks')
+        self.assertEqual(ReplayConn([[near_miss, RESPONSE]]).aliases, {})
+        vsql_without_vsql_var = ReplayConn([[statement(pre_vsql, tag='checks'),
+                                             RESPONSE.replace('8.4.11', '8.4.11-villagesql-0.0.8')]])
+        self.assertEqual(vsql_without_vsql_var.aliases, {})
+
     def test_other_views_never_gain_duckdb_variables(self):
         for tag in ('config', 'waits', 'tables'):
             recorded = statement(NAMES, tag=tag)

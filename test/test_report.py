@@ -1567,7 +1567,8 @@ class TestAdditionalCheckFamilies(ReportShape):
         for name, version, mode, active in (
                 ('mariadb114', '11.4.14-MariaDB', None, True),
                 ('mysql84', '8.0.44-3-alisql-dev', 'ON', True),
-                ('mysql84', '8.0.44-3-alisql-dev', 'OFF', False),
+                ('mysql84', '8.0.44-3-alisql-dev', 'NONE', False),
+                ('mysql84', '8.0.44-3-alisql-dev', None, False),
                 ('mysql84', '8.4.8', None, False)):
             with self.subTest(version=version, mode=mode):
                 _, variables, raw = self.memory(name)
@@ -1586,12 +1587,31 @@ class TestAdditionalCheckFamilies(ReportShape):
                 self.assertIn('and DuckDB limit', result['why'])
                 self.assertEqual(self.values(result)['duckdb_memory_limit'], 1024 ** 3)
 
+    def test_gate_duckdb_unreadable_limit_is_incomplete(self):
+        # AliSQL with DuckDB ON but no readable limit: the estimate says so.
+        _, variables, raw = self.memory('mysql84')
+        for limit in (None, 'not-a-number'):
+            with self.subTest(limit=limit):
+                values = dict(variables, version='8.0.44-3-alisql-dev', duckdb_mode='ON')
+                values.pop('duckdb_memory_limit', None)
+                if limit is not None:
+                    values['duckdb_memory_limit'] = limit
+                result = server_checks._memory_budget(Server(values, {}), raw)
+                self.assertEqual(result['value'], 'partial budget')
+                self.assertIn('duckdb_memory_limit', result['why'])
+
     def test_gate_duckdb_automatic_memory_is_incomplete(self):
         for name, version, mode in (('mariadb114', '11.4.14-MariaDB', None),
                                     ('mysql84', '8.0.44-3-alisql-dev', 'ON')):
             with self.subTest(version=version):
-                _, variables, raw = self.memory(name)
-                variables.update(version=version, duckdb_memory_limit='0')
+                # Known RAM: only the automatic limit keeps this from a verdict.
+                _, variables, raw = self.memory(name, physical_memory_bytes=1024 ** 4)
+                variables.update(version=version, duckdb_memory_limit=str(1024 ** 3))
+                if mode:
+                    variables['duckdb_mode'] = mode
+                configured = server_checks._memory_budget(Server(variables, {}), raw)
+                self.assertEqual((configured['value'], configured['status']), ('modeled budget', 'ok'))
+                variables.update(duckdb_memory_limit='0')
                 if mode:
                     variables['duckdb_mode'] = mode
                 result = server_checks._memory_budget(Server(variables, {}), raw)
@@ -1607,7 +1627,7 @@ class TestAdditionalCheckFamilies(ReportShape):
         # registers duckdb_memory_limit while it is loaded.
         _, variables, raw = self.memory('mariadb114')
         before = server_checks._memory_budget(Server(dict(variables), {}), raw)
-        raw['status']['Duckdb_commits'] = '0'
+        raw['status']['Duckdb_commit'] = '0'
         after = server_checks._memory_budget(Server(variables, {}), raw)
         self.assertEqual(after, before)
         self.assertNotIn('DuckDB', after['why'])
