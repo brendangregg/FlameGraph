@@ -836,6 +836,53 @@ class HostRulesContractTests(unittest.TestCase):
         del ali["variables"]["duckdb_memory_limit"]
         self.assertEqual(by_key(host_rules.cross_checks(BASE_HOST, ali))["memory_budget_vs_host"]["status"], "unknown")
 
+    def test_duckdb_memory_limit_label_only_when_nonzero_counted(self):
+        # Limit 0 (automatic) and unreadable limit are not added to global_bytes.
+        sql_auto = make_mariadb_sql()
+        sql_auto["variables"]["duckdb_memory_limit"] = "0"
+        auto_unk = by_key(host_rules.cross_checks(BASE_HOST, sql_auto))["memory_budget_vs_host"]
+        auto_global = next(n for n in auto_unk["numbers"] if n["key"] == "global_bytes")
+        self.assertEqual(auto_global["label"], "Configured global buffers")
+        self.assertTrue(any(n.get("key") == "duckdb_memory_limit" and n["text"] == "0 (automatic)"
+                            for n in auto_unk["numbers"]))
+        self.assertIn("duckdb_memory_limit (automatic limit is unknown)", auto_unk["verdict"])
+
+        # When innodb_buffer_pool_size alone exceeds ceiling, watch still omits 'and DuckDB limit'.
+        sql_auto_watch = make_mariadb_sql()
+        sql_auto_watch["variables"]["innodb_buffer_pool_size"] = str(16 * (1 << 30))
+        sql_auto_watch["variables"]["duckdb_memory_limit"] = "0"
+        watch_auto = by_key(host_rules.cross_checks(BASE_HOST, sql_auto_watch))["memory_budget_vs_host"]
+        self.assertEqual(watch_auto["status"], "watch")
+        self.assertEqual(next(n for n in watch_auto["numbers"] if n["key"] == "global_bytes")["label"],
+                         "Configured global buffers")
+        self.assertTrue(watch_auto["headline"].startswith("Global-buffer sizing estimate"))
+        self.assertNotIn("DuckDB limit", watch_auto["headline"])
+        self.assertTrue(watch_auto["verdict"].startswith("Configured global buffers ("))
+        self.assertIn("partial inputs: duckdb_memory_limit (automatic limit is unknown)", watch_auto["verdict"])
+        self.assertTrue(any(n.get("key") == "duckdb_memory_limit" and n["text"] == "0 (automatic)"
+                            for n in watch_auto["numbers"]))
+
+        # Unreadable duckdb_memory_limit on active AliSQL DuckDB also omits 'and DuckDB limit'.
+        ali_missing = make_mysql_sql()
+        ali_missing["variables"].update(version="8.0.44-alisql-3", duckdb_mode="ON",
+                                         innodb_buffer_pool_size=str(16 * (1 << 30)))
+        watch_missing = by_key(host_rules.cross_checks(BASE_HOST, ali_missing))["memory_budget_vs_host"]
+        self.assertEqual(watch_missing["status"], "watch")
+        self.assertEqual(next(n for n in watch_missing["numbers"] if n["key"] == "global_bytes")["label"],
+                         "Configured global buffers")
+        self.assertNotIn("DuckDB limit", watch_missing["headline"])
+        self.assertIn("partial inputs: duckdb_memory_limit", watch_missing["verdict"])
+
+        # Nonzero duckdb_memory_limit is added to global_bytes, so 'and DuckDB limit' appears.
+        sql_nz = make_mariadb_sql()
+        sql_nz["variables"]["duckdb_memory_limit"] = str(64 * (1 << 30))
+        watch_nz = by_key(host_rules.cross_checks(BASE_HOST, sql_nz))["memory_budget_vs_host"]
+        self.assertEqual(watch_nz["status"], "watch")
+        self.assertEqual(next(n for n in watch_nz["numbers"] if n["key"] == "global_bytes")["label"],
+                         "Configured global buffers and DuckDB limit")
+        self.assertTrue(watch_nz["headline"].startswith("Global buffers and DuckDB limit sizing estimate"))
+        self.assertTrue(watch_nz["verdict"].startswith("Configured global buffers and DuckDB limit ("))
+
     def test_rule_open_files_limit_vs_os(self):
         sql = make_mysql_sql()
         d_ok = by_key(host_rules.cross_checks(BASE_HOST, sql))["open_files_limit_vs_os"]

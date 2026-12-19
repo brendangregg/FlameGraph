@@ -80,6 +80,84 @@ class TestHostReport(unittest.TestCase):
         finding = report._host_findings({"family": {"diagnostics": [sensitive]}})[0]
         self.assertNotIn("hostsecret", json.dumps(finding))
 
+    def test_export_redacts_action_text_across_formats_and_families(self):
+        # Export boundary: non-host and host findings must redact action['text'] in every format.
+        for host in (None, {"family": {"diagnostics": [DIAGNOSTIC]}}):
+            result = _report(host)
+            target = (next(f for f in result["findings"] if f["id"] == "host.memory_pressure")
+                      if host is not None else
+                      next(f for f in result["findings"] if f["status"] in ("problem", "watch")))
+            target["action"] = {"text": "SET PASSWORD = 'leaksecret99'"}
+            for fmt in ("text", "markdown", "html", "digest", "json"):
+                with self.subTest(host=bool(host), fmt=fmt):
+                    output = report.export(result, fmt)
+                    self.assertNotIn("leaksecret99", output)
+                    if fmt != "digest" or target["family"] == "host":
+                        self.assertIn("[redacted]", output)
+        # Compose boundary: _finding redacts action['text'] for any family.
+        composed = report._finding("checks.test", "security", "watch", "Title",
+                                   action={"text": "SET PASSWORD = 'leaksecret99'"})
+        self.assertNotIn("leaksecret99", composed["action"]["text"])
+        self.assertIn("[redacted]", composed["action"]["text"])
+        # Plain advice texts across a full report suffer no false redaction.
+        baseline = _report(None)
+        texts = [f["action"]["text"] for f in baseline["findings"]
+                 if isinstance(f.get("action"), dict) and isinstance(f["action"].get("text"), str)]
+        self.assertTrue(texts)
+        for text in texts:
+            self.assertNotIn("[redacted]", text)
+
+    def test_malformed_saved_recording_validates_against_schema(self):
+        schema = json.loads((Path(__file__).resolve().parent.parent / "docs/schemas/report-1.0.json").read_text())
+        recording = {
+            "taken_at": "2026-12-18T18:00:00Z",
+            "result": {
+                "diagnostics": [
+                    "not-a-dict",
+                    {
+                        # missing key, non-dict recommendation, numeric text/unit, dict/bool/nan value
+                        "status": ["invalid-unhashable"],
+                        "title": None,
+                        "headline": 42,
+                        "verdict": 99,
+                        "why": 100,
+                        "rule": 5,
+                        "recommendation": "Check memory",
+                        "numbers": [
+                            {"label": "Numeric text", "text": 123, "value": {"nested": 1}, "unit": 99},
+                            {"label": "Bool value", "text": 0, "value": True, "unit": None},
+                            {"label": "NaN value", "text": "nan", "value": float("nan")},
+                        ],
+                        "settings": ["not-a-dict", {"name": "vm.swappiness", "value": 60}],
+                    },
+                    {
+                        "key": "bad-key-1",
+                        "status": "watch",
+                        "recommendation": {"text": "SET PASSWORD = 'recsecret'"},
+                        "numbers": [{"label": "Valid", "text": "1", "value": 1}],
+                    },
+                ]
+            },
+        }
+        host = {
+            "family": {"diagnostics": ["bad-diag", dict(DIAGNOSTIC, recommendation="string-rec")]},
+            "recordings": [recording, "not-a-dict"],
+        }
+        result = _report(host)
+        exported = json.loads(report.export(result, "json"))
+        validate(exported, schema)
+        rec_findings = [f for f in exported["findings"] if f["id"].startswith("host.recording.")]
+        self.assertEqual(len(rec_findings), 2)
+        self.assertTrue(all(f["id"] == "host.recording.0.item" for f in rec_findings))
+        unk_rec = next(f for f in rec_findings if f["status"] == "unknown")
+        watch_rec = next(f for f in rec_findings if f["status"] == "watch")
+        self.assertIsNone(unk_rec["action"])
+        self.assertEqual(unk_rec["numbers"][0], {"label": "Numeric text", "text": "123", "unit": "99"})
+        self.assertEqual(unk_rec["numbers"][1], {"label": "Bool value", "text": "0"})
+        self.assertEqual(unk_rec["numbers"][2], {"label": "NaN value", "text": "nan"})
+        self.assertEqual(watch_rec["action"], {"text": "SET PASSWORD = '[redacted]'"})
+        self.assertNotIn("recsecret", json.dumps(exported))
+
     def test_a_host_reader_is_called_once_after_the_views(self):
         family = {"family": "host", "status": "watch", "diagnostics": [DIAGNOSTIC], "metrics": []}
         calls = []

@@ -2468,6 +2468,7 @@ def _check_memory_budget_vs_host(host, sql):
             global_bytes += qc
 
     duckdb_limit = None
+    duckdb_counted = False
     if duckdb_active:
         duckdb_limit = _read_nonneg("duckdb_memory_limit")
         if duckdb_limit == 0:
@@ -2477,6 +2478,7 @@ def _check_memory_budget_vs_host(host, sql):
             missing.append("duckdb_memory_limit (automatic limit is unknown)")
         elif duckdb_limit is not None:
             global_bytes += duckdb_limit
+            duckdb_counted = True
 
     session_names = ("sort_buffer_size", "join_buffer_size", "read_buffer_size", "read_rnd_buffer_size", "thread_stack")
     session_bytes = 0
@@ -2527,7 +2529,7 @@ def _check_memory_budget_vs_host(host, sql):
     numbers = [
         health._number_item("ceiling_bytes", "Effective memory ceiling (%s)" % ceil_desc, ceiling, "B"),
         health._number_item("buffer_pool_bytes", "innodb_buffer_pool_size", bp, "B") if bp is not None else None,
-        health._number_item("global_bytes", "Configured global buffers and DuckDB limit" if duckdb_active else "Configured global buffers", global_bytes, "B"),
+        health._number_item("global_bytes", "Configured global buffers and DuckDB limit" if duckdb_counted else "Configured global buffers", global_bytes, "B"),
         health._number_item("session_bytes", "Per-connection sizing estimate", session_bytes, "B", estimate=True),
         health._number_item("max_connections", "max_connections", max_conn, "") if max_conn is not None else None,
         health._number_item(
@@ -2582,13 +2584,13 @@ def _check_memory_budget_vs_host(host, sql):
             cg_unknown_note += " " + unreadable
 
     # Configured sizing inputs exceeding the known ceiling are a warning, not an OOM prediction.
-    global_label = "global buffers and DuckDB limit" if duckdb_active else "global buffers"
+    global_label = "global buffers and DuckDB limit" if duckdb_counted else "global buffers"
     if bp is not None and global_bytes > ceiling:
         pct = (100.0 * global_bytes / ceiling) if ceiling > 0 else 100.0
         return _diag_from_rule(
             key,
             "watch",
-            "%s sizing estimate %s > %s" % ("Global buffers and DuckDB limit" if duckdb_active else "Global-buffer",
+            "%s sizing estimate %s > %s" % ("Global buffers and DuckDB limit" if duckdb_counted else "Global-buffer",
                                            _bytes_text(global_bytes), _bytes_text(ceiling)),
             "Configured %s (%s, %.0f%% of %s %s) exceed the memory ceiling; this sizing estimate "
             "does not establish that the server will run out of memory%s.%s" % (
@@ -2605,7 +2607,7 @@ def _check_memory_budget_vs_host(host, sql):
             numbers=numbers,
             settings=settings,
             recommendation={
-                "text": ("Review %s or raise %s." % (global_label, ceiling_label) if duckdb_active else
+                "text": ("Review %s or raise %s." % (global_label, ceiling_label) if duckdb_counted else
                          "Lower innodb_buffer_pool_size (or the other global buffers) or raise %s." % ceiling_label),
                 "caveat": "The buffer pool fills as data is read, so a warm server can reach this size; shrinking "
                           "it can increase disk reads.",
