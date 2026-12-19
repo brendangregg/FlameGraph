@@ -736,7 +736,7 @@ ACTION_KEYS = (
     ('alter_table', 'write'), ('create_index', 'write'), ('create_view', 'write'), ('drop_table', 'write'),
     ('truncate_table', 'write'), ('create_temporary_table', 'action'), ('analyze_table', 'action'),
     ('optimize_table', 'action'), ('flush', 'action'), ('backup_lock', 'action'), ('instruments_presets', 'action'),
-    ('read_only_bypass', 'action'),
+    ('read_only_bypass', 'action'), ('duckdb_profile', 'action'),
     ('create_user', 'write'), ('create_role', 'write'), ('drop_user', 'write'), ('drop_role', 'write'),
     ('rename_user', 'write'), ('lock_account', 'write'), ('unlock_account', 'write'),
     ('expire_password', 'write'), ('account_options', 'write'), ('set_password', 'write'),
@@ -997,6 +997,15 @@ def requirements(action, engine='mysql', version='8.4.0', **target):
     elif action in ('grant_role', 'revoke_role'):
         alternatives = [] if maria else g('ROLE_ADMIN', 'SUPER')
         note = 'WITH ADMIN OPTION on every role is an alternative.'
+    elif action == 'duckdb_profile':
+        # Show DuckDB's plan runs run_in_duckdb() on MariaDB's DuckDB plugin
+        # (check_global_access SUPER_ACL, Ma storage/duckdb/duckdb_udf.cc:74)
+        # or CALL dbms_duckdb.query() on AliSQL (Sql_cmd_admin_proc, SUPER_ACL,
+        # AliSQL sql/package/proc.cc:128). Same routes as duckdb_route.
+        available = maria or identity_from_version(version).get('flavor') == 'alisql'
+        alternatives = g('SUPER')
+        note = ("run_in_duckdb and dbms_duckdb.query check SUPER; MariaDB also needs duckdb_allow_run_in_duckdb=ON."
+                if available else 'Only MariaDB with the DuckDB plugin and AliSQL run DuckDB.')
     else:  # grant, revoke
         ps = [' '.join(str(x).upper().split()) for x in target.get('privileges', [])]
         level = target.get('level', 'global')

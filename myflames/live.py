@@ -309,7 +309,7 @@ def analyze_unsupported(version, maria=False):
             % (str(version).split('-')[0] or 'older'))
 
 
-ALISQL_DUCKDB_PLAN_ERROR = ("AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which does not accept FORMAT=JSON. "
+ALISQL_DUCKDB_PLAN_ERROR = ("AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which accepts no FORMAT option. "
                           "Use Show DuckDB's plan to see what DuckDB ran.")
 
 

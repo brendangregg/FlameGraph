@@ -3,9 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { importDuckdbProfile, prepareDuckdbProfile, time, type DuckdbProfileTarget, type EditorRows, type EditorStatement, type Plan } from "./api";
 import { connectionKey } from "./binding";
 import { ActionButton } from "./kit";
+import { privilegeResult, usePrivileges } from "./privileges";
 import { openWhyDisabled } from "./whyDisabledBus";
 
-export const ALISQL_DUCKDB_PLAN_ERROR = "AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which does not accept FORMAT=JSON. Use Show DuckDB's plan to see what DuckDB ran.";
+export const ALISQL_DUCKDB_PLAN_ERROR = "AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which accepts no FORMAT option. Use Show DuckDB's plan to see what DuckDB ran.";
 const PROFILE_NOTICE = "Run this to profile the query inside DuckDB. Running it executes the query.";
 export type OpenDuckdbSql = (sql: string, options: { from: string; notice: string; exact: boolean; database: string }) => void;
 
@@ -23,16 +24,34 @@ export function ShowDuckdbPlan({ target, onOpenSql, blocked = "" }: {
   const [unavailable, setUnavailable] = useState("");
   const [error, setError] = useState("");
   const [pendingReason, setPendingReason] = useState<{ key: string; anchor: HTMLButtonElement; reason: string } | null>(null);
+  // The shared privileges report answers for the place's connection only; a
+  // target on another connection keeps the preparation's own SUPER check.
+  const privileges = usePrivileges();
+  const report = target && privileges?.report && privileges.key === connectionKey(target.connection) ? privileges.report : null;
+  const gate = report ? privilegeResult(report.actions.duckdb_profile, report.account) : null;
+  const denied = gate && gate.available && gate.state === "denied" && gate.disabledReason ? gate : null;
+  const reason = blocked || (!target ? "Use the capture's connection and capture the plan again to profile it." : denied?.disabledReason || unavailable);
+  const grantSql = !blocked && target && denied ? denied.grantSql || null : null;
+  // What the button says now: a reason that opens after preparation settles
+  // shows a denial that arrived meanwhile, with its GRANT.
+  const shown = useRef({ denied: false, reason, grantSql });
+  shown.current = { denied: !!denied && reason === denied.disabledReason, reason, grantSql };
   useEffect(() => {
     setBusy(false); setUnavailable(""); setError(""); setPendingReason(null);
     return () => { request.current?.abort(); request.current = null; };
   }, [identity, blocked]);
+  // A fresh privileges report of the target's connection (a refresh, for
+  // example after a GRANT or REVOKE) supersedes an earlier refusal, even when
+  // its answer is unchanged; the next click prepares and checks again.
+  useEffect(() => { setUnavailable(""); }, [report]);
   useEffect(() => {
     if (!pendingReason || busy) return;
     setPendingReason(null);
-    if (pendingReason.key === latest.current) openWhyDisabled({ anchor: pendingReason.anchor, reason: pendingReason.reason });
+    if (pendingReason.key !== latest.current) return;
+    const now = shown.current;
+    openWhyDisabled(now.denied ? { anchor: pendingReason.anchor, reason: now.reason, grantSql: now.grantSql }
+      : { anchor: pendingReason.anchor, reason: pendingReason.reason });
   }, [pendingReason, busy]);
-  const reason = blocked || (!target ? "Use the capture's connection and capture the plan again to profile it." : unavailable);
   async function prepare(anchor: HTMLButtonElement) {
     if (!target || reason || request.current) return;
     const controller = new AbortController();
@@ -56,8 +75,9 @@ export function ShowDuckdbPlan({ target, onOpenSql, blocked = "" }: {
   }
   return <span className="duckdb-plan-action">
     <button type="button" className="button small" aria-busy={busy}
-      aria-disabled={!!reason || busy} data-why-reason={reason || undefined} title={reason || undefined}
-      onClick={event => { if (!busy) reason ? openWhyDisabled({ anchor: event.currentTarget, reason }) : void prepare(event.currentTarget); }}>
+      aria-disabled={!!reason || busy} data-why-reason={reason || undefined} data-why-grant={grantSql || undefined} title={reason || undefined}
+      data-privilege-action="duckdb_profile" data-privilege-state={gate?.state}
+      onClick={event => { if (!busy) reason ? openWhyDisabled({ anchor: event.currentTarget, reason, grantSql }) : void prepare(event.currentTarget); }}>
       {busy ? "Preparing…" : "Show DuckDB's plan"}
     </button>
     {error && <span role="alert">{error}</span>}

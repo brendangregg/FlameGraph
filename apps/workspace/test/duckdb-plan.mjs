@@ -3,14 +3,14 @@
 // Deliberately not run in the worker copy, which has no node_modules.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { open, pause } from './perf-harness.mjs';
+import { assertPrivilege, open, pause, privilegeAnswer } from './perf-harness.mjs';
 import { setEditorText, waitForEditorText } from './editor-helpers.mjs';
 
 const ok = body => ({ status: 200, body });
 const query = 'SELECT kind, count(*) FROM duck_lab.events GROUP BY kind';
 const statement = `SELECT run_in_duckdb('USE "duck_lab"; EXPLAIN (ANALYZE, FORMAT JSON) ${query}')`;
 const aliStatement = `CALL dbms_duckdb.query('USE duckdb.duck_lab; EXPLAIN (ANALYZE, FORMAT JSON) ${query}')`;
-const aliError = "AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which does not accept FORMAT=JSON. Use Show DuckDB's plan to see what DuckDB ran.";
+const aliError = "AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which accepts no FORMAT option. Use Show DuckDB's plan to see what DuckDB ran.";
 const raw = await fs.readFile(new URL('../../../test/mariadb-explain-join.json', import.meta.url), 'utf8');
 const profile = JSON.stringify({ latency: 0.001, cpu_time: 0.002, rows_returned: 1,
   children: [{ operator_name: 'TABLE_SCAN', operator_type: 'TABLE_SCAN', operator_timing: 0.002,
@@ -136,12 +136,26 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('Use an account with SUPER'));
   assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount, 'disabled click opens its reason without preparing again');
   await page.keyboard.press('Escape');
+  // A new privileges answer (a refresh after a GRANT) supersedes that refusal.
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('allowed', 'SUPER') });
+  await page.waitForFunction(() => document.querySelector('.duckdb-plan-notice button')?.getAttribute('aria-disabled') === 'false');
+  assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount, 'a privileges refresh prepares nothing by itself');
+  // The same answer again, from a fresh report, also clears a new refusal.
+  await h.button("Show DuckDB's plan", '.duckdb-plan-notice ');
+  await page.waitForSelector('.why-disabled:popover-open');
+  assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount + 1, 'the re-enabled button prepares again');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.duckdb-plan-notice button[aria-disabled=true]');
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('allowed', 'SUPER') });
+  await page.waitForFunction(() => document.querySelector('.duckdb-plan-notice button')?.getAttribute('aria-disabled') === 'false');
+  await h.setPrivileges({});
 
   // The previous popover mounted the real shared host. A new capture must
   // retain focus while preparing and open its first refusal after busy clears.
   await analyze();
   prepareDelay = 600;
   const anchor = '.duckdb-plan-notice button';
+  const beforeBusy = calls('live/duckdb-profile/prepare').length;
   await page.focus(anchor);
   await page.keyboard.press('Enter');
   await page.waitForSelector(`${anchor}[aria-busy=true]`);
@@ -150,9 +164,45 @@ try {
   await page.waitForSelector('.why-disabled:popover-open');
   assert.match(await h.text('.why-disabled:popover-open'), /Use an account with SUPER/);
   assert.equal(await page.$eval(anchor, el => el.getAttribute('popovertarget')), await page.$eval('.why-disabled:popover-open', el => el.id));
-  assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount + 1, 'busy click does not prepare again');
+  assert.equal(calls('live/duckdb-profile/prepare').length, beforeBusy + 1, 'busy click does not prepare again');
   await page.keyboard.press('Escape');
   prepareDelay = 0;
+
+  // A SUPER denial in the shared privileges report of the capture's own
+  // connection disables the button before any click: the reason and the
+  // advisory GRANT open without a preparation request. Allowed re-enables it.
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('denied', 'SUPER', {
+    reason: 'Needs SUPER; This account does not have it.', grant_sql: 'GRANT SUPER ON *.* TO `root`@`localhost`;' }) });
+  await analyze();
+  const gatedCount = calls('live/duckdb-profile/prepare').length;
+  await assertPrivilege(page, anchor, 'denied');
+  assert.match(await page.$eval(anchor, el => el.title), /Needs SUPER; This account does not have it\. Connected as root@localhost\./);
+  await h.button("Show DuckDB's plan", '.duckdb-plan-notice ');
+  await page.waitForSelector('.why-disabled:popover-open');
+  assert.match(await h.text('.why-disabled:popover-open'), /Needs SUPER/);
+  assert.match(await h.text('.why-disabled:popover-open'), /GRANT SUPER ON \*\.\* TO `root`@`localhost`;/);
+  assert.equal(calls('live/duckdb-profile/prepare').length, gatedCount, 'a known SUPER denial never prepares');
+  await page.keyboard.press('Escape');
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('allowed', 'SUPER') });
+  await page.waitForFunction(s => document.querySelector(s)?.getAttribute('aria-disabled') === 'false', {}, anchor);
+  assert.equal(await page.$eval(anchor, el => el.dataset.privilegeState), 'allowed');
+  assert.equal(calls('live/duckdb-profile/prepare').length, gatedCount, 're-enabling prepares nothing by itself');
+  await h.setPrivileges({});
+
+  // A denial that arrives while preparation runs: the reason that opens once
+  // it settles is that denial, with its GRANT, not the preparation's reason.
+  await analyze();
+  prepareDelay = 2000;
+  await h.button("Show DuckDB's plan", '.duckdb-plan-notice ');
+  await page.waitForSelector(`${anchor}[aria-busy=true]`);
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('denied', 'SUPER', {
+    reason: 'Needs SUPER; This account does not have it.', grant_sql: 'GRANT SUPER ON *.* TO `root`@`localhost`;' }) });
+  await page.waitForSelector('.why-disabled:popover-open', { timeout: 6000 });
+  assert.match(await h.text('.why-disabled:popover-open'), /Needs SUPER/);
+  assert.match(await h.text('.why-disabled:popover-open'), /GRANT SUPER ON \*\.\* TO `root`@`localhost`;/);
+  await page.keyboard.press('Escape');
+  prepareDelay = 0;
+  await h.setPrivileges({});
 
   // A new capture resets availability. Preparation opens exact text, runs nothing.
   nextCapture = { ...capture, duckdb: metadata };
