@@ -463,8 +463,10 @@ def _redact_setting(setting):
     # show it or fail the report. A missing name or alias is not malformed.
     malformed = ((name is not None and not isinstance(name, str))
                  or (alias is not None and not isinstance(alias, str)))
-    name = name if isinstance(name, str) else ""
-    alias = alias if isinstance(alias, str) else ""
+    # Option-file spellings: '-' and '_' are the same in a variable name, and
+    # surrounding spaces are not part of it.
+    name = name.strip().replace("-", "_") if isinstance(name, str) else ""
+    alias = alias.strip().replace("-", "_") if isinstance(alias, str) else ""
     if not (setting.get("sensitive") or malformed or (name and dbops.sensitive(name))
             or (alias and dbops.sensitive(alias))):
         return setting
@@ -2026,14 +2028,15 @@ def _redact_attribution(node):
 
 def _sanitize_report(report):
     out = dict(report)
-    if isinstance(out.get("findings"), list):
+    # A Python caller's tuples export as JSON arrays: sanitize them like lists.
+    if isinstance(out.get("findings"), (list, tuple)):
         cleaned = []
         for f in out["findings"]:
             if not isinstance(f, dict):
                 cleaned.append(f)
                 continue
             item = dict(f)
-            if isinstance(item.get("settings"), list):
+            if isinstance(item.get("settings"), (list, tuple)):
                 item["settings"] = [_redact_setting(s) for s in item["settings"]]
             extra_secret_names = _sensitive_setting_names(item.get("settings"))
             if isinstance(item.get("action"), dict):

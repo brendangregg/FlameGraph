@@ -166,6 +166,21 @@ class TestHostReport(unittest.TestCase):
                                                  "value": "O_DIRECT"})["value"], "O_DIRECT")
         self.assertEqual(report._redact_setting({"value": "O_DIRECT"})["value"], "O_DIRECT")
 
+    def test_option_file_spellings_and_tuple_settings_hide_secret_values(self):
+        for setting in ({"name": "wsrep-sst-auth", "value": "HyphenLeak99"},
+                        {"name": " wsrep_sst_auth ", "value": "HyphenLeak99"},
+                        {"name": "x", "alias": "WSREP-SST-AUTH", "value": "HyphenLeak99"}):
+            with self.subTest(setting=setting):
+                self.assertEqual(report._redact_setting(setting)["value"], "[redacted]")
+        result = _report({"family": {"diagnostics": [DIAGNOSTIC]}})
+        target = next(f for f in result["findings"] if f["id"] == "host.memory_pressure")
+        target["settings"] = ({"name": "wsrep_sst_auth", "value": "TupleLeak99"},
+                              {"name": 0, "value": "TupleLeak99"},
+                              {"name": "wsrep-sst-auth", "value": "TupleLeak99"})
+        result["findings"] = tuple(result["findings"])
+        for fmt in ("text", "markdown", "html", "digest", "json"):
+            self.assertNotIn("TupleLeak99", report.export(result, fmt), fmt)
+
     def test_saved_recording_with_malformed_setting_names_does_not_fail(self):
         diagnostic = dict(DIAGNOSTIC, key="fsync_latency",
                           settings=[{"name": ["x"], "value": "s3cret-value"},
