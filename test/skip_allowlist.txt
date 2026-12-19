@@ -41,5 +41,7 @@
 ^mysqlsh is not installed$
 # The live MySQL Shell session-marker test runs against MySQL servers only; the MariaDB class skips it (test_connector_integration).
 ^MySQL Shell is offered for MySQL servers only$
+# The process-group reaping check reads /proc, so it runs only on Linux (test_lifecycle).
+^reads /proc$
 # The private-folder letter-case check needs a case-insensitive volume (macOS default); Linux CI is case sensitive (test_file_picker).
 ^case-sensitive volume$
