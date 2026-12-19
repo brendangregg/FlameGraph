@@ -69,6 +69,36 @@ const clock = (iso: string | null | undefined) => {
   const t = iso ? Date.parse(iso) : NaN;
   return Number.isFinite(t) ? new Date(t).toLocaleTimeString() : "";
 };
+/** The sentence under a done recording about the SQL context. The context is
+ *  server-derived (remote_trace._context_compare): read every field as
+ *  optional and never throw on a missing or malformed one. */
+function contextNote(recording: Recording): { text: string; title?: string; link: boolean } {
+  const context = recording.context;
+  if (!context || typeof context !== "object") return { text: "", link: false };
+  if (context.state === "unavailable") {
+    const reason = typeof context.reason === "string" && context.reason ? context.reason : "SQL context could not be sampled.";
+    return { text: `No SQL context for this recording. ${reason}`, link: false };
+  }
+  const top = context.top && typeof context.top === "object" ? context.top : null;
+  // Rows are digests present in both samples; a zero delta is not a change.
+  const statements = Array.isArray(top?.statements)
+    ? top.statements.filter((s) => !!s && typeof s === "object" && (Number(s.count) > 0 || Number(s.total_ms) > 0)).length
+    : null;
+  const waits = context.waits && typeof context.waits === "object" ? context.waits : null;
+  const events = Array.isArray(waits?.window?.events) ? waits.window.events.length : null;
+  const from = clock(recording.started_at);
+  const to = clock(recording.finished_at);
+  const span = from && to ? ` (${from} to ${to})` : "";
+  const parts: string[] = [];
+  if (top?.state === "reset") parts.push("Top statements could not be compared because the server's counters were reset");
+  else if (top?.state === "unknown" || statements === null) parts.push("Top statements could not be compared because the two samples are not from the same running server");
+  else parts.push(`${statements} top ${statements === 1 ? "statement" : "statements"} changed`);
+  if (events !== null) parts.push(`${events} wait ${events === 1 ? "event" : "events"} changed`);
+  else parts.push("no wait events were compared");
+  const note = typeof top?.note === "string" ? top.note.slice(0, 300) : "";
+  return { text: `Over the same window${span}: ${parts.join("; ")}.`, title: note || undefined, link: true };
+}
+
 const optionLabel = (key: string) =>
   key === "seconds" ? "Seconds" : key === "acknowledge_overhead" ? "I accept the high overhead on this server"
     : key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -632,13 +662,15 @@ function RecordingsFor({ connection, disabled, onBack, hostReadiness, onOpenRemo
           {shown.state === "failed" && <p className="form-error" role="alert">{shown.reason || (shown.result && "error" in shown.result ? shown.result.error : "The recording failed.")}</p>}
           {shown.state === "cancelled" && <p className="hint">This recording was cancelled here, so it has no result.</p>}
           {!TERMINAL.includes(shown.state) && <p className="hint">{STATE_WORDS[shown.state]}. The result appears here when it ends.</p>}
-          {shown.state === "done" && shown.context && (
-            <p className="hint" data-recording-context>
-              Over the same window the server saw {shown.context.top_statements.length} top statements and {shown.context.waits.length} wait events
-              ({clock(shown.context.window.from)} to {clock(shown.context.window.to)}).{" "}
-              {onOpenView && <button type="button" className="text-button" onClick={() => onOpenView("top")}>Open Top statements</button>}
-            </p>
-          )}
+          {shown.state === "done" && shown.context && (() => {
+            const note = contextNote(shown);
+            return (
+              <p className="hint" data-recording-context title={note.title}>
+                {note.text}{" "}
+                {note.link && onOpenView && <button type="button" className="text-button" onClick={() => onOpenView("top")}>Open Top statements</button>}
+              </p>
+            );
+          })()}
           <div className="rec-card-foot">
             {shown.state === "done" && !shown.saved && (
               <button type="button" className="button" data-action="save-recording" onClick={() => void keep(shown)}>Keep this recording</button>

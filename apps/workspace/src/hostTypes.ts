@@ -231,10 +231,22 @@ export type Recording = {
   /** A plain sentence for a failed or cancelled recording. */
   reason?: string | null;
   result?: RecordingResult | null;
-  context?: {
-    top_statements: Record<string, unknown>[];
-    waits: Record<string, unknown>[];
-    window: { from: string; to: string };
+  finished_at?: string | null;
+  /** The SQL context sampled around a finished recording (remote_trace._context_compare),
+   *  or `{ state: "unavailable", reason }` when it could not be sampled. Server-derived:
+   *  every field may be missing or malformed. */
+  context?: RecordingContext | null;
+};
+
+export type RecordingContext = {
+  state?: "unavailable";
+  reason?: string;
+  top?: { state?: "partial" | "reset" | "unknown"; statements?: Record<string, unknown>[]; note?: string } | null;
+  /** A waits-1.0 report (myflames/waits.py), or null. */
+  waits?: {
+    available?: boolean;
+    unavailable?: string | null;
+    window?: { status?: string; events?: Record<string, unknown>[] } | null;
   } | null;
 };
 

@@ -257,6 +257,16 @@
         "apps/workspace/src/indexes.css": "eaf11f1730af8f299d2a0d52ae56feccdbbe9abba8bc2ec688604d44ca79c71e"
       }
     },
+    "host-recordings": {
+      "app_version": "3.7.2",
+      "file": "howto-host-recordings.gif",
+      "recorded_at": "2026-12-19T12:58:32Z",
+      "sources": {
+        "apps/workspace/src/Host.tsx": "eaf3e9494fc5e8f1a18dcee762f8511298fb9c8326798cf0d4276a4c382cecc5",
+        "apps/workspace/src/Recordings.tsx": "8e68e03829ea9c4e4bf46e8117f815ac2071cead599e186745cf06e0f09b4449",
+        "apps/workspace/src/hostTypes.ts": "1aefda9bd59ca01ac45578dcf90056412f6fe51e2d0902012735b1f1ffed2ce0"
+      }
+    },
     "import-connections": {
       "app_version": "3.7.1",
       "file": "howto-import-connections.gif",

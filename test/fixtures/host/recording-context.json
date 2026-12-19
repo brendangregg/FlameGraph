@@ -1,0 +1,175 @@
+{
+ "partial": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "partial",
+   "statements": [
+    {
+     "count": 40,
+     "digest": "d1",
+     "schema": "shop",
+     "total_ms": 120.5
+    },
+    {
+     "count": 0,
+     "digest": "d2",
+     "schema": "shop",
+     "total_ms": 0.0
+    }
+   ]
+  },
+  "waits": {
+   "available": true,
+   "coverage": null,
+   "elapsed_s": 30,
+   "enable_caveat": "The UPDATE takes effect at once, for existing and new instances, and lasts until the server restarts; the my.cnf line (under [mysqld]) keeps it after a restart. Waits already in progress when you turn it on are missed, and file I/O on files that were already open (such as InnoDB tablespaces) is recorded only after they are reopened. Synch instruments add overhead on busy servers, so enable them for an investigation and turn them off afterwards.",
+   "engine": "mysql",
+   "flavor": "mysql",
+   "interval": 30,
+   "notes": [
+    "Wait time is summed across all threads, background threads included, so it can exceed the wall-clock window. Table I/O includes the file I/O and internal lock waits inside each call, which are counted again under their own events, so the classes are never added up.",
+    "InnoDB asynchronous I/O (read-ahead, page cleaner writes) is timed only for submitting the request, so its latency is understated. Bytes are exact (see I/O).",
+    "Since server start covers 16 min 40 s of uptime; the longest single wait (max) is since start too, never per window."
+   ],
+   "performance_schema": true,
+   "restarted": false,
+   "schema_version": "waits-1.0",
+   "server_product": "MySQL",
+   "server_version": "8.4.3",
+   "since_start": {
+    "classes": [
+     {
+      "class": "wait/io/table",
+      "count": 60,
+      "events": 1,
+      "explain": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "label": "Table I/O",
+      "wait_ms": 9
+     },
+     {
+      "class": "wait/synch/mutex",
+      "count": 4,
+      "events": 1,
+      "explain": "Short-term internal locks that protect shared memory structures.",
+      "label": "Mutexes",
+      "wait_ms": 0.2
+     }
+    ],
+    "events": [
+     {
+      "avg_ms": 0.15,
+      "class": "wait/io/table",
+      "class_label": "Table I/O",
+      "count": 60,
+      "event": "wait/io/table/sql/handler",
+      "max_ms": 0,
+      "meaning": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "timed": true,
+      "wait_ms": 9
+     },
+     {
+      "avg_ms": 0.05,
+      "class": "wait/synch/mutex",
+      "class_label": "Mutexes",
+      "count": 4,
+      "event": "wait/synch/mutex/innodb/log_sys_mutex",
+      "max_ms": 0,
+      "meaning": "Short-term internal locks that protect shared memory structures.",
+      "timed": true,
+      "wait_ms": 0.2
+     }
+    ],
+    "more": 0,
+    "uptime_s": 1030
+   },
+   "started_at": "2026-12-18T18:01:00+00:00",
+   "taken_at": "2026-12-18T18:01:30+00:00",
+   "unavailable": null,
+   "uptime_s": 1000,
+   "window": {
+    "classes": [
+     {
+      "class": "wait/io/table",
+      "count": 50,
+      "events": 1,
+      "explain": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "label": "Table I/O",
+      "wait_ms": 8,
+      "wait_ms_per_s": 0.267
+     }
+    ],
+    "events": [
+     {
+      "avg_ms": 0.16,
+      "class": "wait/io/table",
+      "class_label": "Table I/O",
+      "count": 50,
+      "event": "wait/io/table/sql/handler",
+      "meaning": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "timed": true,
+      "wait_ms": 8,
+      "wait_ms_per_s": 0.267
+     }
+    ],
+    "more": 0,
+    "status": "ok",
+    "untimed": []
+   }
+  }
+ },
+ "reset": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "reset",
+   "statements": []
+  },
+  "waits": {
+   "available": true,
+   "coverage": null,
+   "elapsed_s": 30,
+   "enable_caveat": "The UPDATE takes effect at once, for existing and new instances, and lasts until the server restarts; the my.cnf line (under [mysqld]) keeps it after a restart. Waits already in progress when you turn it on are missed, and file I/O on files that were already open (such as InnoDB tablespaces) is recorded only after they are reopened. Synch instruments add overhead on busy servers, so enable them for an investigation and turn them off afterwards.",
+   "engine": "mysql",
+   "flavor": "mysql",
+   "interval": 30,
+   "notes": [
+    "Wait time is summed across all threads, background threads included, so it can exceed the wall-clock window. Table I/O includes the file I/O and internal lock waits inside each call, which are counted again under their own events, so the classes are never added up.",
+    "InnoDB asynchronous I/O (read-ahead, page cleaner writes) is timed only for submitting the request, so its latency is understated. Bytes are exact (see I/O).",
+    "Since server start covers 16 min 40 s of uptime; the longest single wait (max) is since start too, never per window."
+   ],
+   "performance_schema": true,
+   "restarted": false,
+   "schema_version": "waits-1.0",
+   "server_product": "MySQL",
+   "server_version": "8.4.3",
+   "since_start": {
+    "classes": [],
+    "events": [],
+    "more": 0,
+    "uptime_s": 1030
+   },
+   "started_at": "2026-12-18T18:01:00+00:00",
+   "taken_at": "2026-12-18T18:01:30+00:00",
+   "unavailable": null,
+   "uptime_s": 1000,
+   "window": {
+    "classes": [],
+    "events": [],
+    "more": 0,
+    "status": "ok",
+    "untimed": []
+   }
+  }
+ },
+ "unavailable": {
+  "reason": "SQL context could not be sampled.",
+  "state": "unavailable"
+ },
+ "unknown": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "unknown",
+   "statements": []
+  },
+  "waits": null
+ }
+}

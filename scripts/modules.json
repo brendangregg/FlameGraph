@@ -1117,6 +1117,7 @@
         "test/test_remote_trace_secfix6_out.py",
         "test/test_redaction_rr5.py",
         "test/test_remote_trace_rr6.py",
+        "test/test_remote_trace_context_shape.py",
         "test/test_remote_trace_secrr2.py",
         "test/test_report_host.py",
         "test/test_sftp_listdir_bounds.py",

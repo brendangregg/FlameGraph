@@ -4989,6 +4989,86 @@ GUIDES.push(
   }],
 );
 // ==== slot G11 end ====
+// ==== host-recordings guide ====
+// Workload > Host, Read host, then Recordings: a CPU profile with its review,
+// the flame graph and the SQL context note. Every endpoint is mocked; the
+// recording and its context are the committed contract fixtures (the context
+// is built by remote_trace._context_compare, test_remote_trace_context_shape.py).
+const hostReport = await load("host-report.json");
+const hostReadiness = await load("trace-readiness.json");
+const cpuRecording = await load("trace-recording-stacks.json");
+const recordingContexts = JSON.parse(await fs.readFile(path.join(root, "test/fixtures/host/recording-context.json"), "utf8"));
+const hostFamily = { family: "host", status: "ok", diagnostics: [], metrics: [] };
+let recordingProfile = "";
+const recordingsState = new Map();
+GUIDE_MOCKS.set("host-recordings", () => {
+  recordingsState.clear();
+  return {
+    "/api/remote/access/list": () => ok({ links: recordingProfile
+      ? [{ profile_id: recordingProfile, ssh_connection_id: "ssh-abc", unit: "mysql.service", state: "linked" }] : [] }),
+    "/api/remote/host": ok({ host: hostReport, family: hostFamily, readiness: hostReadiness }),
+    "/api/remote/trace/readiness": ok(hostReadiness),
+    "/api/remote/trace/plan": (body) => ok({
+      token: `tok-${body.catalog_id}`, catalog_id: body.catalog_id,
+      program: "profile:hz:99 /pid == 1234/ { @[ustack] = count(); }\ninterval:s:30 { exit(); }",
+      command: ["sudo", "-n", "--", "/usr/bin/bpftrace", "-f", "json", "-"],
+      duration_s: 30, kill_budget_s: 50, overhead: "low", expires_at: "2026-10-14T16:31:00Z" }),
+    "/api/remote/trace/run": (body) => {
+      const id = "rec-1";
+      recordingsState.set(id, { recording_id: id, catalog_id: body.token.replace(/^tok-/, ""), state: "running", started_at: cpuRecording.started_at, duration_s: 30 });
+      return ok({ recording_id: id, state: "running" });
+    },
+    "/api/remote/trace/get": (body) => ok(recordingsState.get(body.recording_id)),
+    "/api/remote/trace/list": () => ok({ recordings: [...recordingsState.values()] }),
+    "/api/remote/trace/save": (body) => ok({ recording_id: body.recording_id, saved: true }),
+  };
+});
+GUIDES.push(
+  ["host-recordings", ["apps/workspace/src/Host.tsx", "apps/workspace/src/Recordings.tsx", "apps/workspace/src/hostTypes.ts"], async (h, rec) => {
+    const { page } = h;
+    recordingProfile = h.seeded["Dev MySQL"];
+    const host = '.server-view[data-view="host"]';
+    const recordings = '.server-view[data-view="recordings"]';
+    await rec.caption("Workload > Host");
+    await h.workload();
+    await useDev(h, rec);
+    await h.view("host");
+    await page.waitForSelector(`${host} .view-empty button.primary`, { visible: true });
+    await rec.restart();
+    await rec.caption("");
+    await rec.hold(1800);
+    await rec.caption("Read host");
+    await page.click(`${host} .view-empty button.primary`);
+    await page.waitForSelector(`${host} .tile-grid`, { visible: true });
+    await rec.caption("");
+    await rec.hold(3000);
+    await rec.caption("open Recordings");
+    await page.waitForSelector(`${host} [data-action="open-recordings"]`);
+    await page.$eval(`${host} [data-action="open-recordings"]`, (b) => b.scrollIntoView({ block: "center" }));
+    await rec.hold(1200);
+    await page.click(`${host} [data-action="open-recordings"]`);
+    await page.waitForSelector(`${recordings} .rec-card[data-catalog="cpu_profile"]`, { visible: true });
+    await rec.caption("");
+    await rec.hold(2200);
+    await rec.caption("CPU profile: Record");
+    await page.click(`${recordings} button[data-action="record"][data-catalog="cpu_profile"]`);
+    await page.waitForSelector("dialog.recording-confirm[open]", { visible: true });
+    await rec.caption("");
+    await rec.hold(3200);
+    await rec.caption("Start recording");
+    await clickText(page, "dialog.recording-confirm button", "Start recording");
+    await page.waitForSelector(`${recordings} .rec-active[data-state="running"]`, { visible: true });
+    await rec.hold(2000);
+    recordingsState.set("rec-1", { ...cpuRecording, recording_id: "rec-1", catalog_id: "cpu_profile", context: recordingContexts.partial });
+    await page.waitForSelector(`${recordings} .rec-chart svg.mfc-flame g[data-node-id]`, { visible: true, timeout: 15000 });
+    await rec.caption("Done: where mysqld spends CPU");
+    await rec.hold(3000);
+    await page.$eval(`${recordings} [data-recording-context]`, (e) => e.scrollIntoView({ block: "center" }));
+    await rec.caption("The same window in Top statements and Waits");
+    await rec.hold(3600);
+  }],
+);
+// ==== host-recordings guide end ====
 
 // ---- driver -------------------------------------------------------------------
 // The manifest (howto-manifest.json in the output folder) records which
