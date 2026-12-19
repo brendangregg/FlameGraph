@@ -83,7 +83,7 @@ Use this when a MariaDB query reads DuckDB tables and you want the plan DuckDB r
 Use this when **Explain** on AliSQL (with `duckdb_mode` on) fails on a query that reads DuckDB tables and you want DuckDB's plan. The connection must not be **Read-only**, and its account needs `SUPER`.
 
 1. Open **Query editor**, choose the AliSQL connection, pick the database in **Database** and type the query.
-2. Click **Explain**. AliSQL sends the `EXPLAIN` to DuckDB, which accepts no `FORMAT` option, so the **Messages** tab explains this and offers **Show DuckDB's plan**. **Server details** under it keeps the server's own error.
+2. Click **Explain**. AliSQL sends the `EXPLAIN` to DuckDB, which does not accept MySQL's `FORMAT=` syntax, so the **Messages** tab explains this and offers **Show DuckDB's plan**. **Server details** under it keeps the server's own error.
 3. Click **Show DuckDB's plan**. The exact `CALL dbms_duckdb.query(...)` statement opens in a new Query editor tab, selected and not run. Read it: running it executes the query inside DuckDB.
 4. Click **Run selection**, then **Run statement** in the confirmation (myflames treats this statement as risky).
 5. Click **Open as plan** above the result. DuckDB's profile opens in **Plans**, and **How to read it** explains the CPU time widths.
