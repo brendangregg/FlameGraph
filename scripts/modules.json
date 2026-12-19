@@ -1100,6 +1100,7 @@
         "test/test_host_rv3g.py",
         "test/test_host_rv4.py",
         "test/test_remote_trace.py",
+        "test/test_remote_trace_join.py",
         "test/test_remote_trace_env.py",
         "test/test_remote_trace_secfix.py",
         "test/test_remote_trace_secfix2.py",
@@ -1128,7 +1129,8 @@
       ],
       "suites": [
         "host-fold.mjs",
-        "host-recordings.mjs"
+        "host-recordings.mjs",
+        "host-refresh-all.mjs"
       ]
     },
     "indexes": {

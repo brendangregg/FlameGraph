@@ -17,12 +17,27 @@ from unittest import mock
 
 import myflames
 from myflames import galera_host, remote_actions, remote_service, remote_trace, sftp, sftp_api, ssh_connections
-from test_remote_service_actions import RemoteActionsHarness, _fake_ssh_pubkey_line, _show_block
+from test_remote_service_actions import RemoteActionsHarness, _FakeSqlConn, _fake_ssh_pubkey_line, _show_block
 
 
 class TraceHarness(RemoteActionsHarness):
     def setUp(self):
         super().setUp()
+        original_query_rows = _FakeSqlConn.query_rows
+
+        def query_rows(conn, sql):
+            # Optional thread context uses the same SQL transport as proof.
+            # Older fixtures have no P_S rows; exercise the explicit fallback.
+            if sql == ('SELECT THREAD_OS_ID, NAME, TYPE, PROCESSLIST_ID FROM performance_schema.threads '
+                       'WHERE THREAD_OS_ID IS NOT NULL LIMIT 4096'):
+                return []
+            if sql == 'SELECT @@performance_schema':
+                return [['0']]
+            return original_query_rows(conn, sql)
+
+        patch = mock.patch.object(_FakeSqlConn, 'query_rows', query_rows)
+        patch.start()
+        self.addCleanup(patch.stop)
         os.environ.pop('MYFLAMES_VAULT_PASSPHRASE', None)
         self.proc_pid, self.proc_start = 104, 333
         self.remote = types.SimpleNamespace(read_pseudo=self.read_pseudo, read_small=self.read_small)

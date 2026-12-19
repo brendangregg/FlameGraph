@@ -1,0 +1,111 @@
+{
+  "description": "Synthetic MariaDB 10.11-shaped rows: every Linux comm is mariadbd.",
+  "pid": 104,
+  "sql_rows": [
+    [
+      "104",
+      "thread/sql/main",
+      "BACKGROUND",
+      "NULL"
+    ],
+    [
+      "105",
+      "thread/sql/one_connection",
+      "FOREGROUND",
+      "7"
+    ],
+    [
+      "106",
+      "thread/innodb/ib_tpool_worker",
+      "BACKGROUND",
+      "NULL"
+    ],
+    [
+      "107",
+      "thread/vendor/worker",
+      "BACKGROUND",
+      "NULL"
+    ]
+  ],
+  "output": "{\"type\": \"map\", \"data\": {\"@calls\": {\"105,mariadbd,0\": 3, \"106,mariadbd,0\": 4, \"107,mariadbd,0\": 2}}}\n{\"type\": \"map\", \"data\": {\"@total_us\": {\"105,mariadbd,0\": 300, \"106,mariadbd,0\": 400, \"107,mariadbd,0\": 200}}}",
+  "samples": [
+    {
+      "schema": "host-sample-1.0",
+      "pid": 104,
+      "t": 10,
+      "threads": {
+        "104": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 10,
+          "vol": 10,
+          "invol": 10,
+          "majflt": 0
+        },
+        "105": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 10,
+          "vol": 10,
+          "invol": 10,
+          "majflt": 0
+        },
+        "106": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 10,
+          "vol": 10,
+          "invol": 10,
+          "majflt": 0
+        },
+        "107": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 10,
+          "vol": 10,
+          "invol": 10,
+          "majflt": 0
+        }
+      }
+    },
+    {
+      "schema": "host-sample-1.0",
+      "pid": 104,
+      "t": 15,
+      "threads": {
+        "104": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 20,
+          "vol": 20,
+          "invol": 20,
+          "majflt": 0
+        },
+        "105": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 20,
+          "vol": 20,
+          "invol": 20,
+          "majflt": 0
+        },
+        "106": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 20,
+          "vol": 20,
+          "invol": 20,
+          "majflt": 0
+        },
+        "107": {
+          "name": "mariadbd",
+          "starttime": 333,
+          "ticks": 20,
+          "vol": 20,
+          "invol": 20,
+          "majflt": 0
+        }
+      }
+    }
+  ]
+}

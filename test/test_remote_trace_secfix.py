@@ -236,7 +236,7 @@ class RemoteTraceSecfixTests(TraceHarness):
             'install_command': 'apt install bpftrace # %s %s' % (SSH_SECRET, SQL_SECRET),
             'root_login': False,
         }
-        self.metrics.compare.side_effect = lambda a, b: copy.deepcopy(tainted_host)
+        self.metrics.compare.side_effect = lambda a, b, **kwargs: copy.deepcopy(tainted_host)
         self.rules.host_family.side_effect = lambda rep, sql: copy.deepcopy(tainted_family)
 
         for open_session in (True, False):

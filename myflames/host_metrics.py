@@ -72,6 +72,8 @@ import re
 import struct
 import time
 
+from . import ebpf_catalog
+
 SCHEMA = 'host-1.0'
 SAMPLE_SCHEMA = 'host-sample-1.0'
 DEFAULT_INTERVAL = 10.0
@@ -1051,7 +1053,7 @@ def _section(first, second, key):
     return (a, b) if a is not None and b is not None else (None, None)
 
 
-def compare(first, second):
+def compare(first, second, threads=None, thread_note=None):
     """Build the host-1.0 report from two samples of the same process."""
     for sample in (first, second):
         if not isinstance(sample, dict) or sample.get('schema') != SAMPLE_SCHEMA:
@@ -1100,8 +1102,11 @@ def compare(first, second):
         'unreadable': unreadable,
         'notes': notes,
     }
-    threads, by_name = _threads(first, second, seconds, restarted)
-    report['threads'], report['threads_by_name'] = threads, by_name
+    thread_rows, by_name = _threads(first, second, seconds, restarted, threads)
+    report['threads'], report['threads_by_name'] = thread_rows, by_name
+    report['thread_kinds_note'] = thread_note
+    if thread_note:
+        notes.append(thread_note)
     report['disks'] = _disks(first, second, seconds, notes)
     if report['network']['namespace'] == 'other':
         for key in ('net.core.somaxconn', 'net.ipv4.tcp_keepalive_time'):
@@ -1263,19 +1268,24 @@ def _network(first, second, seconds, notes):
             'listen': {'port': listen['port'], 'queue': listen['queue'], 'backlog_limit': None}}
 
 
-def _threads(first, second, seconds, restarted):
+def _threads(first, second, seconds, restarted, threads=None):
     a, b = first.get('threads') or {}, second.get('threads') or {}
     if restarted:
         return [], []
     rows, groups = [], {}
     for tid, now in b.items():
         before = a.get(tid)
-        group = groups.setdefault(now['name'], {'name': now['name'], 'threads': 0,
+        stable = (before is not None and before['name'] == now['name']
+                  and before.get('starttime') is not None and now.get('starttime') is not None
+                  and before['starttime'] == now['starttime'])
+        # Only join a TID observed throughout this window. Preserve the raw
+        # comm on individual rows and keep comm grouping for unmatched IDs.
+        name = (ebpf_catalog.thread_kind(now['name'], tid, threads)
+                if stable and threads and str(tid) in threads else now['name'])
+        group = groups.setdefault(name, {'name': name, 'threads': 0,
                                                  'measured': 0, 'cpu_pct': None})
         group['threads'] += 1
-        if (before is None or before['name'] != now['name']
-                or before.get('starttime') is None or now.get('starttime') is None
-                or before.get('starttime') != now.get('starttime')):
+        if not stable:
             continue
         stat_path = '/proc/%d/task/%s/stat' % (second['pid'], tid)
         thread_seconds = _fxm2_elapsed(first, second, stat_path, seconds)
@@ -1287,7 +1297,7 @@ def _threads(first, second, seconds, restarted):
             group['measured'] += 1
         status_path = '/proc/%d/task/%s/status' % (second['pid'], tid)
         status_seconds = _fxm2_elapsed(first, second, status_path, seconds)
-        rows.append({'tid': int(tid), 'name': now['name'], 'cpu_pct': cpu,
+        rows.append({'tid': int(tid), 'name': now['name'], 'kind': name, 'cpu_pct': cpu,
                      'voluntary_switches_per_s': _rate(before['vol'], now['vol'], status_seconds),
                      'involuntary_switches_per_s': _rate(before['invol'], now['invol'], status_seconds),
                      'major_faults': _delta(before['majflt'], now['majflt'])})

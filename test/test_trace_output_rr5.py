@@ -153,6 +153,8 @@ class TraceOutputMemoryTests(TraceHarness):
             ebpf_catalog.parse('off_cpu', offcpu_bytes.decode('utf-8'), '0.26.0', arch=None, hide=()),
             (),
         )
+        expected['thread_kinds_note'] = 'Thread kinds come from OS thread names only: Performance Schema is off.'
+        expected.setdefault('notes', []).append(expected['thread_kinds_note'])
         with mock.patch.object(remote_trace, '_utf8_exceeds', wraps=remote_trace._utf8_exceeds) as checked:
             ended, peak, calls = self._run_trace_payload(offcpu_bytes, use_real_catalog=True)
         self.assertEqual(ended['state'], 'done', ended)

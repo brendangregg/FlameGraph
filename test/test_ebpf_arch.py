@@ -143,7 +143,8 @@ class TestArchPlanAndSyscallsParse(TraceHarness):
         p_x86 = self.planned(catalog_id='syscalls', options={'seconds': 5, 'acknowledge_overhead': True})
         r_x86 = self.finish(self.start(p_x86))
         self.assertEqual(r_x86['result']['rows'][0]['syscall'], 'fsync')
-        self.assertNotIn('notes', r_x86['result'])
+        self.assertEqual(r_x86['result']['notes'], [
+            'Thread kinds come from OS thread names only: Performance Schema is off.'])
 
         self.ebpf['arch'] = 'aarch64'
         p_arm = self.planned(catalog_id='syscalls', options={'seconds': 5, 'acknowledge_overhead': True})

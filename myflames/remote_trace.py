@@ -228,6 +228,54 @@ def _sql_pid(conn):
     return None
 
 
+def _thread_snapshot(conn, pid):
+    """One bounded, window-local P_S snapshot on the already proved SQL route.
+
+    Never retain this map in the proof cache: OS IDs can be reused. Matching
+    the main thread is required even when a pid-file proof was sufficient
+    to authorize the host read (containers may expose another PID namespace).
+    """
+    prefix = 'Thread kinds come from OS thread names only: '
+    # Column names and main-thread NAME: ../mysql-server/storage/perfschema/
+    # table_threads.cc:54-70; ../mariadb-server/storage/perfschema/table_threads.cc:50-65.
+    # Both return SQL NULL for background PROCESSLIST_ID: MariaDB:225-230,
+    # MySQL:369-374. Connector.query_rows represents SQL NULL as the string "NULL".
+    try:
+        rows = conn.query_rows(
+            'SELECT THREAD_OS_ID, NAME, TYPE, PROCESSLIST_ID FROM performance_schema.threads '
+            'WHERE THREAD_OS_ID IS NOT NULL LIMIT 4096')[:4096]
+        if not rows:
+            # Read-only global switch: ../mysql-server/sql/sys_vars.cc:570-574;
+            # ../mariadb-server/sql/sys_vars.cc:89-92. An empty table alone does
+            # not prove that instrumentation is disabled.
+            enabled = conn.query_rows('SELECT @@performance_schema')
+            if enabled and enabled[0] and str(enabled[0][0]).upper() in ('0', 'OFF'):
+                return {'threads': {}, 'note': prefix + 'Performance Schema is off.'}
+        indexed, main = {}, []
+        for row in rows:
+            if len(row) != 4:
+                continue
+            tid = remote_service._positive_pid(row[0])
+            if row[1] == 'thread/sql/main':
+                main.append(tid)
+            if tid is not None:
+                indexed[str(tid)] = {'NAME': row[1], 'TYPE': row[2],
+                                     'PROCESSLIST_ID': None if str(row[3]).upper() in ('NULL', '0')
+                                     else row[3]}
+        if not main:
+            return {'threads': {}, 'note': prefix + 'Performance Schema main thread is unavailable; '
+                    'the PID namespace cannot be verified.'}
+        if main != [pid]:
+            return {'threads': {}, 'note': prefix + 'PID namespace differs from the proved mysqld PID.'}
+        note = ('Performance Schema thread kinds are limited to 4096 rows; '
+                'unmatched threads use OS thread names.') if len(rows) == 4096 else None
+        return {'threads': indexed, 'note': note}
+    except (ValueError, ConnectorError):
+        # Do not expose server errors or make optional labels affect proof or
+        # recording authorization. Cancellation still propagates to the caller.
+        return {'threads': {}, 'note': prefix + 'Performance Schema read failed.'}
+
+
 def _pid(conn, remote, sql=None):
     pid = _sql_pid(conn)
     if pid:
@@ -694,9 +742,13 @@ def host(payload, workspace):
                 _current(workspace, target)
                 if _start_time(remote, pid) != start_time:
                     _refuse('The database process restarted during the reading. Read host again.', 'pid_changed')
+                # Bracket the SQL map with proc snapshots. Matching thread
+                # start times then exclude IDs reused around this read.
+                thread_snapshot = _thread_snapshot(conn, pid)
                 second = host_metrics.take_sample(remote, pid, paths=paths)
             sql_second = health.take_sample(conn)
-        report = host_metrics.compare(first, second)
+        report = host_metrics.compare(first, second, threads=thread_snapshot['threads'],
+                                      thread_note=thread_snapshot['note'])
         report['ebpf'] = ready['ebpf']
         sql = {'variables': variables, 'status': sql_second['status'],
                'status_rates': _status_rates(sql_first, sql_second)}
@@ -1063,6 +1115,8 @@ def _execute(workspace, job, audit):
             def context_sample(which):
                 try:
                     with read_cancel.scope(event):
+                        if which == 'second' and 'threads' not in context_samples:
+                            context_samples['threads'] = _thread_snapshot(conn, details['pid'])
                         context_samples[which] = _context_sample(conn)
                 except (ValueError, ConnectorError, read_cancel.CancelledRead):
                     pass  # Missing optional context never changes trace authorization.
@@ -1113,6 +1167,15 @@ def _execute(workspace, job, audit):
             display_output = result.get('output') or ''
             raw_output = galera_host.parse_text(result)
             del result
+            # The timer takes the map at the window's end, before potentially
+            # slow symbol resolution. Join it before parsing so both parse
+            # paths see that same map. Early exit samples here instead.
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+            if not event.is_set() and 'threads' not in context_samples:
+                context_sample('second')
+            thread_snapshot = context_samples.get('threads') or {'threads': {}, 'note': None}
             # Successful transport exit is conclusive even if parsing fails.
             # An SSH error without bpftrace output remains uncertain.
             confirmed_exit = (outcome == 'ok'
@@ -1137,6 +1200,7 @@ def _execute(workspace, job, audit):
                     del display_output
                     detail = ebpf_catalog.parse(details['catalog_id'], raw_output,
                                                 details['version'],
+                                                threads=thread_snapshot['threads'],
                                                 arch=details.get('arch'),
                                                 hide=known)
                     del raw_output
@@ -1147,19 +1211,18 @@ def _execute(workspace, job, audit):
                 del display_output
                 parsed = ebpf_catalog.parse(details['catalog_id'], raw_output,
                                             details['version'],
+                                            threads=thread_snapshot['threads'],
                                             arch=details.get('arch'),
                                             hide=known)
                 del raw_output
+                parsed['thread_kinds_note'] = thread_snapshot['note']
+                if thread_snapshot['note']:
+                    parsed.setdefault('notes', []).append(thread_snapshot['note'])
                 parsed = _safe_result(parsed, known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
                 if state == 'done':
                     confirmed_exit = True
-            # Join before leaving the SQL context. Cancel propagates to any
-            # in-flight SQL client via read_cancel, including the timer thread.
-            if timer is not None:
-                timer.cancel()
-                timer.join()
             context = {'state': 'unavailable', 'reason': 'SQL context could not be sampled.'}
             if 'first' in context_samples and state == 'done':
                 if 'second' not in context_samples:
