@@ -11,7 +11,6 @@ Execution machinery (spawn guard, transport trust, pinned host-key reading,
 in-process run lock and unknown-outcome exception) is imported directly from
 cluster_recovery rather than copied.
 """
-import bisect
 import copy
 import datetime
 import hashlib
@@ -236,8 +235,42 @@ def _secret_forms(secrets_to_hide):
     return tuple(sorted(variants, key=len, reverse=True))
 
 
-_MARKER_RE = re.compile(re.escape(dbops.REDACTED))
 _REPLACE_ROUNDS = 8
+
+
+def _inside_marker(value, start, end):
+    """True when value[start:end] lies wholly inside one [redacted] marker
+    (the marker cannot overlap itself, so a bounded find decides it)."""
+    size = len(dbops.REDACTED)
+    return end - start <= size and value.find(dbops.REDACTED, max(0, end - size), start + size) != -1
+
+
+def _replace_round(pattern, value, keep_inside):
+    """One replacement round: (new value, whether anything changed)."""
+    marker = dbops.REDACTED
+    if not keep_inside:
+        replaced = pattern.sub(marker, value)
+        return replaced, replaced != value
+    pieces = []
+    copied = 0
+    at = 0
+    while True:
+        match = pattern.search(value, at)
+        if match is None:
+            break
+        start, end = match.span()
+        if _inside_marker(value, start, end):
+            # Kept, and the scan resumes one character later, so a longer
+            # secret that starts inside the marker and runs past it is found.
+            at = start + 1
+            continue
+        pieces.append(value[copied:start])
+        pieces.append(marker)
+        copied = at = end
+    if not pieces:
+        return value, False
+    pieces.append(value[copied:])
+    return ''.join(pieces), True
 
 
 def _replace_outside_markers(variants, value):
@@ -245,34 +278,25 @@ def _replace_outside_markers(variants, value):
 
     *variants* are longest first, so one alternation takes the longest
     spelling at each position and never rescans its own replacement. A match
-    that lies wholly inside an existing [redacted] marker is kept: a secret
-    that is part of the marker (e, act) must not rewrite it, and redacting
-    shown text again must not make it grow. A marker next to host text can
-    spell a secret (d]x before x), so the pass repeats until nothing changes;
-    past the bound the whole value is hidden.
+    that lies wholly inside an existing [redacted] marker is kept (only a
+    spelling that is part of the marker, such as e or act, can be): it must
+    not rewrite the marker, and redacting shown text again must not make it
+    grow. A marker next to host text can spell a secret (d]x before x), so
+    the round repeats until nothing changes; past the bound the whole value
+    is hidden.
     """
     if not variants or not value:
         return value
-    marker = dbops.REDACTED
     for _ in range(_REPLACE_ROUNDS):
         present = [variant for variant in variants if variant in value]
         if not present:
             return value
-        spans = [m.span() for m in _MARKER_RE.finditer(value)] if marker in value else []
-        starts = [start for start, _end in spans]
-        changed = []
-
-        def replace(match, spans=spans, starts=starts, changed=changed):
-            start, end = match.span()
-            at = bisect.bisect_right(starts, start) - 1
-            if at >= 0 and end <= spans[at][1]:
-                return match.group(0)
-            changed.append(True)
-            return marker
-        value = re.compile('|'.join(re.escape(variant) for variant in present)).sub(replace, value)
+        pattern = re.compile('|'.join(re.escape(variant) for variant in present))
+        keep_inside = dbops.REDACTED in value and any(variant in dbops.REDACTED for variant in present)
+        value, changed = _replace_round(pattern, value, keep_inside)
         if not changed:
             return value
-    return marker
+    return dbops.REDACTED
 
 
 def _redact_with_variants(text, variants, truncated=False):

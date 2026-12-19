@@ -1,6 +1,8 @@
 """RR6 abuse-case tests: the re-review of the pid-file refresh, readiness
-facts and one-pass redaction (findings 1, 3, 4, 6 and 7), and the RR7
-re-review of that fix (findings 1 to 4)."""
+facts and one-pass redaction (findings 1, 3, 4, 6 and 7), the RR7 re-review
+of that fix (findings 1 to 4) and the RR8 re-review of the RR7 fix
+(findings 1 to 3)."""
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -211,6 +213,72 @@ class RR7AuditVersionTests(TraceHarness):
         for text in _strings(records):
             self.assertNotIn(self.secret, text)
         self.assertEqual(records[0]['target']['version'], '[redacted]')
+
+
+class RR8RedactionUnitTests(unittest.TestCase):
+    def test_finding1_a_kept_match_inside_a_marker_cannot_hide_an_overlapping_secret(self):
+        # 'acted' lies wholly inside the marker and is kept; 'ted]x' starts
+        # inside that same stretch and runs past the marker.
+        text = 'x [redacted]x y'
+        for out in (remote_actions._redact_text(text, 'acted', 'ted]x'),
+                    remote_actions._compile_redactor('acted', 'ted]x')(text),
+                    remote_service._safe(text, 'acted', 'ted]x')):
+            self.assertNotIn('ted]x', out)
+            self.assertIn('[redacted]', out)
+
+    def test_finding2_backslash_escaped_control_characters_are_secret_spellings(self):
+        cases = (('ab\ncd', 'ab\\ncd'), ('ab\r\ncd', 'ab\\r\\ncd'), ('ab\0cd', 'ab\\0cd'),
+                 ('ab\x1acd', 'ab\\Zcd'), ("a'b\ncd", "a\\'b\\ncd"), ('ab\tcd', 'ab\\tcd'))
+        for secret, spelled in cases:
+            with self.subTest(secret=secret):
+                self.assertIn(spelled, dbops.secret_variants(secret))
+                for out in (dbops.redact('warn %s end' % spelled, secret),
+                            remote_actions._redact_text('warn %s end' % spelled, secret)):
+                    self.assertEqual(out, 'warn [redacted] end')
+
+    def test_finding3_marker_heavy_text_uses_bounded_memory(self):
+        text = '[redacted]' * (400 * 1024)  # 4 MiB of markers
+        tracemalloc.start()
+        try:
+            out = remote_actions._replace_outside_markers(remote_actions._secret_forms(('e',)), text)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(out, text)
+        # The RR7 helper kept a span and a start for every marker (about 1 GiB
+        # for 32 MiB); the bounded find keeps nothing per marker.
+        self.assertLess(peak, len(text) // 4)
+        mixed = '[redacted] e\n' * (64 * 1024)
+        tracemalloc.start()
+        try:
+            out = remote_actions._replace_outside_markers(remote_actions._secret_forms(('e',)), mixed)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(out, '[redacted] [redacted]\n' * (64 * 1024))
+        self.assertLess(peak, 8 * len(mixed))
+
+
+class RR8EscapedControlRecordingTests(TraceHarness):
+    _configure = test_redaction_rr5.RedactionRR5EndToEndTests._configure
+    _run_real = test_redaction_rr5.RedactionRR5EndToEndTests._run_real
+
+    def test_finding2_escaped_newline_is_hidden_in_notes_saved_files_and_audit(self):
+        secret = 'Rr8Head\nRr8Tail'
+        self._configure('ssh-rr8-secret', secret)
+        raw = (_stack_map(('104,mysqld,\n\t0x10 work (/app/bin)\n,', 3))
+               + '\nWARNING: value Rr8Head\\nRr8Tail was quoted\n')
+        done = self._run_real(_galera_style_result(raw, 'ssh-rr8-secret', outcome='ok'))
+        self.assertEqual(done['state'], 'done', done)
+        saved = remote_trace.save({'recording_id': done['recording_id']}, self.workspace)
+        failed = self._run_real(_galera_style_result(
+            'ERROR: failed Rr8Head\\nRr8Tail\n', 'ssh-rr8-secret', outcome='error', exit_code=1,
+            reason='The host command exited with status 1.'))
+        self.assertEqual(failed['state'], 'failed', failed)
+        for blob in (done, saved, failed, self.store.audit_records()):
+            for text in _strings(blob):
+                self.assertNotIn('Rr8Head', text)
+                self.assertNotIn('Rr8Tail', text)
 
 
 if __name__ == '__main__':

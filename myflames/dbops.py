@@ -6862,6 +6862,14 @@ def secret_variants(password):
                          form.replace('"', '""'),
                          form.replace("\\", "\\\\").replace('"', '\\"'),
                          form.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"')))
+        if any(char in form for char in "\0\n\r\t\x1a"):
+            # Escaped control characters: the client's escape set
+            # (mysql-server mysys/escape_string.cc escape_string_for_mysql:
+            # NUL, LF, CR, backslash, both quotes, Ctrl-Z as \Z) and the
+            # C-style spelling host diagnostics print (\0, \n, \r, \t).
+            escaped = form.replace("\\", "\\\\").replace("\0", "\\0").replace("\n", "\\n").replace("\r", "\\r")
+            variants.update((escaped.replace("\x1a", "\\Z").replace("'", "\\'").replace('"', '\\"'),
+                             escaped.replace("\t", "\\t")))
     return variants
 
 
