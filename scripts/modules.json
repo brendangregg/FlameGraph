@@ -960,6 +960,7 @@
         "test/test_remote_proof_binding.py",
         "test/test_remote_verify_ack.py",
         "test/test_sftp.py",
+        "test/test_sftp_api_security.py",
         "test/test_sftp_jobs.py",
         "test/test_sftp_listdir_bounds.py",
         "test/test_sftp_pseudo.py",

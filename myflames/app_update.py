@@ -78,7 +78,25 @@ def detect_system_target():
     return platform, machine
 
 
-def match_asset_for_platform(assets, platform, machine):
+def _in_release(asset, tag):
+    """Whether *asset* is served from this checked release's download path."""
+    if tag is None:
+        return True
+    url = asset.get("browser_download_url")
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        expected = urllib.parse.urlsplit(GITHUB_RELEASES_URL)
+        path = urllib.parse.unquote(parsed.path)
+    except ValueError:
+        return False
+    return (parsed.scheme == expected.scheme and parsed.hostname == expected.hostname
+            and parsed.port == expected.port and not parsed.username and not parsed.password
+            and path == "%s/download/%s/%s" % (expected.path, tag, asset.get("name")))
+
+
+def match_asset_for_platform(assets, platform, machine, tag=None):
     if not isinstance(assets, list):
         return None
     if platform == "darwin":
@@ -110,6 +128,8 @@ def match_asset_for_platform(assets, platform, machine):
         for asset in assets:
             if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
                 continue
+            if not _in_release(asset, tag):
+                continue
             name = asset["name"].lower()
             if named(name, systems) and named(name, architectures) and name.endswith(extension):
                 return asset
@@ -133,25 +153,17 @@ def _valid_update_name(name, version, platform):
 def _update_asset(assets, platform, machine, version, tag=None):
     """The release file the desktop app installs: named for this version and
     platform, and (with *tag*) served from this release's own download path."""
-    def in_release(asset):
-        if tag is None:
-            return True
-        url = asset.get("browser_download_url")
-        try:
-            path = urllib.parse.unquote(urllib.parse.urlsplit(url).path) if isinstance(url, str) else ""
-        except ValueError:
-            return False
-        return path == "%s/download/%s/%s" % (urllib.parse.urlsplit(GITHUB_RELEASES_URL).path, tag, asset.get("name"))
     candidates = [asset for asset in assets if isinstance(asset, dict)
-                  and _valid_update_name(asset.get("name"), version, platform) and in_release(asset)] if isinstance(assets, list) else []
-    return match_asset_for_platform(candidates, platform, machine)
+                  and _valid_update_name(asset.get("name"), version, platform)
+                  and _in_release(asset, tag)] if isinstance(assets, list) else []
+    return match_asset_for_platform(candidates, platform, machine, tag=tag)
 
 
-def _checksum_url(assets, asset):
+def _checksum_url(assets, asset, tag=None):
     if asset and isinstance(assets, list):
         name = asset["name"] + ".sha256"
         for candidate in assets:
-            if isinstance(candidate, dict) and candidate.get("name") == name:
+            if isinstance(candidate, dict) and candidate.get("name") == name and _in_release(candidate, tag):
                 url = candidate.get("browser_download_url")
                 return url if isinstance(url, str) else None
     return None
@@ -273,11 +285,12 @@ def check_for_updates(force=False):
             exc.close()
         return _failed_result(_failure_reason(exc))
 
-    tag_name = tag.strip().lstrip("v")
+    checked_tag = tag.strip()
+    tag_name = checked_tag.lstrip("v")
     is_newer = is_newer_version(tag_name, __version__)
     plat, mach = detect_system_target()
-    matched = match_asset_for_platform(data.get("assets", []), plat, mach)
-    update = _update_asset(data.get("assets"), plat, mach, tag_name, tag.strip())
+    matched = match_asset_for_platform(data.get("assets", []), plat, mach, tag=checked_tag)
+    update = _update_asset(data.get("assets"), plat, mach, tag_name, checked_tag)
 
     def text(key):
         value = data.get(key)
@@ -301,11 +314,11 @@ def check_for_updates(force=False):
         "asset_name": matched.get("name") if matched else None,
         "asset_url": matched.get("browser_download_url") if matched else None,
         "asset_size": matched.get("size") if matched else None,
-        "asset_checksum_url": _checksum_url(data.get("assets"), matched),
+        "asset_checksum_url": _checksum_url(data.get("assets"), matched, checked_tag),
         "update_asset_name": update.get("name") if update else None,
         "update_asset_url": update.get("browser_download_url") if update else None,
         "update_asset_size": update.get("size") if update else None,
-        "update_checksum_url": _checksum_url(data.get("assets"), update),
+        "update_checksum_url": _checksum_url(data.get("assets"), update, checked_tag),
         "checked_at": _utc_now(),
     }
 

@@ -61,6 +61,77 @@ _WINDOWS_ACL_LOCK = threading.Lock()
 _PRIVATE_FOLDERS_LOCK = threading.Lock()
 _PRIVATE_FOLDERS = []
 
+PRIVATE_DIRS_ENV = 'MYFLAMES_PRIVATE_DIRS'
+PRIVATE_PATH_REFUSAL = 'This path is private to myflames and cannot be opened here.'
+
+
+class PrivatePathError(ValueError):
+    """A user-supplied path targets or encloses a myflames-private folder."""
+
+
+def _is_valid_absolute_path(value):
+    if not isinstance(value, str) or not value or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return False
+    if '..' in value.replace('\\', '/').split('/'):
+        return False
+    if os.name == 'nt':
+        # Require a drive-letter or UNC path; reject drive-relative (\foo, C:foo)
+        # and device paths (\\?\, \\.\).
+        if value[:4].replace('/', '\\') in ('\\\\?\\', '\\\\.\\'):
+            return False
+        drive, tail = os.path.splitdrive(value)
+        return bool(drive and tail and tail[0] in ('\\', '/'))
+    return os.path.isabs(value)
+
+
+def _valid_private_dir(value):
+    """Resolved absolute non-root path for a private directory, or None."""
+    if not _is_valid_absolute_path(value):
+        return None
+    resolved = os.path.realpath(value)
+    # Never lock out a filesystem root (/, C:\, \\server\share\).
+    if os.path.dirname(resolved) == resolved:
+        return None
+    return resolved
+
+
+def _env_private_folders():
+    """Resolved desktop-private roots passed through environment variables."""
+    found = []
+
+    def add(value):
+        resolved = _valid_private_dir(value)
+        if resolved and resolved not in found:
+            found.append(resolved)
+
+    raw = os.environ.get(PRIVATE_DIRS_ENV)
+    if isinstance(raw, str) and raw:
+        if raw.lstrip().startswith('['):
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                for entry in parsed:
+                    add(entry)
+        else:
+            for entry in raw.split(os.pathsep):
+                add(entry)
+    for var in ('MYFLAMES_UPDATES_DIR', 'MYFLAMES_TOOLS_DIR'):
+        add(os.environ.get(var))
+    groups_file = os.environ.get('MYFLAMES_TOOL_GROUPS_FILE')
+    if _is_valid_absolute_path(groups_file):
+        add(os.path.dirname(groups_file))
+    return found
+
+
+def _norm_compare(path):
+    """Normalize a resolved path for spelling comparisons across platforms."""
+    normalized = os.path.normcase(path)
+    if sys.platform == 'darwin':
+        normalized = normalized.lower()
+    return normalized
+
 
 def register_private_folder(folder):
     """Remember a folder the workspace's typed-path file readers must never
@@ -73,33 +144,63 @@ def register_private_folder(folder):
 
 
 def private_folders():
-    """Resolved paths of the vault folder and every registered workspace
-    store folder."""
+    """Resolved paths of the vault folder, every registered workspace store
+    folder, and every desktop-private directory."""
     with _PRIVATE_FOLDERS_LOCK:
         folders = list(_PRIVATE_FOLDERS)
     vault = os.path.realpath(str(Vault().directory))
     if vault not in folders:
         folders.append(vault)
+    for folder in _env_private_folders():
+        if folder not in folders:
+            folders.append(folder)
     return folders
 
 
+def private_folder_identities():
+    """lstat results for every currently existing private folder."""
+    identities = []
+    for folder in private_folders():
+        try:
+            identities.append(os.lstat(folder))
+        except OSError:
+            continue
+    return identities
+
+
+def check_public_stat(info, identities=None):
+    """Refuse a stat result whose (st_dev, st_ino) matches any private folder."""
+    if info is None:
+        return
+    if identities is None:
+        identities = private_folder_identities()
+    if any(os.path.samestat(info, folder) for folder in identities):
+        raise PrivatePathError(PRIVATE_PATH_REFUSAL)
+
+
+def check_public_fd(fd, identities=None):
+    """Refuse an open file or directory descriptor matching any private folder."""
+    check_public_stat(os.fstat(fd), identities=identities)
+
+
 def check_public_path(resolved):
-    """Refuse a resolved path that is, or lies inside, the vault folder or a
-    workspace store folder (ValueError). The message names no file.
+    """Refuse a resolved path that is, or lies inside, the vault folder, a
+    workspace store folder, or a desktop-private directory (PrivatePathError).
+    The message names no file.
 
     Spellings alone cannot decide this: macOS volumes are usually case
     insensitive, so ~/.MYFLAMES/vault.key names the private file although
     no string comparison matches. The path and each of its ancestors are
     therefore also compared by file identity (device and inode; both sides
     are already resolved, so lstat gives the same identity)."""
-    refusal = 'This path is private to myflames and cannot be opened here.'
     real = os.path.realpath(str(resolved))
-    candidate = os.path.normcase(real)
+    candidate = _norm_compare(real)
     identities = []
     for folder in private_folders():
-        spelled = os.path.normcase(folder)
-        if candidate == spelled or candidate.startswith(spelled + os.sep):
-            raise ValueError(refusal)
+        spelled = _norm_compare(folder)
+        prefix = spelled if spelled.endswith(os.sep) else spelled + os.sep
+        if candidate == spelled or candidate.startswith(prefix):
+            raise PrivatePathError(PRIVATE_PATH_REFUSAL)
         try:
             identities.append(os.lstat(folder))
         except OSError:
@@ -113,11 +214,51 @@ def check_public_path(resolved):
         except OSError:
             info = None
         if info is not None and any(os.path.samestat(info, folder) for folder in identities):
-            raise ValueError(refusal)
+            raise PrivatePathError(PRIVATE_PATH_REFUSAL)
         parent = os.path.dirname(path)
         if parent == path:
             return
         path = parent
+
+
+def check_not_private_ancestor(path):
+    """Refuse a path that is a private folder, lies inside one, or is an
+    ancestor of any private folder (PrivatePathError).
+
+    Checks both spelling and (st_dev, st_ino) against every existing ancestor
+    of every private folder, so renaming a parent such as ~/.config or
+    ~/.local/share (or a case-variant alias on macOS) is refused."""
+    check_public_path(path)
+    raw = str(path)
+    try:
+        info = os.lstat(raw)
+    except OSError:
+        info = None
+    if info is not None and stat.S_ISLNK(info.st_mode):
+        parent = os.path.realpath(os.path.dirname(raw))
+        candidate = os.path.join(parent, os.path.basename(raw))
+    else:
+        candidate = os.path.realpath(raw)
+    candidate_cmp = _norm_compare(candidate)
+    prefix = candidate_cmp if candidate_cmp.endswith(os.sep) else candidate_cmp + os.sep
+    for folder in private_folders():
+        folder_cmp = _norm_compare(folder)
+        if folder_cmp == candidate_cmp or folder_cmp.startswith(prefix):
+            raise PrivatePathError(PRIVATE_PATH_REFUSAL)
+        if info is None or stat.S_ISLNK(info.st_mode):
+            continue
+        ancestor = folder
+        while True:
+            try:
+                anc_info = os.lstat(ancestor)
+            except OSError:
+                anc_info = None
+            if anc_info is not None and os.path.samestat(info, anc_info):
+                raise PrivatePathError(PRIVATE_PATH_REFUSAL)
+            parent = os.path.dirname(ancestor)
+            if parent == ancestor:
+                break
+            ancestor = parent
 
 
 class _VaultLock(object):

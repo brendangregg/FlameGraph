@@ -194,6 +194,73 @@ class FilePickerTest(unittest.TestCase):
             with self.subTest(path=spelling), self.assertRaisesRegex(ValueError, expected):
                 file_picker.check_save_destination(spelling)
 
+    def test_desktop_private_roots_refused_by_check_file_csv_preview_slowlog_and_save(self):
+        """Security abuse case (#1): live runtime option files, askpass files,
+        tool-groups, updates, tools and chromium profile under desktop private
+        roots must be refused while normal folders such as ~/Downloads stay usable."""
+        import json
+        from myflames import csv_import_api, slowlog
+        data_dir = os.path.join(self.home.name, '.config', 'myflames-desktop')
+        machine_dir = os.path.join(self.home.name, '.local', 'share', 'myflames-desktop')
+        runtime_dir = os.path.join(machine_dir, 'runtime')
+        temp_dir = os.path.join(runtime_dir, 'temp-12345678-1234-1234-1234-123456789abc')
+        ssh_dir = os.path.join(temp_dir, 'myflames-ssh-1')
+        updates_dir = os.path.join(machine_dir, 'updates')
+        tools_dir = os.path.join(machine_dir, 'tools')
+        chromium_dir = os.path.join(data_dir, 'chromium')
+        downloads_dir = os.path.join(self.home.name, 'Downloads')
+        for directory in (ssh_dir, updates_dir, tools_dir, chromium_dir, downloads_dir):
+            os.makedirs(directory)
+        option_file = os.path.join(temp_dir, 'myflames-secret.cnf')
+        askpass_file = os.path.join(ssh_dir, 'askpass')
+        groups_file = os.path.join(runtime_dir, 'tool-groups-1.json')
+        cookies_file = os.path.join(chromium_dir, 'Cookies')
+        public_csv = os.path.join(downloads_dir, 'orders.csv')
+        for target, body in (
+            (option_file, '[client]\npassword="db-secret-value"\n'),
+            (askpass_file, '#!/bin/sh\necho ssh-secret-value\n'),
+            (groups_file, '{"schema_version":"tool-groups-1.0","groups":[]}\n'),
+            (cookies_file, 'sqlite-cookie-data\n'),
+            (public_csv, 'id,name\n1,ok\n'),
+        ):
+            with open(target, 'w') as handle:
+                handle.write(body)
+        env = {
+            'MYFLAMES_PRIVATE_DIRS': json.dumps([data_dir, machine_dir, runtime_dir, temp_dir]),
+            'MYFLAMES_UPDATES_DIR': updates_dir,
+            'MYFLAMES_TOOLS_DIR': tools_dir,
+            'MYFLAMES_TOOL_GROUPS_FILE': groups_file,
+        }
+        with mock.patch.dict(os.environ, env):
+            for secret_file in (option_file, askpass_file, groups_file, cookies_file):
+                with self.subTest(secret_file=secret_file):
+                    with self.assertRaisesRegex(ValueError, 'private to myflames') as caught:
+                        file_picker.check_file(secret_file)
+                    self.assertNotIn('myflames-secret', str(caught.exception))
+                    self.assertNotIn('askpass', str(caught.exception))
+                    with self.assertRaisesRegex(ValueError, 'private to myflames'):
+                        slowlog.check_path(secret_file)
+            # CSV preview endpoint path (/api/import/csv/open-path) must refuse the runtime option file.
+            class _Workspace(object):
+                pass
+            workspace = _Workspace()
+            with self.assertRaisesRegex(ValueError, 'private to myflames'):
+                csv_import_api.response('/api/import/csv/open-path', {'path': option_file}, workspace, lambda c: c)
+            # Save destination inside updates or runtime must be refused.
+            for dest in (os.path.join(updates_dir, 'staged.sql'), os.path.join(runtime_dir, 'out.sql')):
+                with self.subTest(dest=dest), self.assertRaisesRegex(ValueError, 'private to myflames'):
+                    file_picker.check_save_destination(dest)
+            # Normal ~/Downloads files remain accepted for reading, CSV preview and saving.
+            self.assertEqual(file_picker.check_file(public_csv), os.path.realpath(public_csv))
+            opened = csv_import_api.response('/api/import/csv/open-path', {'path': public_csv}, workspace, lambda c: c)
+            self.assertIn('file_id', opened)
+            inspected = csv_import_api.response(
+                '/api/import/csv/inspect', {'file_id': opened['file_id']}, workspace, lambda c: c)
+            self.assertIn('columns', inspected)
+            save_path, _parent_id, _explicit = file_picker.check_save_destination(
+                os.path.join(downloads_dir, 'export.sql'))
+            self.assertEqual(save_path, os.path.join(os.path.realpath(downloads_dir), 'export.sql'))
+
     def test_open_registered_file(self):
         identity = file_picker.file_identity(self.path)
         with file_picker.open_registered_file(self.path, identity) as handle:

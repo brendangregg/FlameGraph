@@ -161,7 +161,7 @@ function localDrivePath(value) {
   return typeof value === 'string' && /^[A-Za-z]:[\\/]/.test(value) && path.win32.isAbsolute(value)
     && !/[\u0000-\u001f\u007f]/.test(value);
 }
-function backendEnvironment(dataDirectory, inherited = process.env, platform = process.platform, fileSystem = fs, resources = null) {
+function backendEnvironment(dataDirectory, inherited = process.env, platform = process.platform, fileSystem = fs, resources = null, privateDirectories = null) {
   const env = {};
   // Preserve tool discovery and OS necessities, never inherited MySQL defaults,
   // Python injection paths, profile overrides or vault secrets.
@@ -239,6 +239,49 @@ function backendEnvironment(dataDirectory, inherited = process.env, platform = p
   if (platform !== 'win32' && inherited.SSH_AUTH_SOCK && paths.isAbsolute(inherited.SSH_AUTH_SOCK)) {
     env.MYFLAMES_SSH_AUTH_SOCK = inherited.SSH_AUTH_SOCK;
   }
+  // Desktop-private roots the workspace's typed-path file readers and writers
+  // must refuse (secret_store.private_folders). Built here only, never copied
+  // from inherited: dataDirectory (backend-home/.myflames, chromium),
+  // machineDirectory (updates, tools, runtime), runtime, and this launch's temp.
+  const isPrivateRoot = value => {
+    if (typeof value !== 'string' || !value || /[\u0000-\u001f\u007f]/.test(value)) return false;
+    if (platform === 'win32') {
+      if (!localDrivePath(value) && !/^\\\\[^\\/]+[\\/][^\\/]+/.test(value)) return false;
+      if (value.split(/[\\/]+/).includes('..')) return false;
+    } else {
+      if (!path.posix.isAbsolute(value) || value.split('/').includes('..')) return false;
+    }
+    const normalized = paths.normalize(value);
+    return paths.dirname(normalized) !== normalized;
+  };
+  const extraObject = privateDirectories && typeof privateDirectories === 'object' && !Array.isArray(privateDirectories)
+    ? privateDirectories : null;
+  const machineRoot = extraObject && isPrivateRoot(extraObject.machineDirectory)
+    ? extraObject.machineDirectory : (isPrivateRoot(dataDirectory) ? dataDirectory : null);
+  const runtimeRoot = machineRoot ? paths.join(machineRoot, 'runtime') : null;
+  const candidates = [dataDirectory];
+  if (Array.isArray(privateDirectories)) {
+    candidates.push(...privateDirectories);
+    if (runtimeRoot) candidates.push(runtimeRoot);
+  } else if (extraObject) {
+    candidates.push(extraObject.machineDirectory);
+    if (runtimeRoot) candidates.push(runtimeRoot);
+    candidates.push(extraObject.runtimeDirectory, extraObject.tempDirectory);
+  } else if (runtimeRoot) {
+    candidates.push(runtimeRoot);
+  }
+  const seenPrivate = new Set();
+  const privateRoots = [];
+  for (const candidate of candidates) {
+    if (!isPrivateRoot(candidate)) continue;
+    const key = platform === 'win32'
+      ? paths.normalize(candidate).toLowerCase().replace(/[\\/]+$/, '')
+      : paths.normalize(candidate).replace(/\/+$/, '');
+    if (seenPrivate.has(key)) continue;
+    seenPrivate.add(key);
+    privateRoots.push(candidate);
+  }
+  if (privateRoots.length) env.MYFLAMES_PRIVATE_DIRS = JSON.stringify(privateRoots);
   env.MYFLAMES_SECRET_BACKEND = 'vault';
   env.PYTHONUNBUFFERED = '1';
   env.PYTHONNOUSERSITE = '1';

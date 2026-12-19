@@ -129,6 +129,8 @@ class _LocalDirectory(object):
         self.fd = None
         if not (os.name == 'posix' and hasattr(os, 'O_NOFOLLOW') and os.open in os.supports_dir_fd):
             raise ValueError('Safe local file transfer is unavailable on this platform.')
+        secret_store.check_public_path(self.path)
+        identities = secret_store.private_folder_identities()
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open('/', flags)
         try:
@@ -141,6 +143,7 @@ class _LocalDirectory(object):
                     raise ValueError('The local folder must exist and no path component may be a symbolic link.') from None
                 os.close(fd)
                 fd = following
+                secret_store.check_public_stat(os.fstat(fd), identities=identities)
             self.fd = fd
         except BaseException:
             os.close(fd)
@@ -322,7 +325,10 @@ class SftpJobManager(object):
                         fd, info = parent.open_read(name)
                     except OSError:
                         raise ValueError('The local source cannot be opened without following symbolic links.') from None
-                os.close(fd)
+                try:
+                    secret_store.check_public_stat(os.fstat(fd))
+                finally:
+                    os.close(fd)
             normalized.append(path)
         self._targets(normalized, directory)
         return self._start('upload', opener, label, normalized, directory, on_exists)
@@ -435,15 +441,20 @@ class SftpJobManager(object):
         self._check_cancel(job)
         is_directory = False
         try:
+            secret_store.check_public_stat(os.fstat(parent_fd))
             _target_name(name)
             info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             if stat.S_ISLNK(info.st_mode):
                 self._add(job, source, target, state='skipped', error='Symbolic link not transferred.', nonfile=True)
-            elif stat.S_ISDIR(info.st_mode):
+                return
+            secret_store.check_public_path(source)
+            secret_store.check_public_stat(info)
+            if stat.S_ISDIR(info.st_mode):
                 is_directory = True
                 self._depth(job, depth)
                 fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
                 try:
+                    secret_store.check_public_stat(os.fstat(fd))
                     self._directory(job, target)
                     for child in sorted(os.listdir(fd)):
                         self._scan_local(job, session, fd, child, os.path.join(source, child),
@@ -454,6 +465,8 @@ class SftpJobManager(object):
                 self._add(job, source, target, info.st_size)
             else:
                 self._add(job, source, target, state='skipped', error='Not a regular file.', nonfile=True)
+        except secret_store.PrivatePathError as exc:
+            self._add(job, source, target, state='skipped', error=str(exc), nonfile=True)
         except Exception as exc:
             self._scan_error(job, session, source, target, exc, nonfile=is_directory)
 
@@ -461,6 +474,7 @@ class SftpJobManager(object):
         self._check_cancel(job)
         is_directory = False
         try:
+            secret_store.check_public_path(target)
             if info is None:
                 info = session.lstat(source)
             mode = info.get('mode')
@@ -495,6 +509,8 @@ class SftpJobManager(object):
                 self._add(job, source, target, size)
             else:
                 self._add(job, source, target, state='skipped', error='Not a regular file.', nonfile=True)
+        except secret_store.PrivatePathError as exc:
+            self._add(job, source, target, state='failed', error=str(exc), nonfile=True)
         except Exception as exc:
             self._scan_error(job, session, source, target, exc, nonfile=is_directory)
 
@@ -575,17 +591,33 @@ class SftpJobManager(object):
                     elif info.get('mode') is None or not stat.S_ISDIR(info['mode']):
                         raise ValueError('The destination folder is not a folder.')
                 else:
+                    secret_store.check_public_path(target)
                     with _LocalDirectory(os.path.dirname(target)) as parent:
                         name = _target_name(os.path.basename(target))
+                        existing = parent.info(name)
+                        if existing is not None:
+                            secret_store.check_public_stat(existing)
+                        created = False
                         try:
                             # The user's umask decides, as for a folder made in the Finder.
                             os.mkdir(name, 0o777, dir_fd=parent.fd)
+                            created = True
                         except FileExistsError:
                             pass
                         try:
                             fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent.fd)
                         except OSError:
                             raise ValueError('The destination folder is not a folder or is a symbolic link.') from None
+                        try:
+                            secret_store.check_public_stat(os.fstat(fd))
+                        except BaseException:
+                            os.close(fd)
+                            if created:
+                                try:
+                                    os.rmdir(name, dir_fd=parent.fd)
+                                except OSError:
+                                    pass
+                            raise
                         os.close(fd)
             except Exception as exc:
                 if isinstance(exc, SftpCancelled) or self._session_failure(session, exc):
@@ -693,11 +725,15 @@ class SftpJobManager(object):
         return False
 
     def _upload(self, job, item, session):
+        secret_store.check_public_path(item['source'])
         with _LocalDirectory(os.path.dirname(item['source'])) as parent:
             name = _target_name(os.path.basename(item['source']))
             _target_name(posixpath.basename(item['target']))
             fd, info = parent.open_read(name)
             try:
+                secret_store.check_public_stat(info)
+                secret_store.check_public_stat(os.fstat(parent.fd))
+                secret_store.check_public_path(item['source'])
                 with self._lock:
                     job.public['bytes_total'] += info.st_size - item['bytes']
                     item['bytes'] = info.st_size
@@ -722,8 +758,14 @@ class SftpJobManager(object):
         name = _target_name(os.path.basename(item['target']))
         part = _target_name(name + '.myflames-part')
         overwrite = job.public['on_exists'] == 'overwrite'
+        secret_store.check_public_path(item['target'])
         with _LocalDirectory(os.path.dirname(item['target'])) as parent:
-            if self._exists(job, item, parent.info(name)):
+            secret_store.check_public_path(os.path.join(parent.path, name))
+            secret_store.check_public_path(os.path.join(parent.path, part))
+            previous = parent.info(name)
+            if previous is not None:
+                secret_store.check_public_stat(previous)
+            if self._exists(job, item, previous):
                 return
             parent.check_final(name, overwrite)
             fd = os.open(part, os.O_WRONLY | os.O_EXCL | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=parent.fd)
@@ -738,6 +780,11 @@ class SftpJobManager(object):
                 if current is None or (current.st_dev, current.st_ino) != (written.st_dev, written.st_ino):
                     raise ValueError('The download staging file changed during transfer.')
                 parent.check_final(name, overwrite)
+                secret_store.check_public_stat(os.fstat(parent.fd))
+                secret_store.check_public_path(item['target'])
+                existing = parent.info(name)
+                if existing is not None:
+                    secret_store.check_public_stat(existing)
                 self._check_cancel(job)
                 if overwrite:
                     os.replace(part, name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
