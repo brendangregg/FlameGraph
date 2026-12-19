@@ -1846,9 +1846,21 @@ class DocsSyncWorkflowTest(unittest.TestCase):
         self.assertIn("v >= (3, 7, 3)", branch)
         for name, option in (("linux-install-evidence.json", "--linux-evidence"),
                              ("linux-signing-evidence.json", "--linux-signing-evidence"),
-                             ("linux-signing-evidence.json.asc", "--linux-signing-evidence-sig")):
+                             ("linux-signing-evidence.json.asc", "--linux-signing-evidence-sig"),
+                             ("linux-verify-signed-evidence.json", "--linux-verify-signed-evidence")):
             self.assertIn("--pattern " + name, branch)
             self.assertIn(f'{option} "$RUNNER_TEMP/evidence/{name}"', branch)
+        # Every Linux evidence file the release check requires is downloaded and passed.
+        spec = importlib.util.spec_from_file_location("cra_docs_sync", REPO / "scripts/check_release_assets.py")
+        cra = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(REPO / "scripts"))
+        try:
+            spec.loader.exec_module(cra)
+        finally:
+            sys.path.remove(str(REPO / "scripts"))
+        for name in (cra.LINUX_INSTALL_EVIDENCE, cra.LINUX_SIGNING_EVIDENCE, cra.LINUX_SIGNING_EVIDENCE_SIG,
+                     cra.LINUX_VERIFY_SIGNED_EVIDENCE):
+            self.assertIn("--pattern " + name, branch)
         code = re.search(r"if python3 -I -c '([^']+)'", branch)[1]
         for version in ("3.7.3", "3.7.3-rc.1", "3.7.3+build1", "4.0.0"):
             result = subprocess.run([sys.executable, "-c", code, version], capture_output=True, timeout=10)

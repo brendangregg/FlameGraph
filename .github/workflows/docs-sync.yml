@@ -159,12 +159,14 @@ jobs:
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
               --pattern windows-install-evidence.json --pattern linux-install-evidence.json \
               --pattern linux-signing-evidence.json --pattern linux-signing-evidence.json.asc \
+              --pattern linux-verify-signed-evidence.json \
               --dir "$RUNNER_TEMP/evidence"
             python3 scripts/check_release_assets.py "$VERSION" "$RUNNER_TEMP/release.json" \
               --evidence "$RUNNER_TEMP/evidence/windows-install-evidence.json" --commit "$commit" \
               --linux-evidence "$RUNNER_TEMP/evidence/linux-install-evidence.json" \
               --linux-signing-evidence "$RUNNER_TEMP/evidence/linux-signing-evidence.json" \
-              --linux-signing-evidence-sig "$RUNNER_TEMP/evidence/linux-signing-evidence.json.asc"
+              --linux-signing-evidence-sig "$RUNNER_TEMP/evidence/linux-signing-evidence.json.asc" \
+              --linux-verify-signed-evidence "$RUNNER_TEMP/evidence/linux-verify-signed-evidence.json"
           elif python3 -I -c 'import re, sys; v=tuple(int(p) for p in re.split(r"[-+]", sys.argv[1], maxsplit=1)[0].split(".")); sys.exit(0 if v >= (3, 7, 0) else 1)' "$VERSION"; then
             commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
