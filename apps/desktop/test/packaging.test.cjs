@@ -193,9 +193,9 @@ test('Linux desktop identity matches Electron and uses the existing PNG icon', (
 });
 
 test('Linux recommends native tools and preserves default dependencies and sandbox installer hooks', () => {
-  assert.deepEqual(config.deb.recommends, ['libsecret-tools', 'zenity']);
+  assert.deepEqual(config.deb.recommends, ['zenity']);
   // FPM 1.17 supports arbitrary RPM tags, not --rpm-recommends.
-  assert.deepEqual(config.rpm.fpm, ['--rpm-tag', 'Recommends: libsecret, zenity', '--directories', '/opt/myflames']);
+  assert.deepEqual(config.rpm.fpm, ['--rpm-tag', 'Recommends: zenity', '--directories', '/opt/myflames']);
   for (const options of [config, config.linux, config.deb, config.rpm, config.appImage]) {
     assert.equal(options.afterInstall, undefined, 'retain the default SUID and AppArmor installation');
     assert.equal(options.appArmorProfile, undefined);

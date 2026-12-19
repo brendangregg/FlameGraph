@@ -1,7 +1,8 @@
 import { useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useFocusScope } from "./kit";
-import { actionLabel, privilegeResult, usePrivileges } from "./privileges";
+import { privilegeResult, usePrivileges } from "./privileges";
+import { actionLabel } from "./privilegeLabels";
 
 /**
  * Account and privileges of the connection in use: the account a new session

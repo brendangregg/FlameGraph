@@ -18,18 +18,17 @@ import {
   FactStrip,
   Fields,
   InspectorSection,
-  MetricTile,
   Pill,
   PrerequisiteGate,
   Segmented,
   SummaryLine,
-  TileGrid,
   ViewLayout,
   ViewStatus,
   type Column,
   type InspectorContent,
   type Selection,
 } from "./kit";
+import { MetricTile, TileGrid } from "./tiles";
 
 const SOURCES: Record<string, string> = {
   performance_schema: "Performance Schema",

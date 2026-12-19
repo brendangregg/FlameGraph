@@ -447,6 +447,7 @@ def api_local_reveal(path):
     path = _local(path)
     trimmed = _trim_separators(path)
     resolved = os.path.join(_local_realpath(os.path.dirname(trimmed)), os.path.basename(trimmed))
+    secret_store.check_public_path(resolved)
     if not os.path.lexists(resolved):
         raise ValueError('There is nothing at this path on this computer any more.')
     try:
@@ -459,6 +460,8 @@ def api_local_reveal(path):
 
 def api_local_rename(source, target):
     source, target = _local_target(source), _local_target(target)
+    secret_store.check_not_private_ancestor(source)
+    secret_store.check_not_private_ancestor(target)
     try:
         os.lstat(source)
         _absent(target)

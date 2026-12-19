@@ -2013,6 +2013,165 @@ try {
   for (const entry of heldStatus.splice(0)) answerHeld(entry, { status: "idle", session: session(), run: stoppedMulti });
   await idle();
 
+  // Window status bar shrink priority: at 720 px with AliSQL 8.0.44, the safety
+  // lead, engine label and connection state stay whole while lower-priority
+  // facts yield; at 1440 px every fact shows whole.
+  await newTab();
+  const statusTab = await tabIdNow();
+  const statusRunsBefore = calls("/api/editor/run").length;
+  mock.run.push({
+    status: "complete",
+    session: session({
+      tab_id: statusTab,
+      connection: { profile_id: A, name: "A", host: "127.0.0.1", port: 3306, user: "a", type: "production", read_only: false },
+      server_version: "8.0.44-alisql",
+      server_product: "AliSQL",
+    }),
+    run: run([statement(0, "SELECT 1", 0)], [rows(0, ["1"], [["1"]])]),
+  });
+  await setText("SELECT 1");
+  await select(0);
+  await chord("Enter");
+  await ran(statusRunsBefore + 1);
+  await idle();
+  await page.waitForFunction(() => document.querySelector('.window-statusbar [data-status="engine"]')?.textContent === "AliSQL 8.0.44");
+
+  const measureStatusBar = () => page.evaluate(() => {
+    const bar = document.querySelector(".window-statusbar");
+    const facts = [...bar.querySelectorAll(".window-statusbar-facts > *")].map((el) => {
+      const style = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return {
+        status: el.dataset.status || null,
+        text: el.textContent,
+        title: el.getAttribute("title"),
+        display: style.display,
+        dropped: el.classList.contains("is-dropped"),
+        visible: style.display !== "none" && !el.classList.contains("is-dropped") && r.width > 0 && r.height > 0,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        truncated: el.scrollWidth > el.clientWidth + 1,
+        right: r.right,
+      };
+    });
+    const barRect = bar.getBoundingClientRect();
+    return {
+      innerWidth: window.innerWidth,
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      barRight: barRect.right,
+      barScrollWidth: bar.scrollWidth,
+      barClientWidth: bar.clientWidth,
+      barTitle: bar.getAttribute("title"),
+      facts,
+    };
+  });
+
+  for (const width of [1440, 720]) {
+    await page.setViewport({ width, height: width === 1440 ? 900 : 600 });
+    await pause(150);
+    const report = await measureStatusBar();
+    assert.equal(report.docOverflow, false, `no document horizontal overflow at ${width}px`);
+    assert.ok(report.barRight <= report.innerWidth + 1, `status bar stays inside viewport at ${width}px`);
+    assert.ok(report.barScrollWidth <= report.barClientWidth + 1, `status bar does not overflow internally at ${width}px`);
+    const byStatus = Object.fromEntries(report.facts.map((f) => [f.status, f]));
+    assert.equal(byStatus.engine?.text, "AliSQL 8.0.44");
+    assert.equal(byStatus.engine?.visible, true, `engine label visible at ${width}px`);
+    assert.equal(byStatus.engine?.truncated, false, `engine label not truncated at ${width}px (scrollWidth=${byStatus.engine?.scrollWidth}, clientWidth=${byStatus.engine?.clientWidth})`);
+    assert.equal(byStatus.safety?.visible, true, `safety lead visible at ${width}px`);
+    assert.equal(byStatus.safety?.truncated, false, `safety lead not truncated at ${width}px`);
+    assert.equal(byStatus.connection?.visible, true, `connection state visible at ${width}px`);
+    assert.equal(byStatus.connection?.truncated, false, `connection state not truncated at ${width}px`);
+    if (width === 1440) {
+      for (const key of ["safety", "engine", "connection", "session", "last-run"]) {
+        assert.equal(byStatus[key]?.visible, true, `${key} visible at 1440px`);
+        assert.equal(byStatus[key]?.truncated, false, `${key} not truncated at 1440px`);
+      }
+      assert.equal(report.barTitle, null, "no dropped-fact tooltip needed at 1440px");
+      assert.equal(await page.$(".window-statusbar .window-statusbar-more"), null, "no overflow status button at 1440px");
+    } else {
+      assert.match(byStatus["last-run"]?.title || "", /^Last run /, "last-run keeps its tooltip at 720px");
+      assert.match(byStatus["last-run"]?.text || "", /^Last run /, "last-run stays in DOM for assistive tech");
+      assert.notEqual(byStatus["last-run"]?.display, "none", "dropped fact uses visually-hidden style, not display:none");
+      const droppedFacts = report.facts.filter((f) => f.dropped);
+      assert.ok(droppedFacts.length > 0, "at least one fact is dropped at 720px");
+      if (byStatus["last-run"]?.dropped) {
+        assert.match(report.barTitle || "", /^Last run /, "footer tooltip surfaces dropped fact at 720px");
+      }
+      const moreSelector = ".window-statusbar .window-statusbar-more";
+      const moreButton = await page.$(moreSelector);
+      assert.ok(moreButton, "overflow status button exists at 720px when facts are dropped");
+      const moreInfo = await page.$eval(moreSelector, (el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          text: el.textContent?.trim() || "",
+          label: el.getAttribute("aria-label") || "",
+          visible: getComputedStyle(el).display !== "none" && r.width > 0 && r.height > 0,
+        };
+      });
+      assert.equal(moreInfo.visible, true, "overflow status button is visible at 720px");
+      assert.equal(moreInfo.text, `+${droppedFacts.length}`, "overflow button count matches dropped facts");
+      const expectedLabel = `${droppedFacts.length} more status ${droppedFacts.length === 1 ? "fact" : "facts"}`;
+      assert.equal(moreInfo.label, expectedLabel, "overflow button accessible name matches dropped count");
+
+      // Keyboard access: Tab from footer to the button, Enter opens Popover listing dropped facts in full,
+      // Escape closes it and returns focus; Space also opens it.
+      await page.$eval(".window-statusbar", (el) => el.focus());
+      await page.keyboard.press("Tab");
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.classList.contains("window-statusbar-more")),
+        true,
+        "overflow status button is reachable with Tab",
+      );
+      await page.keyboard.press("Enter");
+      const panelSelector = `.popover[role="dialog"][aria-label="${expectedLabel}"]`;
+      await page.waitForSelector(panelSelector, { visible: true });
+      const panelCheck = await page.$eval(panelSelector, (el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          text: el.textContent || "",
+          insideViewport: r.top >= 0 && r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight,
+        };
+      });
+      assert.equal(panelCheck.insideViewport, true, "overflow status popover stays inside the 720px viewport");
+      for (const dropped of droppedFacts) {
+        assert.ok(panelCheck.text.includes(dropped.title), `popover lists dropped fact "${dropped.title}"`);
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(panelSelector, { hidden: true });
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.classList.contains("window-statusbar-more")),
+        true,
+        "Escape returns focus to the overflow status button",
+      );
+      await page.keyboard.press("Space");
+      await page.waitForSelector(panelSelector, { visible: true });
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(panelSelector, { hidden: true });
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.classList.contains("window-statusbar-more")),
+        true,
+        "Escape after Space returns focus to the overflow status button",
+      );
+      // Confirm the button does not cause a drop loop after settling.
+      await pause(200);
+      const afterReport = await measureStatusBar();
+      assert.equal(
+        afterReport.facts.filter((f) => f.dropped).length,
+        droppedFacts.length,
+        "dropped fact count stays stable without looping",
+      );
+      assert.ok(afterReport.barScrollWidth <= afterReport.barClientWidth + 1, "status bar does not overflow with button");
+    }
+    const barEl = await page.$(".window-statusbar");
+    for (const scheme of ["light", "dark"]) {
+      await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, scheme);
+      await pause(150);
+      await barEl.screenshot({ path: path.join(shots, `window-statusbar-${width}-${scheme}.png`) });
+    }
+  }
+  await page.evaluate(() => delete document.documentElement.dataset.theme);
+  await page.setViewport({ width: 1440, height: 1000 });
+
   assert.deepEqual(errors, []);
   console.log("Query editor checks passed. " + directory);
 } finally {

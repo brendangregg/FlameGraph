@@ -106,6 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -147,6 +148,35 @@ jobs:
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
             echo "Replaced the release notes with docs/release-notes/$VERSION.md."
           fi
+      - name: Fetch Linux verify-signed job record
+        if: ${{ !cancelled() && env.VERSION != '' }}
+        run: |
+          if python3 -I -c 'import re, sys; v=tuple(int(p) for p in re.split(r"[-+]", sys.argv[1], maxsplit=1)[0].split(".")); sys.exit(0 if v >= (3, 7, 3) else 1)' "$VERSION"; then
+            mkdir -p "$RUNNER_TEMP/evidence"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              --pattern linux-verify-signed-evidence.json --dir "$RUNNER_TEMP/evidence"
+            python3 -I - "$RUNNER_TEMP/evidence/linux-verify-signed-evidence.json" <<'PY'
+          import json, os, sys
+          try:
+              with open(sys.argv[1], encoding='utf-8') as source:
+                  evidence = json.load(source)
+          except (OSError, ValueError) as exc:
+              raise SystemExit('Cannot read Linux verify-signed evidence: %s' % exc)
+          values = {}
+          for field in ('run_id', 'run_attempt'):
+              value = evidence.get(field) if isinstance(evidence, dict) else None
+              if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                  raise SystemExit('Linux verify-signed evidence has no valid positive integer %s.' % field)
+              values[field] = value
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              output.write('LINUX_VERIFY_RUN_ID=%s\n' % values['run_id'])
+              output.write('LINUX_VERIFY_RUN_ATTEMPT=%s\n' % values['run_attempt'])
+          PY
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_VERIFY_RUN_ID/attempts/$LINUX_VERIFY_RUN_ATTEMPT/jobs?per_page=100" \
+              > "$RUNNER_TEMP/linux-verify-jobs.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_VERIFY_RUN_ID" \
+              > "$RUNNER_TEMP/linux-verify-run.json"
+          fi
       - name: Release files and upload order
         # Also when the notes step failed, so one run reports both problems.
         if: ${{ !cancelled() && env.VERSION != '' }}
@@ -159,12 +189,16 @@ jobs:
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
               --pattern windows-install-evidence.json --pattern linux-install-evidence.json \
               --pattern linux-signing-evidence.json --pattern linux-signing-evidence.json.asc \
+              --pattern linux-verify-signed-evidence.json \
               --dir "$RUNNER_TEMP/evidence"
             python3 scripts/check_release_assets.py "$VERSION" "$RUNNER_TEMP/release.json" \
               --evidence "$RUNNER_TEMP/evidence/windows-install-evidence.json" --commit "$commit" \
               --linux-evidence "$RUNNER_TEMP/evidence/linux-install-evidence.json" \
               --linux-signing-evidence "$RUNNER_TEMP/evidence/linux-signing-evidence.json" \
-              --linux-signing-evidence-sig "$RUNNER_TEMP/evidence/linux-signing-evidence.json.asc"
+              --linux-signing-evidence-sig "$RUNNER_TEMP/evidence/linux-signing-evidence.json.asc" \
+              --linux-verify-signed-evidence "$RUNNER_TEMP/evidence/linux-verify-signed-evidence.json" \
+              --linux-verify-run "$RUNNER_TEMP/linux-verify-run.json" \
+              --linux-verify-jobs "$RUNNER_TEMP/linux-verify-jobs.json"
           elif python3 -I -c 'import re, sys; v=tuple(int(p) for p in re.split(r"[-+]", sys.argv[1], maxsplit=1)[0].split(".")); sys.exit(0 if v >= (3, 7, 0) else 1)' "$VERSION"; then
             commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \

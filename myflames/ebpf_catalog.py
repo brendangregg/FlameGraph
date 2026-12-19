@@ -1604,11 +1604,25 @@ def thread_kind(
     threads: Optional[Any] = None,
 ) -> str:
     """Resolve an OS thread comm and optional TID/Performance Schema info to a thread kind."""
-    indexed = _index_threads(threads) if threads is not None else {}
-    if tid is not None:
+    if tid is not None and threads:
         tid_key = str(tid).strip()
-        if tid_key in indexed:
-            psi_kind = _lookup_psi_thread_kind(indexed[tid_key])
+        # A dict keyed by THREAD_OS_ID is looked up directly: parsers call
+        # this once per stack or event, and rebuilding a 4096-row index on
+        # every call made parsing quadratic. Lists are indexed per call.
+        if isinstance(threads, dict):
+            row = threads.get(tid_key)
+            if row is None:
+                if isinstance(tid, str):
+                    try:
+                        row = threads.get(int(tid_key))
+                    except ValueError:
+                        pass
+                else:
+                    row = threads.get(tid)
+        else:
+            row = _index_threads(threads).get(tid_key)
+        if row is not None:
+            psi_kind = _lookup_psi_thread_kind(row)
             if psi_kind:
                 return psi_kind
     if comm:

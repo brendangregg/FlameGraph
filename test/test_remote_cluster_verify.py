@@ -92,13 +92,16 @@ class ClusterVerifyAndRollingFixesTests(ClusterActionsHarness):
 
     @contextlib.contextmanager
     def _verify_window(self, seconds):
-        """Widen the Galera verification window (the harness uses 0.25 s) for a
-        case that needs several polls before the state settles, so the result
-        does not depend on the runner's speed: CI once ran this module three
-        times slower than a laptop and saw only the first poll. The poll
-        returns as soon as the state settles, so a wide window costs nothing."""
+        """Widen the Galera and InnoDB Cluster verification windows (the harness
+        uses 0.25 s) for a case that needs several polls, or one slow poll,
+        before the state settles, so the result does not depend on the runner's
+        speed: CI once ran this module three times slower than a laptop and saw
+        only the first poll. The poll returns as soon as the state settles, so a
+        wide window costs nothing."""
         with mock.patch.object(remote_cluster_actions, 'VERIFY_GALERA_TIMEOUT_S', seconds), \
-                mock.patch.object(remote_actions, 'VERIFY_GALERA_TIMEOUT_S', seconds):
+                mock.patch.object(remote_actions, 'VERIFY_GALERA_TIMEOUT_S', seconds), \
+                mock.patch.object(remote_cluster_actions, 'VERIFY_TIMEOUT_S', seconds), \
+                mock.patch.object(remote_actions, 'VERIFY_TIMEOUT_S', seconds):
             yield
 
     def _add_member(self, pid, name, host, short_host, os_pid, gcomm, db_pw, ssh_pw,
@@ -347,6 +350,12 @@ class ClusterVerifyAndRollingFixesTests(ClusterActionsHarness):
 
         # 2. Single-node: saved endpoint changes inside _read_sql_state after exit 0 -> state='failed', never RunOutcomeUnknown.
         self.write_cmds.clear()
+        # From here on (cases 2-4) a cancel or a changed endpoint ends the poll at
+        # once; a wide window keeps a slow first poll on a loaded runner from
+        # ending as 'timeout' first.
+        window = self._verify_window(30.0)
+        window.__enter__()
+        self.addCleanup(window.__exit__, None, None, None)
         p_ep = remote_cluster_actions.plan(self._plan_payload('ic_restart_member', pid='n1'), self.workspace)
         ep_fired = {'done': False}
 

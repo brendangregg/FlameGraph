@@ -80,6 +80,7 @@
         "test/test_folder_picker.py",
         "test/test_labels.py",
         "test/test_percona.py",
+        "test/test_private_paths.py",
         "test/test_redact_gate4.py",
         "test/test_redact_gate4_low.py",
         "test/test_redact_gate5.py",
@@ -161,7 +162,9 @@
         "apps/workspace/src/unsavedWork.ts",
         "apps/workspace/src/viewOnScreen.ts",
         "apps/workspace/src/wheelZoom.ts",
-        "apps/workspace/src/whyDisabledBus.ts"
+        "apps/workspace/src/whyDisabledBus.ts",
+        "apps/workspace/src/privilegeLabels.ts",
+        "apps/workspace/src/tiles.tsx"
       ],
       "scripts": [],
       "tests": [
@@ -300,6 +303,7 @@
         "test/test_perf_common.py",
         "test/test_perf_replay.py",
         "test/test_pin_mysql_shell.py",
+        "test/test_private_paths.py",
         "test/test_privileges.py",
         "test/test_readiness.py",
         "test/test_redact_clause_fallback.py",
@@ -692,6 +696,7 @@
         "test/test_connmap_guards.py",
         "test/test_consent_canary.py",
         "test/test_mysql57_views.py",
+        "test/test_private_paths.py",
         "test/test_redact_villagesql.py",
         "test/test_regex_anchors.py",
         "test/test_sensitive_budget_digest.py",
@@ -899,7 +904,8 @@
       "scripts": [],
       "tests": [
         "test/test_error_log.py",
-        "test/test_mysql57_views.py"
+        "test/test_mysql57_views.py",
+        "test/test_private_paths.py"
       ],
       "suites": [
         "errorlog-static.mjs",
@@ -960,6 +966,7 @@
         "test/test_remote_proof_binding.py",
         "test/test_remote_verify_ack.py",
         "test/test_sftp.py",
+        "test/test_sftp_api_security.py",
         "test/test_sftp_jobs.py",
         "test/test_sftp_listdir_bounds.py",
         "test/test_sftp_pseudo.py",
@@ -1100,6 +1107,7 @@
         "test/test_host_rv3g.py",
         "test/test_host_rv4.py",
         "test/test_remote_trace.py",
+        "test/test_remote_trace_join.py",
         "test/test_remote_trace_env.py",
         "test/test_remote_trace_secfix.py",
         "test/test_remote_trace_secfix2.py",
@@ -1116,6 +1124,7 @@
         "test/test_remote_trace_secfix6_out.py",
         "test/test_redaction_rr5.py",
         "test/test_remote_trace_rr6.py",
+        "test/test_remote_trace_context_shape.py",
         "test/test_remote_trace_secrr2.py",
         "test/test_report_host.py",
         "test/test_sftp_listdir_bounds.py",
@@ -1128,7 +1137,8 @@
       ],
       "suites": [
         "host-fold.mjs",
-        "host-recordings.mjs"
+        "host-recordings.mjs",
+        "host-refresh-all.mjs"
       ]
     },
     "indexes": {
@@ -1318,6 +1328,7 @@
         "test/test_lifecycle_cli.py",
         "test/test_lifecycle_errors.py",
         "test/test_pin_mysql_shell.py",
+        "test/test_private_paths.py",
         "test/test_redact_gate4.py",
         "test/test_redact_gate4_low.py",
         "test/test_redact_gate5.py",
@@ -1973,7 +1984,8 @@
         "apps/workspace/src/settings.css",
         "apps/workspace/src/styles.ts",
         "apps/workspace/src/updateStatus.ts",
-        "apps/workspace/src/workspaceCommands.ts"
+        "apps/workspace/src/workspaceCommands.ts",
+        "apps/workspace/src/FreshWorkspaceSheet.tsx"
       ],
       "scripts": [],
       "tests": [

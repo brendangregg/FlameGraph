@@ -22,10 +22,25 @@ import { useWritePolicy } from "./Connections";
 import { ConnectionGroupBar } from "./ConnectionGroupBar";
 import { ActionResult, useReviewedActions } from "./ActionReview";
 import {
-  DataTable, EmptyState, Fields, InspectorContext, InspectorSection, MetricTile, PrerequisiteGate, Segmented,
-  SummaryLine, TileGrid, ToolbarButton, ViewLayout, ViewStatus, useWindowStatus,
-  type Column, type InspectorContent, type InspectorShared, type Selection, type Tone,
+  DataTable,
+  EmptyState,
+  Fields,
+  InspectorContext,
+  InspectorSection,
+  PrerequisiteGate,
+  Segmented,
+  SummaryLine,
+  ToolbarButton,
+  ViewLayout,
+  ViewStatus,
+  useWindowStatus,
+  type Column,
+  type InspectorContent,
+  type InspectorShared,
+  type Selection,
+  type Tone,
 } from "./kit";
+import { MetricTile, TileGrid } from "./tiles";
 import { useOpenRead, useViewOnScreen } from "./viewOnScreen";
 import { Commands, engineName, plural } from "./OpsShared";
 import {

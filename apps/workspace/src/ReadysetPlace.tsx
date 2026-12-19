@@ -21,13 +21,11 @@ import {
   GroupedRow,
   InspectorContext,
   InspectorSection,
-  MetricTile,
   Pill,
   SearchField,
   Segmented,
   StatusPill,
   SummaryLine,
-  TileGrid,
   ToolbarButton,
   ViewLayout,
   ViewStatus,
@@ -38,6 +36,7 @@ import {
   type Selection,
   type Tone,
 } from "./kit";
+import { MetricTile, TileGrid } from "./tiles";
 import { CompactNumber, CopySql, ms } from "./PerfShared";
 import { plural } from "./OpsShared";
 import {

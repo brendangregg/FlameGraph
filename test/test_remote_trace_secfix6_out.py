@@ -40,6 +40,8 @@ class Secfix6OutputTests(TraceHarness):
             ended = self.finish(self.start(plan))
         self.assertEqual(ended['state'], 'done', ended)
         result = self._parse(text, secrets)
+        result['thread_kinds_note'] = 'Thread kinds come from OS thread names only: Performance Schema is off.'
+        result.setdefault('notes', []).append(result['thread_kinds_note'])
         self.assertNotIn('error', result)
         self.assertEqual(ended['result'], result)
         saved = remote_trace.save({'recording_id': ended['recording_id']}, self.workspace)

@@ -56,7 +56,7 @@ import threading
 import time
 import uuid
 
-from . import dbops, privileges, dump_options
+from . import dbops, privileges, dump_options, secret_store
 from .client_tools import _clean_env
 from .connector import ConnectorError, MySQLConnection, bundled_client_dir, terminal_text
 from .perf_common import Reader, ident, literal, now, system_schemas
@@ -706,6 +706,10 @@ def _options(connection):
                 value = clean_host(value)
             elif key in ('ssl_ca', 'ssl_cert', 'ssl_key', 'socket'):
                 value = trim(value)
+                if value:
+                    if _has_surrogate(value):
+                        raise ValueError('Invalid connection field: ' + key)
+                    secret_store.check_public_path(os.path.realpath(os.path.expanduser(value)))
             elif key == 'database':
                 value = trim(value, start=False)
             out[key] = value
@@ -2571,6 +2575,7 @@ def upgrade_check(conn, target_version, connection=None, tools=None, config_path
             resolved_config = os.path.abspath(os.fspath(config_path))
             if _has_surrogate(resolved_config):
                 raise ValueError('Config path must be valid UTF-8 text (contains an undecodable character).')
+            secret_store.check_public_path(os.path.realpath(resolved_config))
             args.append('--config-path=' + resolved_config)
         runner = job or LifecycleJob('upgrade_check', lambda job: None, connection)
         runner.bind_server(server)
@@ -2625,6 +2630,7 @@ def full_folder_path(path, required=True, pathmod=None, home=None):
     fall back to HOME, so ``~`` is refused then, as is ``~name``. An empty value is refused when *required*, else
     returned as '' for the caller's own message (a restore without a folder).
     """
+    native = pathmod is None
     pathmod = pathmod or os.path
     if path is None or path == '':
         if required:
@@ -2645,6 +2651,15 @@ def full_folder_path(path, required=True, pathmod=None, home=None):
         path = pathmod.join(home, rest) if rest else home
     if not is_full_path(path, pathmod):
         raise ValueError(FULL_PATH_MESSAGE)
+    if native:
+        if any(c in path for c in '\x00\n\r'):
+            raise ValueError('Invalid directory path.')
+        if _has_surrogate(path):
+            raise ValueError('Directory path must be valid UTF-8 text (contains an undecodable character).')
+        resolved = os.path.realpath(path)
+        if _has_surrogate(resolved):
+            raise ValueError('Directory path must be valid UTF-8 text (contains an undecodable character).')
+        secret_store.check_public_path(resolved)
     return path
 
 
@@ -2668,6 +2683,7 @@ def _output_path(path):
     resolved = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
     if _has_surrogate(resolved):
         raise ValueError('Directory path must be valid UTF-8 text (contains an undecodable character).')
+    secret_store.check_public_path(resolved)
     return resolved
 
 
@@ -2685,6 +2701,7 @@ def _empty_directory(path, allow_default_parent=False, create_default_parent=Fal
     Return the missing parent so preflight can name and bind that extra write.
     Never create intermediate directories or follow a linked Documents folder.
     """
+    secret_store.check_public_path(path)
     parent = os.path.dirname(path)
     default = default_dump_parent() if allow_default_parent else None
     is_default = default is not None and os.path.normcase(parent) == os.path.normcase(os.path.realpath(_absolute(default)))
@@ -2984,7 +3001,7 @@ def prepare_dump(conn, connection, directory, schemas=None, tables=None, threads
 
 def _posix_shell_command_note(operation):
     """Label shlex-quoted SQL dump/restore commands as POSIX shell syntax."""
-    if os.name == 'nt' or sys.platform == 'win32':
+    if _on_windows() or sys.platform == 'win32':
         return ('The displayed SQL %s command uses POSIX shell syntax '
                 '(for a POSIX shell such as WSL or Git Bash, not Command Prompt).' % operation)
     return 'The displayed SQL %s command uses POSIX shell syntax.' % operation
@@ -3128,7 +3145,10 @@ def _save_manifest(directory, manifest):
 
 def _read_manifest_value(directory):
     """Read only the manifest; checksums are validated separately or on copy."""
-    directory = _absolute(directory)
+    directory = os.path.realpath(_absolute(directory))
+    if _has_surrogate(directory):
+        raise ValueError('Directory path must be valid UTF-8 text (contains an undecodable character).')
+    secret_store.check_public_path(directory)
     if os.path.islink(os.path.join(directory, MANIFEST)):
         raise Refused('Manifest cannot be a symlink.')
     with _regular_input(os.path.join(directory, MANIFEST), text=True) as (handle, unused):
@@ -3773,7 +3793,10 @@ def _restore_input(directory, job=None, verify=True):
         directory = os.path.realpath(_absolute(directory))
         if _has_surrogate(directory):
             raise ValueError('Directory path must be valid UTF-8 text (contains an undecodable character).')
+        secret_store.check_public_path(directory)
         manifest = read_manifest(directory, job) if verify else _read_manifest_value(directory)
+    except secret_store.PrivatePathError:
+        raise
     except Refused as exc:
         raise Refused(str(exc) + ' Choose a completed dump folder.') from None
     except FileNotFoundError:
@@ -3874,9 +3897,13 @@ def prepare_restore(conn, connection, directory, schema=None, tools=None, allow_
     if job is not None:
         job.bind_server(server)
     directory, manifest = _restore_input(directory, job)
+    default_staging = os.path.realpath(_absolute(tempfile.gettempdir()))
+    user_staging = staging_directory is not None
     staging_directory = os.path.realpath(_absolute(staging_directory or tempfile.gettempdir()))
     if _has_surrogate(staging_directory):
         raise ValueError('Restore staging directory path must be valid UTF-8 text (contains an undecodable character).')
+    if user_staging and os.path.normcase(staging_directory) != os.path.normcase(default_staging):
+        secret_store.check_public_path(staging_directory)
     if not os.path.isdir(staging_directory):
         raise ValueError('Restore staging directory must exist.')
     try:
@@ -3949,6 +3976,7 @@ def prepare_restore(conn, connection, directory, schema=None, tools=None, allow_
         target += ' via ' + through
     if shell_dump:
         progress_file = _load_progress_file(request, server)
+        secret_store.check_public_path(progress_file)
         request['progress_file'] = progress_file
         progress_unsafe = os.path.islink(progress_file) or (os.path.lexists(progress_file) and resume is not True)
         checks.append(_verification('load_progress', 'failed' if progress_unsafe else 'passed',

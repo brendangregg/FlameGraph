@@ -71,6 +71,7 @@ def validate(value):
     key = _text(value.get('key_path', ''), 'Key file')
     if auth == 'key':
         sftp.quoted_path(key)
+        secret_store.check_public_path(os.path.realpath(key))
         if not os.path.isfile(key):
             raise ValueError('The SSH key file must be an existing regular file.')
     elif key:
@@ -81,6 +82,8 @@ def validate(value):
         raise ValueError('The remote folder must be an absolute POSIX path.')
     if local and not os.path.isabs(local):
         raise ValueError('The local folder must be an absolute path.')
+    if local:
+        secret_store.check_public_path(os.path.realpath(local))
     return dict(name=name, host=fields['ssh_host'], user=fields.get('ssh_user', ''),
                 port=fields.get('ssh_port'), auth=auth, key_path=key, remote_dir=remote, local_dir=local)
 

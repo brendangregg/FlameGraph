@@ -75,6 +75,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import re
 import textwrap
@@ -452,12 +453,33 @@ def _attribution(conn, server, runs, workers, cancel, password):
 # ---- composing -------------------------------------------------------------------------------
 
 
+# Option-file prefixes that MySQL and MariaDB strip before matching an option
+# name (mysql-server mysys/my_getopt.cc, MariaDB mysys/my_getopt.c; same list
+# as _config_secret_pattern).
+_OPTION_PREFIXES = re.compile(r"^(?:(?:loose|maximum|persisted|skip|disable|enable|autoset)_)*")
+
+
+def _secret_setting_name(text):
+    """Whether *text* names a secret variable, read as an option file reads it:
+    '-' equals '_', and surrounding spaces, a leading '--' and the prefixes
+    above are ignored."""
+    key = text.strip().lstrip("-").replace("-", "_").lower()
+    return bool(key) and (dbops.sensitive(key) or dbops.sensitive(_OPTION_PREFIXES.sub("", key)))
+
+
 def _redact_setting(setting):
     if not isinstance(setting, dict):
         return setting
-    name = setting.get("name") or ""
-    alias = setting.get("alias") or ""
-    if not (setting.get("sensitive") or (name and dbops.sensitive(name)) or (alias and dbops.sensitive(alias))):
+    name = setting.get("name")
+    alias = setting.get("alias")
+    # A name that is present but not text (a damaged saved recording, even a
+    # falsy 0, false, [] or {}) cannot be judged: hide its value rather than
+    # show it or fail the report. A missing name or alias is not malformed.
+    malformed = ((name is not None and not isinstance(name, str))
+                 or (alias is not None and not isinstance(alias, str)))
+    if not (setting.get("sensitive") or malformed
+            or (isinstance(name, str) and _secret_setting_name(name))
+            or (isinstance(alias, str) and _secret_setting_name(alias))):
         return setting
     out = dict(setting, sensitive=True)
     for key in ("value", "display", "default"):
@@ -480,7 +502,9 @@ def _sensitive_setting_names(settings):
 
 def _finding(fid, family, status, title, headline="", verdict="", why="", rule=None, caveat=None, action=None,
              numbers=(), settings=(), links=(), source=None, learn=None, impact=None, attribution=None):
-    verdict = verdict or ""
+    verdict = str(verdict) if verdict is not None else ""
+    if rule is not None and not isinstance(rule, str):
+        rule = str(rule)
     if rule:
         # The views end their observation with the rule; the finding keeps
         # the rule in its own field.
@@ -495,13 +519,25 @@ def _finding(fid, family, status, title, headline="", verdict="", why="", rule=N
     extra_secret_names = _sensitive_setting_names(redacted_settings)
     if isinstance(action, dict):
         action = dict(action)
+        if isinstance(action.get("text"), str):
+            # Advice is prose: keep quoted words after a plain "using", still
+            # hide credentials (IDENTIFIED BY, SET PASSWORD, URLs).
+            action["text"] = dbops.redact(action["text"], prose=True)
         if isinstance(action.get("sql"), str):
             action["sql"] = dbops.redact(action["sql"])
         if isinstance(action.get("config"), str):
             action["config"] = _redact_config(action["config"], extra_names=extra_secret_names)
-    return {"id": fid, "family": family, "status": status if status in STATUS_RANK else "unknown", "title": title,
-            "headline": headline or "", "verdict": dbops.redact(verdict) if verdict else "",
-            "why": dbops.redact(why) if why else "", "rule": rule, "caveat": dbops.redact(caveat) if caveat else caveat,
+    if caveat:
+        redacted_caveat = dbops.redact(caveat)
+    elif caveat is None or isinstance(caveat, str):
+        redacted_caveat = caveat
+    else:
+        redacted_caveat = str(caveat)
+    return {"id": fid, "family": family,
+            "status": status if isinstance(status, str) and status in STATUS_RANK else "unknown", "title": title,
+            "headline": str(headline) if headline is not None else "",
+            "verdict": dbops.redact(verdict) if verdict else "",
+            "why": dbops.redact(why) if why else "", "rule": rule, "caveat": redacted_caveat,
             "action": action, "numbers": [n for n in numbers if n],
             "settings": redacted_settings,
             "links": unique, "source": source, "learn": learn,
@@ -545,42 +581,121 @@ def _age_text(taken_at, now=None):
     return "less than a minute"
 
 
+_HOST_KEY_RE = re.compile(r"[a-z_]+")
+
+
+def _host_diag_key(raw, fallback):
+    return raw if isinstance(raw, str) and _HOST_KEY_RE.fullmatch(raw) else fallback
+
+
+def _host_str(value, default=""):
+    return str(value) if value is not None else default
+
+
+def _host_numbers(diagnostic):
+    """A Host diagnostic's numbers as report numbers. Saved recordings are
+    read back from disk, so an entry without a label or text is skipped or
+    shown as "?" instead of failing the whole report."""
+    if not isinstance(diagnostic, dict):
+        return []
+    numbers = diagnostic.get("numbers")
+    if not isinstance(numbers, (list, tuple)):
+        return []
+    out = []
+    for n in numbers:
+        if not isinstance(n, dict):
+            continue
+        label = n.get("label") or n.get("key")
+        if not label:
+            continue
+        text = n.get("text")
+        if text is not None:
+            text = str(text)
+        unit = n.get("unit")
+        if unit is not None:
+            unit = str(unit)
+        val = n.get("value")
+        if not (isinstance(val, (int, float)) and not isinstance(val, bool)
+                and (isinstance(val, int) or math.isfinite(val))):
+            val = None
+        out.append(_num(str(label), text, val, unit))
+    return out
+
+
+def _host_diagnostic_finding(fid, key, title, diagnostic, links, view):
+    rec = diagnostic.get("recommendation")
+    if not isinstance(rec, dict):
+        rec = {}
+    rec_text = rec.get("text")
+    if rec_text is not None:
+        rec_text = str(rec_text)
+    caveat = rec.get("caveat")
+    if caveat is not None:
+        caveat = str(caveat)
+    raw_settings = diagnostic.get("settings")
+    settings = [s for s in raw_settings if isinstance(s, dict)] if isinstance(raw_settings, (list, tuple)) else ()
+    return _finding(
+        fid, "host", diagnostic.get("status"), title,
+        _host_str(diagnostic.get("headline")), _host_str(diagnostic.get("verdict")),
+        _host_str(diagnostic.get("why")), rule=diagnostic.get("rule"), caveat=caveat,
+        action={"text": rec_text} if rec_text else None,
+        numbers=_host_numbers(diagnostic), settings=settings, links=links,
+        source={"kind": "diagnostic", "view": view, "key": key},
+    )
+
+
 def _host_findings(host):
     """Project the already collected Host family and saved recordings."""
-    if host is None:
+    if not isinstance(host, dict):
         return []
     findings = []
     if host.get("state") == "no_session":
-        reason_text = host.get("reason") or "No open SSH host session is available."
+        reason_text = _host_str(host.get("reason")) or "No open SSH host session is available."
         findings.append(_finding("host.session", "host", "unknown", "Host unavailable",
                                  headline="Unknown", verdict=reason_text, why=reason_text,
                                  links=(_view_link("host", label="Link SSH host"),),
                                  source={"kind": "diagnostic", "view": "host"}))
         return findings
-    family = host.get("family") or {}
-    for diagnostic in family.get("diagnostics") or []:
-        key = diagnostic.get("key") or "host"
-        findings.append(_finding("host." + str(key), "host", diagnostic.get("status"),
-                                 diagnostic.get("title") or str(key), diagnostic.get("headline", ""),
-                                 diagnostic.get("verdict", ""), diagnostic.get("why", ""),
-                                 rule=diagnostic.get("rule"), numbers=diagnostic.get("numbers", ()),
-                                 settings=diagnostic.get("settings", ()),
-                                 links=(_view_link("host"),),
-                                 source={"kind": "diagnostic", "view": "host", "key": key}))
-    for index, recording in enumerate(host.get("recordings") or []):
+    family = host.get("family")
+    if not isinstance(family, dict):
+        family = {}
+    diagnostics = family.get("diagnostics")
+    if not isinstance(diagnostics, (list, tuple)):
+        diagnostics = ()
+    for diagnostic in diagnostics:
+        if not isinstance(diagnostic, dict):
+            continue
+        key = _host_diag_key(diagnostic.get("key"), "host")
+        title_raw = diagnostic.get("title")
+        title = str(title_raw) if title_raw is not None and title_raw != "" else key
+        findings.append(_host_diagnostic_finding(
+            "host." + key, key, title, diagnostic, (_view_link("host"),), "host",
+        ))
+    recordings = host.get("recordings")
+    if not isinstance(recordings, (list, tuple)):
+        recordings = ()
+    for index, recording in enumerate(recordings):
+        if not isinstance(recording, dict):
+            continue
         taken = recording.get("taken_at") or recording.get("read_at") or "unknown time"
         age = recording.get("age") or recording.get("age_text") or _age_text(taken)
         label = "Recording from %s%s" % (taken, " (" + str(age) + " old)" if age else "")
-        result = recording.get("result") or {}
-        for diag_index, diagnostic in enumerate(result.get("diagnostics") or []):
-            key = diagnostic.get("key") or str(diag_index)
-            findings.append(_finding("host.recording.%d.%s" % (index, key), "host",
-                                     diagnostic.get("status"), "%s: %s" % (label, diagnostic.get("title") or key),
-                                     diagnostic.get("headline", ""), diagnostic.get("verdict", ""),
-                                     diagnostic.get("why", ""), rule=diagnostic.get("rule"),
-                                     numbers=diagnostic.get("numbers", ()), settings=diagnostic.get("settings", ()),
-                                     links=(_view_link("recordings", label="Open Recordings"),),
-                                     source={"kind": "diagnostic", "view": "recordings", "key": key}))
+        result = recording.get("result")
+        if not isinstance(result, dict):
+            result = {}
+        rec_diags = result.get("diagnostics")
+        if not isinstance(rec_diags, (list, tuple)):
+            continue
+        for diagnostic in rec_diags:
+            if not isinstance(diagnostic, dict):
+                continue
+            key = _host_diag_key(diagnostic.get("key"), "item")
+            title_raw = diagnostic.get("title")
+            diag_title = str(title_raw) if title_raw is not None and title_raw != "" else key
+            findings.append(_host_diagnostic_finding(
+                "host.recording.%d.%s" % (index, key), key, "%s: %s" % (label, diag_title),
+                diagnostic, (_view_link("recordings", label="Open Recordings"),), "recordings",
+            ))
     return findings
 
 
@@ -1652,6 +1767,12 @@ def format_digest(report):
             line += " | %s" % numbers
         if f.get("rule") and f["status"] in ("problem", "watch"):
             line += " | rule: %s" % f["rule"]
+        if f.get("family") == "host":
+            action = f.get("action") or {}
+            if action.get("text"):
+                line += " | suggestion: " + action["text"]
+            if f.get("caveat"):
+                line += " | caveat: " + f["caveat"]
         out.append(" ".join(line.split()))
     out.append("ok: %d; info: %d (not listed)" % (s["ok"], s["info"]))
     a = report.get("attribution") or {}
@@ -1925,18 +2046,21 @@ def _redact_attribution(node):
 
 def _sanitize_report(report):
     out = dict(report)
-    if isinstance(out.get("findings"), list):
+    # A Python caller's tuples export as JSON arrays: sanitize them like lists.
+    if isinstance(out.get("findings"), (list, tuple)):
         cleaned = []
         for f in out["findings"]:
             if not isinstance(f, dict):
                 cleaned.append(f)
                 continue
             item = dict(f)
-            if isinstance(item.get("settings"), list):
+            if isinstance(item.get("settings"), (list, tuple)):
                 item["settings"] = [_redact_setting(s) for s in item["settings"]]
             extra_secret_names = _sensitive_setting_names(item.get("settings"))
             if isinstance(item.get("action"), dict):
                 act = dict(item["action"])
+                if isinstance(act.get("text"), str):
+                    act["text"] = dbops.redact(act["text"], prose=True)
                 if isinstance(act.get("sql"), str):
                     act["sql"] = dbops.redact(act["sql"])
                 if isinstance(act.get("config"), str):

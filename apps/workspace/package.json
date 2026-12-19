@@ -107,6 +107,7 @@
     "test:update-check": "node test/release-notes-unit.mjs && npm run build && node test/update-check.mjs",
     "test:update-install": "npm run build && node test/update-install.mjs",
     "test:host-recordings": "npm run build && node test/host-recordings.mjs",
+    "test:host-refresh-all": "npm run build && node test/host-refresh-all.mjs",
     "test:host-fold": "node test/host-fold.mjs",
     "test:client-tools": "npm run build && node test/client-tools.mjs",
     "test:news": "npm run build && node test/news.mjs",

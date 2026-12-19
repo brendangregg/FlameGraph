@@ -13,11 +13,34 @@ import { connectionKey, connectionLabel, endpointKey, useConnectionReads, type B
 import { ConnectionTypeBand, useWritePolicy } from "./Connections";
 import { InstrumentsLink } from "./Instruments";
 import {
-  ActionButton, ActionStatus, Checkbox, ConfirmSheet, DataTable, Disclosure, EmptyState, FactStrip, Fields,
-  InspectorSection, MetricTile, NumberField, PrerequisiteGate, Segmented, StatusPill, SummaryLine,
-  TileGrid, ToolbarButton, ViewLayout, ViewStatus, worstTone, useInspector, useSince, writeFailure,
-  type Column, type InspectorContent, type Selection, type Tone,
+  ActionButton,
+  ActionStatus,
+  Checkbox,
+  ConfirmSheet,
+  DataTable,
+  Disclosure,
+  EmptyState,
+  FactStrip,
+  Fields,
+  InspectorSection,
+  NumberField,
+  PrerequisiteGate,
+  Segmented,
+  StatusPill,
+  SummaryLine,
+  ToolbarButton,
+  ViewLayout,
+  ViewStatus,
+  worstTone,
+  useInspector,
+  useSince,
+  writeFailure,
+  type Column,
+  type InspectorContent,
+  type Selection,
+  type Tone,
 } from "./kit";
+import { MetricTile, TileGrid } from "./tiles";
 import { Commands, FactsList, channelCell, channelPhrase, engineName, factRows, formatGtidSet, plural } from "./OpsShared";
 import {
   LOOP_POLL_MS, factText, loopActive, readReplication, readSkipLoops, skipTransaction,

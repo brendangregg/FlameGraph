@@ -80,7 +80,7 @@ import shlex
 import socket
 import stat
 
-from . import dbops
+from . import dbops, secret_store
 from .connector import ConnectorError
 from .perf_common import (Reader, Server, _bytes_text, base_report, check_limit,
                           denied, preflight, ps_off_text, reason, table_text)
@@ -551,6 +551,7 @@ def _mariadb_report(conn, server, reader, report):
                             'data directory, so the file cannot be located.' % path, hint)
     try:
         path = resolve_path(path, datadir)
+        secret_store.check_public_path(path)
         info = os.stat(path)
         if not stat.S_ISREG(info.st_mode):
             return _unavailable(report, 'not_found', 'The error log file %s was not found on this computer.' % path, hint)
@@ -558,6 +559,8 @@ def _mariadb_report(conn, server, reader, report):
             return _unavailable(report, 'not_readable', 'myflames cannot read the error log file %s; check its '
                                 'permissions.' % path, hint)
         text, metadata = _read_tail(path)
+    except secret_store.PrivatePathError:
+        return _unavailable(report, 'not_readable', secret_store.PRIVATE_PATH_REFUSAL, hint)
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return _unavailable(report, 'not_found', 'The error log file %s was not found on this computer.' % path, hint)
     except OSError:

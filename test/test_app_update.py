@@ -1929,6 +1929,52 @@ class TestUpdateStaging(unittest.TestCase):
         manifest = json.loads((self.updates / 'staged-update.json').read_text())
         self.assertEqual(manifest['platform'], 'win32')
 
+    def test_cross_tag_checksum_and_manual_asset_urls_are_ignored(self):
+        """Security abuse case (#4): a .sha256 or manual download asset pointing
+        to another release tag must be ignored by check_for_updates, _checksum_url,
+        and match_asset_for_platform."""
+        name = 'myflames-99.0.0-linux-x64.AppImage'
+        here = app_update.GITHUB_RELEASES_URL + '/download/v99.0.0/' + name
+        other_tag = app_update.GITHUB_RELEASES_URL + '/download/v98.0.0/' + name
+        assets_cross_checksum = [
+            {'name': name, 'browser_download_url': here, 'size': 42},
+            {'name': name + '.sha256', 'browser_download_url': other_tag + '.sha256'},
+        ]
+        with patch.object(app_update, '_read_release', return_value=json.dumps(
+                {'tag_name': 'v99.0.0', 'assets': assets_cross_checksum}).encode()), \
+                patch.object(app_update, 'detect_system_target', return_value=('linux', 'x86_64')), \
+                patch.dict(app_update._CACHE, clear=True), \
+                patch.dict(os.environ, {'MYFLAMES_TEST_UPDATE': ''}):
+            result = check_for_updates(force=True)
+        self.assertEqual(result['asset_name'], name)
+        self.assertEqual(result['update_asset_name'], name)
+        self.assertIsNone(result['asset_checksum_url'])
+        self.assertIsNone(result['update_checksum_url'])
+        # Cross-tag manual asset itself is also ignored.
+        assets_cross_binary = [
+            {'name': name, 'browser_download_url': other_tag, 'size': 42},
+            {'name': name + '.sha256', 'browser_download_url': here + '.sha256'},
+        ]
+        with patch.object(app_update, '_read_release', return_value=json.dumps(
+                {'tag_name': 'v99.0.0', 'assets': assets_cross_binary}).encode()), \
+                patch.object(app_update, 'detect_system_target', return_value=('linux', 'x86_64')), \
+                patch.dict(app_update._CACHE, clear=True), \
+                patch.dict(os.environ, {'MYFLAMES_TEST_UPDATE': ''}):
+            result = check_for_updates(force=True)
+        self.assertIsNone(result['asset_name'])
+        self.assertIsNone(result['asset_url'])
+        self.assertIsNone(result['asset_checksum_url'])
+        self.assertIsNone(result['update_asset_name'])
+        self.assertIsNone(result['update_checksum_url'])
+        # Direct helper calls enforce the tag when supplied, and prefer a matching entry over a cross-tag decoy.
+        self.assertIsNone(app_update._checksum_url(assets_cross_checksum, assets_cross_checksum[0], 'v99.0.0'))
+        self.assertIsNone(match_asset_for_platform(assets_cross_binary, 'linux', 'x64', tag='v99.0.0'))
+        mixed = [
+            {'name': name + '.sha256', 'browser_download_url': other_tag + '.sha256'},
+            {'name': name + '.sha256', 'browser_download_url': here + '.sha256'},
+        ]
+        self.assertEqual(app_update._checksum_url(mixed, {'name': name}, 'v99.0.0'), here + '.sha256')
+
 
 if __name__ == "__main__":
     unittest.main()

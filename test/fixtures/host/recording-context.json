@@ -1,0 +1,767 @@
+{
+ "partial": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "partial",
+   "statements": [
+    {
+     "count": 40,
+     "digest": "d1",
+     "schema": "shop",
+     "total_ms": 120.5
+    },
+    {
+     "count": 0,
+     "digest": "d2",
+     "schema": "shop",
+     "total_ms": 0.0
+    }
+   ]
+  },
+  "waits": {
+   "available": true,
+   "coverage": null,
+   "elapsed_s": 30,
+   "enable_caveat": "The UPDATE takes effect at once, for existing and new instances, and lasts until the server restarts; the my.cnf line (under [mysqld]) keeps it after a restart. Waits already in progress when you turn it on are missed, and file I/O on files that were already open (such as InnoDB tablespaces) is recorded only after they are reopened. Synch instruments add overhead on busy servers, so enable them for an investigation and turn them off afterwards.",
+   "engine": "mysql",
+   "flavor": "mysql",
+   "interval": 30,
+   "notes": [
+    "Wait time is summed across all threads, background threads included, so it can exceed the wall-clock window. Table I/O includes the file I/O and internal lock waits inside each call, which are counted again under their own events, so the classes are never added up.",
+    "InnoDB asynchronous I/O (read-ahead, page cleaner writes) is timed only for submitting the request, so its latency is understated. Bytes are exact (see I/O).",
+    "Since server start covers 16 min 40 s of uptime; the longest single wait (max) is since start too, never per window."
+   ],
+   "performance_schema": true,
+   "restarted": false,
+   "schema_version": "waits-1.0",
+   "server_product": "MySQL",
+   "server_version": "8.4.3",
+   "since_start": {
+    "classes": [
+     {
+      "class": "wait/io/table",
+      "count": 60,
+      "events": 1,
+      "explain": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "label": "Table I/O",
+      "wait_ms": 9
+     },
+     {
+      "class": "wait/synch/mutex",
+      "count": 4,
+      "events": 1,
+      "explain": "Short-term internal locks that protect shared memory structures.",
+      "label": "Mutexes",
+      "wait_ms": 0.2
+     }
+    ],
+    "events": [
+     {
+      "avg_ms": 0.15,
+      "class": "wait/io/table",
+      "class_label": "Table I/O",
+      "count": 60,
+      "event": "wait/io/table/sql/handler",
+      "max_ms": 0,
+      "meaning": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "timed": true,
+      "wait_ms": 9
+     },
+     {
+      "avg_ms": 0.05,
+      "class": "wait/synch/mutex",
+      "class_label": "Mutexes",
+      "count": 4,
+      "event": "wait/synch/mutex/innodb/log_sys_mutex",
+      "max_ms": 0,
+      "meaning": "Short-term internal locks that protect shared memory structures.",
+      "timed": true,
+      "wait_ms": 0.2
+     }
+    ],
+    "more": 0,
+    "uptime_s": 1030
+   },
+   "started_at": "2026-12-18T18:01:00+00:00",
+   "taken_at": "2026-12-18T18:01:30+00:00",
+   "unavailable": null,
+   "uptime_s": 1000,
+   "window": {
+    "classes": [
+     {
+      "class": "wait/io/table",
+      "count": 50,
+      "events": 1,
+      "explain": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "label": "Table I/O",
+      "wait_ms": 8,
+      "wait_ms_per_s": 0.267
+     }
+    ],
+    "events": [
+     {
+      "avg_ms": 0.16,
+      "class": "wait/io/table",
+      "class_label": "Table I/O",
+      "count": 50,
+      "event": "wait/io/table/sql/handler",
+      "meaning": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "timed": true,
+      "wait_ms": 8,
+      "wait_ms_per_s": 0.267
+     }
+    ],
+    "more": 0,
+    "status": "ok",
+    "untimed": []
+   }
+  }
+ },
+ "reset": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "reset",
+   "statements": []
+  },
+  "waits": {
+   "available": true,
+   "coverage": null,
+   "elapsed_s": 30,
+   "enable_caveat": "The UPDATE takes effect at once, for existing and new instances, and lasts until the server restarts; the my.cnf line (under [mysqld]) keeps it after a restart. Waits already in progress when you turn it on are missed, and file I/O on files that were already open (such as InnoDB tablespaces) is recorded only after they are reopened. Synch instruments add overhead on busy servers, so enable them for an investigation and turn them off afterwards.",
+   "engine": "mysql",
+   "flavor": "mysql",
+   "interval": 30,
+   "notes": [
+    "Wait time is summed across all threads, background threads included, so it can exceed the wall-clock window. Table I/O includes the file I/O and internal lock waits inside each call, which are counted again under their own events, so the classes are never added up.",
+    "InnoDB asynchronous I/O (read-ahead, page cleaner writes) is timed only for submitting the request, so its latency is understated. Bytes are exact (see I/O).",
+    "Since server start covers 16 min 40 s of uptime; the longest single wait (max) is since start too, never per window."
+   ],
+   "performance_schema": true,
+   "restarted": false,
+   "schema_version": "waits-1.0",
+   "server_product": "MySQL",
+   "server_version": "8.4.3",
+   "since_start": {
+    "classes": [],
+    "events": [],
+    "more": 0,
+    "uptime_s": 1030
+   },
+   "started_at": "2026-12-18T18:01:00+00:00",
+   "taken_at": "2026-12-18T18:01:30+00:00",
+   "unavailable": null,
+   "uptime_s": 1000,
+   "window": {
+    "classes": [],
+    "events": [],
+    "more": 0,
+    "status": "ok",
+    "untimed": []
+   }
+  }
+ },
+ "unavailable": {
+  "reason": "SQL context could not be sampled.",
+  "state": "unavailable"
+ },
+ "unknown": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "unknown",
+   "statements": []
+  },
+  "waits": null
+ },
+ "waits_capped": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "partial",
+   "statements": [
+    {
+     "count": 15,
+     "digest": "d1",
+     "schema": "shop",
+     "total_ms": 60.0
+    }
+   ]
+  },
+  "waits": {
+   "available": true,
+   "coverage": null,
+   "elapsed_s": 30,
+   "enable_caveat": "The UPDATE takes effect at once, for existing and new instances, and lasts until the server restarts; the my.cnf line (under [mysqld]) keeps it after a restart. Waits already in progress when you turn it on are missed, and file I/O on files that were already open (such as InnoDB tablespaces) is recorded only after they are reopened. Synch instruments add overhead on busy servers, so enable them for an investigation and turn them off afterwards.",
+   "engine": "mysql",
+   "flavor": "mysql",
+   "interval": 30,
+   "notes": [
+    "2 event(s) were counted but not timed, so they are not ranked: wait/synch/mutex/innodb/untimed_1, wait/synch/mutex/innodb/untimed_2.",
+    "Wait time is summed across all threads, background threads included, so it can exceed the wall-clock window. Table I/O includes the file I/O and internal lock waits inside each call, which are counted again under their own events, so the classes are never added up.",
+    "InnoDB asynchronous I/O (read-ahead, page cleaner writes) is timed only for submitting the request, so its latency is understated. Bytes are exact (see I/O).",
+    "Since server start covers 16 min 40 s of uptime; the longest single wait (max) is since start too, never per window."
+   ],
+   "performance_schema": true,
+   "restarted": false,
+   "schema_version": "waits-1.0",
+   "server_product": "MySQL",
+   "server_version": "8.4.3",
+   "since_start": {
+    "classes": [
+     {
+      "class": "wait/io/file",
+      "count": 276,
+      "events": 23,
+      "explain": "Reads, writes, syncs and opens of files: data files, redo and undo logs, binary logs, temporary files.",
+      "label": "File I/O",
+      "wait_ms": 27.6
+     }
+    ],
+    "events": [
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 23,
+      "event": "wait/io/file/innodb/ev_22",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_22).",
+      "timed": true,
+      "wait_ms": 2.3
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 22,
+      "event": "wait/io/file/innodb/ev_21",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_21).",
+      "timed": true,
+      "wait_ms": 2.2
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 21,
+      "event": "wait/io/file/innodb/ev_20",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_20).",
+      "timed": true,
+      "wait_ms": 2.1
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 20,
+      "event": "wait/io/file/innodb/ev_19",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_19).",
+      "timed": true,
+      "wait_ms": 2
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 19,
+      "event": "wait/io/file/innodb/ev_18",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_18).",
+      "timed": true,
+      "wait_ms": 1.9
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 18,
+      "event": "wait/io/file/innodb/ev_17",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_17).",
+      "timed": true,
+      "wait_ms": 1.8
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 17,
+      "event": "wait/io/file/innodb/ev_16",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_16).",
+      "timed": true,
+      "wait_ms": 1.7
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 16,
+      "event": "wait/io/file/innodb/ev_15",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_15).",
+      "timed": true,
+      "wait_ms": 1.6
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 15,
+      "event": "wait/io/file/innodb/ev_14",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_14).",
+      "timed": true,
+      "wait_ms": 1.5
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 14,
+      "event": "wait/io/file/innodb/ev_13",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_13).",
+      "timed": true,
+      "wait_ms": 1.4
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 13,
+      "event": "wait/io/file/innodb/ev_12",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_12).",
+      "timed": true,
+      "wait_ms": 1.3
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 12,
+      "event": "wait/io/file/innodb/ev_11",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_11).",
+      "timed": true,
+      "wait_ms": 1.2
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 11,
+      "event": "wait/io/file/innodb/ev_10",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_10).",
+      "timed": true,
+      "wait_ms": 1.1
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 10,
+      "event": "wait/io/file/innodb/ev_09",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_09).",
+      "timed": true,
+      "wait_ms": 1
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 9,
+      "event": "wait/io/file/innodb/ev_08",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_08).",
+      "timed": true,
+      "wait_ms": 0.9
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 8,
+      "event": "wait/io/file/innodb/ev_07",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_07).",
+      "timed": true,
+      "wait_ms": 0.8
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 7,
+      "event": "wait/io/file/innodb/ev_06",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_06).",
+      "timed": true,
+      "wait_ms": 0.7
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 6,
+      "event": "wait/io/file/innodb/ev_05",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_05).",
+      "timed": true,
+      "wait_ms": 0.6
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 5,
+      "event": "wait/io/file/innodb/ev_04",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_04).",
+      "timed": true,
+      "wait_ms": 0.5
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 4,
+      "event": "wait/io/file/innodb/ev_03",
+      "max_ms": 0,
+      "meaning": "A file read, write or sync (innodb/ev_03).",
+      "timed": true,
+      "wait_ms": 0.4
+     }
+    ],
+    "more": 3,
+    "uptime_s": 1030
+   },
+   "started_at": "2026-12-18T18:01:00+00:00",
+   "taken_at": "2026-12-18T18:01:30+00:00",
+   "unavailable": null,
+   "uptime_s": 1000,
+   "window": {
+    "classes": [
+     {
+      "class": "wait/io/file",
+      "count": 276,
+      "events": 23,
+      "explain": "Reads, writes, syncs and opens of files: data files, redo and undo logs, binary logs, temporary files.",
+      "label": "File I/O",
+      "wait_ms": 27.6,
+      "wait_ms_per_s": 0.92
+     }
+    ],
+    "events": [
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 23,
+      "event": "wait/io/file/innodb/ev_22",
+      "meaning": "A file read, write or sync (innodb/ev_22).",
+      "timed": true,
+      "wait_ms": 2.3,
+      "wait_ms_per_s": 0.077
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 22,
+      "event": "wait/io/file/innodb/ev_21",
+      "meaning": "A file read, write or sync (innodb/ev_21).",
+      "timed": true,
+      "wait_ms": 2.2,
+      "wait_ms_per_s": 0.073
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 21,
+      "event": "wait/io/file/innodb/ev_20",
+      "meaning": "A file read, write or sync (innodb/ev_20).",
+      "timed": true,
+      "wait_ms": 2.1,
+      "wait_ms_per_s": 0.07
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 20,
+      "event": "wait/io/file/innodb/ev_19",
+      "meaning": "A file read, write or sync (innodb/ev_19).",
+      "timed": true,
+      "wait_ms": 2,
+      "wait_ms_per_s": 0.067
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 19,
+      "event": "wait/io/file/innodb/ev_18",
+      "meaning": "A file read, write or sync (innodb/ev_18).",
+      "timed": true,
+      "wait_ms": 1.9,
+      "wait_ms_per_s": 0.063
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 18,
+      "event": "wait/io/file/innodb/ev_17",
+      "meaning": "A file read, write or sync (innodb/ev_17).",
+      "timed": true,
+      "wait_ms": 1.8,
+      "wait_ms_per_s": 0.06
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 17,
+      "event": "wait/io/file/innodb/ev_16",
+      "meaning": "A file read, write or sync (innodb/ev_16).",
+      "timed": true,
+      "wait_ms": 1.7,
+      "wait_ms_per_s": 0.057
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 16,
+      "event": "wait/io/file/innodb/ev_15",
+      "meaning": "A file read, write or sync (innodb/ev_15).",
+      "timed": true,
+      "wait_ms": 1.6,
+      "wait_ms_per_s": 0.053
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 15,
+      "event": "wait/io/file/innodb/ev_14",
+      "meaning": "A file read, write or sync (innodb/ev_14).",
+      "timed": true,
+      "wait_ms": 1.5,
+      "wait_ms_per_s": 0.05
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 14,
+      "event": "wait/io/file/innodb/ev_13",
+      "meaning": "A file read, write or sync (innodb/ev_13).",
+      "timed": true,
+      "wait_ms": 1.4,
+      "wait_ms_per_s": 0.047
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 13,
+      "event": "wait/io/file/innodb/ev_12",
+      "meaning": "A file read, write or sync (innodb/ev_12).",
+      "timed": true,
+      "wait_ms": 1.3,
+      "wait_ms_per_s": 0.043
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 12,
+      "event": "wait/io/file/innodb/ev_11",
+      "meaning": "A file read, write or sync (innodb/ev_11).",
+      "timed": true,
+      "wait_ms": 1.2,
+      "wait_ms_per_s": 0.04
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 11,
+      "event": "wait/io/file/innodb/ev_10",
+      "meaning": "A file read, write or sync (innodb/ev_10).",
+      "timed": true,
+      "wait_ms": 1.1,
+      "wait_ms_per_s": 0.037
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 10,
+      "event": "wait/io/file/innodb/ev_09",
+      "meaning": "A file read, write or sync (innodb/ev_09).",
+      "timed": true,
+      "wait_ms": 1,
+      "wait_ms_per_s": 0.033
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 9,
+      "event": "wait/io/file/innodb/ev_08",
+      "meaning": "A file read, write or sync (innodb/ev_08).",
+      "timed": true,
+      "wait_ms": 0.9,
+      "wait_ms_per_s": 0.03
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 8,
+      "event": "wait/io/file/innodb/ev_07",
+      "meaning": "A file read, write or sync (innodb/ev_07).",
+      "timed": true,
+      "wait_ms": 0.8,
+      "wait_ms_per_s": 0.027
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 7,
+      "event": "wait/io/file/innodb/ev_06",
+      "meaning": "A file read, write or sync (innodb/ev_06).",
+      "timed": true,
+      "wait_ms": 0.7,
+      "wait_ms_per_s": 0.023
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 6,
+      "event": "wait/io/file/innodb/ev_05",
+      "meaning": "A file read, write or sync (innodb/ev_05).",
+      "timed": true,
+      "wait_ms": 0.6,
+      "wait_ms_per_s": 0.02
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 5,
+      "event": "wait/io/file/innodb/ev_04",
+      "meaning": "A file read, write or sync (innodb/ev_04).",
+      "timed": true,
+      "wait_ms": 0.5,
+      "wait_ms_per_s": 0.017
+     },
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/file",
+      "class_label": "File I/O",
+      "count": 4,
+      "event": "wait/io/file/innodb/ev_03",
+      "meaning": "A file read, write or sync (innodb/ev_03).",
+      "timed": true,
+      "wait_ms": 0.4,
+      "wait_ms_per_s": 0.013
+     }
+    ],
+    "more": 3,
+    "status": "ok",
+    "untimed": [
+     {
+      "count": 4,
+      "event": "wait/synch/mutex/innodb/untimed_1"
+     },
+     {
+      "count": 2,
+      "event": "wait/synch/mutex/innodb/untimed_2"
+     }
+    ]
+   }
+  }
+ },
+ "waits_reset": {
+  "top": {
+   "note": "Deltas include only digests present in both top-200 samples.",
+   "state": "partial",
+   "statements": [
+    {
+     "count": 10,
+     "digest": "d1",
+     "schema": "shop",
+     "total_ms": 50.0
+    }
+   ]
+  },
+  "waits": {
+   "available": true,
+   "coverage": null,
+   "elapsed_s": 30,
+   "enable_caveat": "The UPDATE takes effect at once, for existing and new instances, and lasts until the server restarts; the my.cnf line (under [mysqld]) keeps it after a restart. Waits already in progress when you turn it on are missed, and file I/O on files that were already open (such as InnoDB tablespaces) is recorded only after they are reopened. Synch instruments add overhead on busy servers, so enable them for an investigation and turn them off afterwards.",
+   "engine": "mysql",
+   "flavor": "mysql",
+   "interval": 30,
+   "notes": [
+    "Wait counters went down between the snapshots (wait/io/table/sql/handler): someone truncated a Performance Schema summary table, or a counter wrapped. The window is dropped; refresh to sample again.",
+    "Wait time is summed across all threads, background threads included, so it can exceed the wall-clock window. Table I/O includes the file I/O and internal lock waits inside each call, which are counted again under their own events, so the classes are never added up.",
+    "InnoDB asynchronous I/O (read-ahead, page cleaner writes) is timed only for submitting the request, so its latency is understated. Bytes are exact (see I/O).",
+    "Since server start covers 16 min 40 s of uptime; the longest single wait (max) is since start too, never per window."
+   ],
+   "performance_schema": true,
+   "restarted": false,
+   "schema_version": "waits-1.0",
+   "server_product": "MySQL",
+   "server_version": "8.4.3",
+   "since_start": {
+    "classes": [
+     {
+      "class": "wait/io/table",
+      "count": 5,
+      "events": 1,
+      "explain": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "label": "Table I/O",
+      "wait_ms": 0.5
+     }
+    ],
+    "events": [
+     {
+      "avg_ms": 0.1,
+      "class": "wait/io/table",
+      "class_label": "Table I/O",
+      "count": 5,
+      "event": "wait/io/table/sql/handler",
+      "max_ms": 0,
+      "meaning": "Row operations through the storage engine interface (fetch, insert, update, delete). Each wait covers the whole engine call, so file I/O and internal lock waits inside it are counted here and again under their own events. InnoDB row lock waits have no event of their own and are inside this time too (Locks shows them).",
+      "timed": true,
+      "wait_ms": 0.5
+     }
+    ],
+    "more": 0,
+    "uptime_s": 1030
+   },
+   "started_at": "2026-12-18T18:01:00+00:00",
+   "taken_at": "2026-12-18T18:01:30+00:00",
+   "unavailable": null,
+   "uptime_s": 1000,
+   "window": {
+    "classes": [],
+    "events": [],
+    "status": "reset",
+    "untimed": []
+   }
+  }
+ }
+}

@@ -6893,9 +6893,15 @@ def redact(text, password=None, quoted=True, *, prose=False):
     URL credentials, and the connection's own
     *password* anywhere (also with doubled or backslash-escaped SQL quotes).
     Set *quoted* to False for URL passwords in non-SQL server values.
-    Set *prose* to True only for prose-only callers (the upgrade-check report)
-    to keep quoted values after a bare USING outside auth chains, EXECUTE/OPEN
-    USING lists, USING PASSWORD(...), and server syntax-error echoes."""
+    Set *prose* to True only for prose-only callers (the upgrade-check report
+    and Full analysis advice) to keep quoted values after a bare USING outside
+    auth chains, EXECUTE/OPEN USING lists, USING PASSWORD(...), and server
+    syntax-error echoes; every other credential, quoted or not, stays hidden
+    as in the default. Prose mode is for text myflames writes: a quoted value
+    after USING inside an executable comment (/*!...*/, /*M!...*/), after a
+    chain the first pass already shortened, or in a localized or cut syntax
+    echo can stay visible there, so server SQL and raw server errors never go
+    through it."""
     if text is None:
         return None
     text = str(text)
@@ -8196,7 +8202,7 @@ def _clause_echo_keyword_open(gaps, kw_start):
 
 def _clause_via_values(gaps, keyword, value_ends, visited_or, start=None, allow_or=None,
                        words=("USING",), first_words=None, continue_or_words=None, keyword_start=None,
-                       adj_ends=None, prose=False):
+                       adj_ends=None):
     """All (quote, value_start) credentials in an authentication chain:
     IDENTIFIED VIA|WITH plugin [USING|AS|BY ...] [OR plugin [USING|AS ...]]*,
     or standalone VIA|WITH plugin USING ... (continuing across OR once a value
@@ -8232,7 +8238,7 @@ def _clause_via_values(gaps, keyword, value_ends, visited_or, start=None, allow_
                     if text.startswith("(", val_at):
                         has_paren = True
                         val_at = gaps.skip(val_at + 1)
-                allow_literal_extra = (matched_kw in ("BY", "AS") and not prose and not has_paren)
+                allow_literal_extra = (matched_kw in ("BY", "AS") and not has_paren)
                 opened = _clause_quote(gaps, val_at, allow_backtick=allow_literal_extra)
                 if opened is not None:
                     quote, quote_at, val_start = opened
@@ -8834,9 +8840,9 @@ def _clause_value_start(gaps, keyword, prose=False, has_options=False):
         if call and text.startswith("(", gaps.skip(at + call.end())):
             at = gaps.skip(gaps.skip(at + call.end()) + 1)
             called = True
-        opened = _clause_quote(gaps, at, allow_backtick=(not prose and not called))
+        opened = _clause_quote(gaps, at, allow_backtick=not called)
         if opened is None:
-            return None if (called or prose) else _clause_bare(gaps, at, skip_calls=True)
+            return None if called else _clause_bare(gaps, at, skip_calls=True)
         if _phantom_value(gaps, keyword.start(), opened[1]):
             return "phantom", opened[1]
         return opened[0], opened[2]
@@ -8865,18 +8871,18 @@ def _clause_value_start(gaps, keyword, prose=False, has_options=False):
             if word != "PASSWORD":
                 return None
             in_options = (has_options and _clause_in_call(gaps, keyword.start(), ("OPTIONS",)))
-            opened = _clause_quote(gaps, at, allow_backtick=(in_options and not prose))
+            opened = _clause_quote(gaps, at, allow_backtick=in_options)
             if opened is not None:
                 if (_is_phantom_after_keyword(gaps, keyword.start(), opened[1])
                         or _comment_closes_literal_clause(gaps, keyword.start(), opened[1])):
                     return "phantom", opened[1]
                 return opened[0], opened[2]
-            if in_options and not prose:
+            if in_options:
                 return _clause_bare(gaps, at, skip_calls=False)
             return None
         at = gaps.skip(operator_end)
         bare_head = None
-        if not prose and bare_allowed and text[operator_end - 1] == "=":
+        if bare_allowed and text[operator_end - 1] == "=":
             if word in _CLAUSE_BARE_PASSWORD_OPTIONS:
                 bare_head = "OPTION"
             elif word == "PASSWORD":
@@ -8929,7 +8935,7 @@ def _clause_value_start(gaps, keyword, prose=False, has_options=False):
         if text.startswith("(", at):
             called_pw = True
             at = gaps.skip(at + 1)
-    allow_bare = (word == "IDENTIFIED" and not prose and not called_pw)
+    allow_bare = (word == "IDENTIFIED" and not called_pw)
     opened = _clause_quote(gaps, at, allow_backtick=allow_bare)
     if opened is None:
         return _clause_bare(gaps, at, skip_calls=False) if allow_bare else None
@@ -9200,9 +9206,11 @@ def _redact_clause_fallback(text, prose=False, folded=_UNSET):
     belongs) value even when glued to its keyword, inside a commented-out
     clause, after an unmatched quote, in VIA/WITH ... OR chains, in
     EXECUTE/OPEN ... USING parameter lists, or joined by literal concatenation.
-    When *prose* is True (upgrade-check report only), a quoted value after a
-    bare USING outside auth chains, EXECUTE/OPEN USING, USING PASSWORD(...),
-    and server syntax-error echoes stays intact. Every keyword's value is found
+    When *prose* is True (upgrade-check report and Full analysis advice), a
+    quoted value after a bare USING outside auth chains, EXECUTE/OPEN USING,
+    USING PASSWORD(...), and server syntax-error echoes stays intact; nothing
+    else differs from the default (see redact() for the USING cases prose mode
+    can miss). Every keyword's value is found
     on the same text and the hidden ranges are merged. Linear: gaps, quotes,
     value ends, OR links, dynamic expressions, concatenation walks, parameter
     positions and parenthesized scans are memoized pass-wide."""
@@ -9245,7 +9253,7 @@ def _redact_clause_fallback(text, prose=False, folded=_UNSET):
                 opened_list = _clause_via_values(
                     gaps, keyword, value_ends, visited_or, start=chain_at, allow_or=True,
                     words=("USING", "AS"), first_words=("USING", "AS", "BY"),
-                    adj_ends=adj_ends, prose=prose)
+                    adj_ends=adj_ends)
             else:
                 opened = _clause_value_start(gaps, keyword, prose=prose, has_options=has_options)
                 opened_list = () if opened is None else (opened,)
@@ -9257,7 +9265,7 @@ def _redact_clause_fallback(text, prose=False, folded=_UNSET):
                 gaps, keyword, value_ends, visited_or,
                 allow_or=(word == "VIA" or in_echo),
                 words=("USING", "AS") if in_echo else ("USING",),
-                continue_or_words=("USING", "AS"), adj_ends=adj_ends, prose=prose)
+                continue_or_words=("USING", "AS"), adj_ends=adj_ends)
         else:
             opened = _clause_value_start(gaps, keyword, prose=prose, has_options=has_options)
             opened_list = () if opened is None else (opened,)
@@ -9280,7 +9288,7 @@ def _redact_clause_fallback(text, prose=False, folded=_UNSET):
                         visited_or.add(after_or)
                         chained += _clause_via_values(
                             gaps, keyword, value_ends, visited_or, start=after_or, allow_or=True,
-                            words=("USING", "AS"), adj_ends=adj_ends, prose=prose)
+                            words=("USING", "AS"), adj_ends=adj_ends)
                     elif after_val < size and text[after_val] == ",":
                         param_at = gaps.skip(after_val + 1)
                         if param_at not in visited_params:

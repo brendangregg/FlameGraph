@@ -113,7 +113,7 @@ first use of the Mermaid view. Mermaid's ELK layout (elkjs) is not included:
 the build replaces it with a stub (apps/workspace/src/mermaidLayoutStub.ts),
 and the Mermaid view always uses the dagre layout.
 
-The desktop app for macOS and Windows includes the MySQL command-line client
+The desktop app for macOS, Windows and Linux includes the MySQL command-line client
 programs mysql and mysqldump from MySQL 8.4.13 Community Server
 (https://www.mysql.com), Copyright (c) 1997, 2026, Oracle and/or its
 affiliates, with the OpenSSL 3.5 libraries Oracle ships beside them

@@ -60,11 +60,11 @@
   "deb": {
     "packageName": "myflames",
     "artifactName": "myflames-${version}-linux-x64.deb",
-    "recommends": ["libsecret-tools", "zenity"]
+    "recommends": ["zenity"]
   },
   "rpm": {
     "packageName": "myflames",
     "artifactName": "myflames-${version}-linux-x64.rpm",
-    "fpm": ["--rpm-tag", "Recommends: libsecret, zenity", "--directories", "/opt/myflames"]
+    "fpm": ["--rpm-tag", "Recommends: zenity", "--directories", "/opt/myflames"]
   }
 }

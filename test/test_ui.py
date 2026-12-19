@@ -488,7 +488,7 @@ class TestClientToolsAPI(unittest.TestCase):
         facts = mock.patch.object(client_tools, '_FACTS', collections.OrderedDict())
         facts.start()
         self.addCleanup(facts.stop)
-        self.workspace = types.SimpleNamespace(store=WorkspaceStore(Path(self.temp.name) / 'workspace.sqlite3'),
+        self.workspace = types.SimpleNamespace(store=WorkspaceStore(Path(self.temp.name) / '.myflames' / 'workspace.sqlite3'),
                                                token='test-token', editor=EditorSessions())
         self.addCleanup(self.workspace.editor.close)
 

@@ -1032,3 +1032,83 @@ test('a stale per-launch temp folder from an earlier launch is removed at start'
     assert.notEqual(fresh, stale);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('backendEnvironment passes validated desktop private roots on linux, darwin and win32', () => {
+  const none = { readdirSync() { throw new Error('none'); } };
+  // Linux: distinct config dataDirectory and XDG machineDirectory plus runtime and temp.
+  const linux = backendEnvironment(
+    '/home/jane/.config/myflames-desktop',
+    { PATH: '/usr/bin', MYFLAMES_PRIVATE_DIRS: '["/evil/injected"]' },
+    'linux',
+    none,
+    null,
+    {
+      machineDirectory: '/home/jane/.local/share/myflames-desktop',
+      tempDirectory: '/home/jane/.local/share/myflames-desktop/runtime/temp-1234',
+    },
+  );
+  assert.deepEqual(JSON.parse(linux.MYFLAMES_PRIVATE_DIRS), [
+    '/home/jane/.config/myflames-desktop',
+    '/home/jane/.local/share/myflames-desktop',
+    '/home/jane/.local/share/myflames-desktop/runtime',
+    '/home/jane/.local/share/myflames-desktop/runtime/temp-1234',
+  ]);
+  // macOS: single root for dataDirectory and machineDirectory (deduplicated), plus runtime/temp, including ':' in path.
+  const darwin = backendEnvironment(
+    '/Users/a:b/Library/Application Support/myflames-desktop',
+    { PATH: '/usr/bin', MYFLAMES_PRIVATE_DIRS: '/evil' },
+    'darwin',
+    none,
+    null,
+    {
+      machineDirectory: '/Users/a:b/Library/Application Support/myflames-desktop',
+      tempDirectory: '/Users/a:b/Library/Application Support/myflames-desktop/runtime/temp-5678',
+    },
+  );
+  assert.deepEqual(JSON.parse(darwin.MYFLAMES_PRIVATE_DIRS), [
+    '/Users/a:b/Library/Application Support/myflames-desktop',
+    '/Users/a:b/Library/Application Support/myflames-desktop/runtime',
+    '/Users/a:b/Library/Application Support/myflames-desktop/runtime/temp-5678',
+  ]);
+  // Windows: roaming dataDirectory and machine-local machineDirectory plus runtime and temp.
+  const win = backendEnvironment(
+    'C:\\Users\\jane\\AppData\\Roaming\\myflames-desktop',
+    { PATH: 'C:\\Windows\\System32', MYFLAMES_PRIVATE_DIRS: '["C:\\\\evil"]' },
+    'win32',
+    none,
+    null,
+    {
+      machineDirectory: 'C:\\Users\\jane\\AppData\\Local\\myflames-desktop',
+      tempDirectory: 'C:\\Users\\jane\\AppData\\Local\\myflames-desktop\\runtime\\temp-9abc',
+    },
+  );
+  assert.deepEqual(JSON.parse(win.MYFLAMES_PRIVATE_DIRS), [
+    'C:\\Users\\jane\\AppData\\Roaming\\myflames-desktop',
+    'C:\\Users\\jane\\AppData\\Local\\myflames-desktop',
+    'C:\\Users\\jane\\AppData\\Local\\myflames-desktop\\runtime',
+    'C:\\Users\\jane\\AppData\\Local\\myflames-desktop\\runtime\\temp-9abc',
+  ]);
+  // Relative, empty, root, traversal, drive-relative and control-char values are ignored.
+  const filteredPosix = backendEnvironment(
+    '/desktop',
+    { PATH: '/usr/bin' },
+    'linux',
+    none,
+    null,
+    { machineDirectory: 'relative/path', runtimeDirectory: '/', tempDirectory: '/bad/../path' },
+  );
+  assert.deepEqual(JSON.parse(filteredPosix.MYFLAMES_PRIVATE_DIRS), ['/desktop', '/desktop/runtime']);
+  const filteredWin = backendEnvironment(
+    'C:\\desktop',
+    { PATH: 'C:\\Windows\\System32' },
+    'win32',
+    none,
+    null,
+    { machineDirectory: '\\drive-relative', runtimeDirectory: 'C:\\', tempDirectory: 'C:relative' },
+  );
+  assert.deepEqual(JSON.parse(filteredWin.MYFLAMES_PRIVATE_DIRS), ['C:\\desktop', 'C:\\desktop\\runtime']);
+  // Wiring check: main.cjs passes machineDirectory and tempDirectory into backendEnvironment.
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  assert.match(main, /const tempDirectory = launchTempDirectory\(machineDirectory\);/);
+  assert.match(main, /backendEnvironment\([^;]*\{\s*machineDirectory,\s*tempDirectory\s*\}/);
+});

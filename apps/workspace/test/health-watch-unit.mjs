@@ -9,7 +9,7 @@ import { build } from "esbuild";
 process.env.TZ = "America/Sao_Paulo";
 const result = await build({
   stdin: {
-    contents: `export { judgeWatch, switchHealthConnection, rememberHealth, clockTime, localMinute, watchConditions, emptyHealth, groupStatusText, pendingTrendText, createHealthRefresh, healthAutoPreference } from './src/Health'; export { trendRange } from './src/kit';`,
+    contents: `export { judgeWatch, switchHealthConnection, rememberHealth, clockTime, localMinute, watchConditions, emptyHealth, groupStatusText, pendingTrendText, createHealthRefresh, healthAutoPreference } from './src/Health'; export { trendRange } from './src/tiles';`,
     loader: "tsx", resolveDir: new URL("..", import.meta.url).pathname,
   },
   bundle: true, platform: "node", format: "cjs", write: false,

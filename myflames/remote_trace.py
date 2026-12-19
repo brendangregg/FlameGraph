@@ -13,7 +13,6 @@ import hashlib
 import json
 import math
 import os
-import posixpath
 import re
 import secrets
 import threading
@@ -228,6 +227,54 @@ def _sql_pid(conn):
     return None
 
 
+def _thread_snapshot(conn, pid):
+    """One bounded, window-local P_S snapshot on the already proved SQL route.
+
+    Never retain this map in the proof cache: OS IDs can be reused. Matching
+    the main thread is required even when a pid-file proof was sufficient
+    to authorize the host read (containers may expose another PID namespace).
+    """
+    prefix = 'Thread kinds come from OS thread names only: '
+    # Column names and main-thread NAME: ../mysql-server/storage/perfschema/
+    # table_threads.cc:54-70; ../mariadb-server/storage/perfschema/table_threads.cc:50-65.
+    # Both return SQL NULL for background PROCESSLIST_ID: MariaDB:225-230,
+    # MySQL:369-374. Connector.query_rows represents SQL NULL as the string "NULL".
+    try:
+        rows = conn.query_rows(
+            'SELECT THREAD_OS_ID, NAME, TYPE, PROCESSLIST_ID FROM performance_schema.threads '
+            'WHERE THREAD_OS_ID IS NOT NULL LIMIT 4096')[:4096]
+        if not rows:
+            # Read-only global switch: ../mysql-server/sql/sys_vars.cc:570-574;
+            # ../mariadb-server/sql/sys_vars.cc:89-92. An empty table alone does
+            # not prove that instrumentation is disabled.
+            enabled = conn.query_rows('SELECT @@performance_schema')
+            if enabled and enabled[0] and str(enabled[0][0]).upper() in ('0', 'OFF'):
+                return {'threads': {}, 'note': prefix + 'Performance Schema is off.'}
+        indexed, main = {}, []
+        for row in rows:
+            if len(row) != 4:
+                continue
+            tid = remote_service._positive_pid(row[0])
+            if row[1] == 'thread/sql/main':
+                main.append(tid)
+            if tid is not None:
+                indexed[str(tid)] = {'NAME': row[1], 'TYPE': row[2],
+                                     'PROCESSLIST_ID': None if str(row[3]).upper() in ('NULL', '0')
+                                     else row[3]}
+        if not main:
+            return {'threads': {}, 'note': prefix + 'Performance Schema main thread is unavailable; '
+                    'the PID namespace cannot be verified.'}
+        if main != [pid]:
+            return {'threads': {}, 'note': prefix + 'PID namespace differs from the proved mysqld PID.'}
+        note = ('Performance Schema thread kinds are limited to 4096 rows; '
+                'unmatched threads use OS thread names.') if len(rows) == 4096 else None
+        return {'threads': indexed, 'note': note}
+    except (ValueError, ConnectorError):
+        # Do not expose server errors or make optional labels affect proof or
+        # recording authorization. Cancellation still propagates to the caller.
+        return {'threads': {}, 'note': prefix + 'Performance Schema read failed.'}
+
+
 def _pid(conn, remote, sql=None):
     pid = _sql_pid(conn)
     if pid:
@@ -350,12 +397,22 @@ def _paths(conn):
     # mysql-server/sql/sys_vars.cc and mariadb-server/sql/sys_vars.cc define
     # datadir, tmpdir, log_bin_basename; InnoDB defines log_group_home_dir.
     rows = conn.query_rows("SHOW GLOBAL VARIABLES WHERE Variable_name IN "
-                          "('datadir', 'innodb_log_group_home_dir', 'log_bin_basename', 'tmpdir')")
+                          "('datadir', 'innodb_log_group_home_dir', 'log_bin_basename', 'tmpdir', 'port')")
     values = {str(row[0]).lower(): row[1] for row in rows if len(row) == 2}
+    # Both Sys_port definitions allow 0..65535: mysql-server/sql/sys_vars.cc:3479
+    # and mariadb-server/sql/sys_vars.cc:3156. Preserve zero (no TCP listener),
+    # rather than substituting the client default for the server's actual port.
+    port = values.get('port')
+    port = int(port) if type(port) is int or (isinstance(port, str) and re.fullmatch(r'[0-9]{1,5}', port)) else None
+    if port is not None and not 0 <= port <= 65535:
+        port = None
+    # Keep the file prefix intact; host_metrics._role_paths owns dirname.
+    # rpl_make_log_name: mysql-server/sql/mysqld.cc:4840-4868 and
+    # mariadb-server/sql/mysqld.cc:3906-3928. fn_format keeps a supplied
+    # relative directory without MY_RELATIVE_PATH (mysys/mf_format.cc:85-96
+    # and mysys/mf_format.c:38-52 respectively); _role_paths resolves it.
     result = {'datadir': values.get('datadir'), 'redo': values.get('innodb_log_group_home_dir'),
-              'binlog': values.get('log_bin_basename'), 'tmpdir': values.get('tmpdir')}
-    if result['binlog']:
-        result['binlog'] = posixpath.dirname(result['binlog'])
+              'binlog': values.get('log_bin_basename'), 'tmpdir': values.get('tmpdir'), 'port': port}
     return result
 
 
@@ -512,6 +569,15 @@ def _restore_host_family_facts(redacted, original):
             if isinstance(red_diag, dict) and isinstance(raw_diag, dict):
                 if raw_diag.get('status') in _FAMILY_STATUSES:
                     red_diag['status'] = raw_diag['status']
+    raw_metrics = original.get('metrics')
+    view_metrics = redacted.get('metrics')
+    if isinstance(raw_metrics, list) and isinstance(view_metrics, list) and len(raw_metrics) == len(view_metrics):
+        for red_metric, raw_metric in zip(view_metrics, raw_metrics):
+            if isinstance(red_metric, dict) and isinstance(raw_metric, dict):
+                if raw_metric.get('status') in _FAMILY_STATUSES:
+                    red_metric['status'] = raw_metric['status']
+                if raw_metric.get('group') == 'host':
+                    red_metric['group'] = 'host'
 
 
 def _redacted_proof(raw, secrets):
@@ -694,9 +760,13 @@ def host(payload, workspace):
                 _current(workspace, target)
                 if _start_time(remote, pid) != start_time:
                     _refuse('The database process restarted during the reading. Read host again.', 'pid_changed')
+                # Bracket the SQL map with proc snapshots. Matching thread
+                # start times then exclude IDs reused around this read.
+                thread_snapshot = _thread_snapshot(conn, pid)
                 second = host_metrics.take_sample(remote, pid, paths=paths)
             sql_second = health.take_sample(conn)
-        report = host_metrics.compare(first, second)
+        report = host_metrics.compare(first, second, threads=thread_snapshot['threads'],
+                                      thread_note=thread_snapshot['note'])
         report['ebpf'] = ready['ebpf']
         sql = {'variables': variables, 'status': sql_second['status'],
                'status_rates': _status_rates(sql_first, sql_second)}
@@ -1022,6 +1092,7 @@ def _execute(workspace, job, audit):
         known.append(session_pw)
     context_samples = {}
     confirmed_exit = False
+    cancelled_at_exit = None
     spawn_claim = None
 
     def release_spawn_claim():
@@ -1063,6 +1134,8 @@ def _execute(workspace, job, audit):
             def context_sample(which):
                 try:
                     with read_cancel.scope(event):
+                        if which == 'second' and 'threads' not in context_samples:
+                            context_samples['threads'] = _thread_snapshot(conn, details['pid'])
                         context_samples[which] = _context_sample(conn)
                 except (ValueError, ConnectorError, read_cancel.CancelledRead):
                     pass  # Missing optional context never changes trace authorization.
@@ -1099,30 +1172,51 @@ def _execute(workspace, job, audit):
                 timer.daemon = True
                 timer.start()
 
-            result = galera_host.run(details['argv'], target['ssh'], secret, details['kill_budget_s'],
-                                     trace=True, parse_only=True,
-                                     stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
-                                     cancel=event, host_key_alias=remote_service._host_key_alias(target['ssh']),
-                                     before_login=before_spawn, on_spawn=spawned)
-            # Popen failure returns without on_spawn. Release its transaction
-            # before audit completion opens another SQLite writer.
-            release_spawn_claim()
-            outcome = result.get('outcome')
-            truncated = bool(result.get('truncated'))
-            reason = result.get('reason')
-            display_output = result.get('output') or ''
-            raw_output = galera_host.parse_text(result)
-            del result
-            # Successful transport exit is conclusive even if parsing fails.
-            # An SSH error without bpftrace output remains uncertain.
-            confirmed_exit = (outcome == 'ok'
-                              or (outcome == 'error' and bool(raw_output or display_output)))
-            if event.is_set():
-                state, message, parsed = 'cancelled', CANCEL_MESSAGE, None
-            elif (truncated
-                  or _utf8_exceeds(raw_output, OUTPUT_CAP)
-                  or (display_output and display_output is not raw_output
-                      and _utf8_exceeds(display_output, OUTPUT_CAP))):
+            try:
+                result = galera_host.run(details['argv'], target['ssh'], secret, details['kill_budget_s'],
+                                         trace=True, parse_only=True,
+                                         stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
+                                         cancel=event, host_key_alias=remote_service._host_key_alias(target['ssh']),
+                                         before_login=before_spawn, on_spawn=spawned)
+                # Freeze the transport result before waiting for optional SQL.
+                # Stop during that wait must not discard a completed recording.
+                cancelled_at_exit = event.is_set()
+                outcome = result.get('outcome')
+                truncated = bool(result.get('truncated'))
+                reason = result.get('reason')
+                display_output = result.get('output') or ''
+                # A clean transport exit remains conclusive even if extracting
+                # or parsing output, optional reads, or timer cleanup raises.
+                confirmed_exit = (outcome == 'ok' or (outcome == 'error' and bool(display_output)))
+                # Popen failure returns without on_spawn. Release its transaction
+                # before audit completion opens another SQLite writer.
+                release_spawn_claim()
+                raw_output = galera_host.parse_text(result)
+                confirmed_exit = confirmed_exit or (outcome == 'error' and bool(raw_output))
+                truncated = (truncated or _utf8_exceeds(raw_output, OUTPUT_CAP)
+                             or (bool(display_output) and display_output is not raw_output
+                                 and _utf8_exceeds(display_output, OUTPUT_CAP)))
+                del result
+            finally:
+                # The timer samples at the window's end, before symbol resolution.
+                # Drain it while SQL is still open, including when run/parse_text
+                # raises, so no callback can use a closed connection.
+                if timer is not None:
+                    try:
+                        timer.cancel()
+                    finally:
+                        timer.join()
+            # An early exit needs a fallback only when its output will be parsed.
+            # Failed, truncated or unspawned runs need no optional SQL end sample.
+            will_parse = (job['spawned'] and not cancelled_at_exit and not truncated
+                          and (outcome == 'ok' or (outcome == 'error' and bool(raw_output))))
+            if will_parse and 'threads' not in context_samples:
+                context_sample('second')
+            thread_snapshot = context_samples.get('threads') or {'threads': {}, 'note': None}
+            if cancelled_at_exit:
+                state, message, parsed = 'cancelled', (CANCEL_MESSAGE if job['spawned'] else
+                                                       'Cancelled before SSH started; nothing was run.'), None
+            elif truncated:
                 state, message, parsed = 'failed', ('Recording output exceeded the %d MiB limit. Record for fewer '
                                                     'seconds.' % (OUTPUT_CAP >> 20)), None
             elif outcome != 'ok':
@@ -1137,6 +1231,7 @@ def _execute(workspace, job, audit):
                     del display_output
                     detail = ebpf_catalog.parse(details['catalog_id'], raw_output,
                                                 details['version'],
+                                                threads=thread_snapshot['threads'],
                                                 arch=details.get('arch'),
                                                 hide=known)
                     del raw_output
@@ -1147,19 +1242,24 @@ def _execute(workspace, job, audit):
                 del display_output
                 parsed = ebpf_catalog.parse(details['catalog_id'], raw_output,
                                             details['version'],
+                                            threads=thread_snapshot['threads'],
                                             arch=details.get('arch'),
                                             hide=known)
                 del raw_output
+                thread_note = thread_snapshot['note']
+                if thread_snapshot['threads']:
+                    reuse_note = ("Thread kinds come from one Performance Schema read at the end of the window; "
+                                  "a thread that ended and whose ID was reused during the window can show "
+                                  "the newer thread's kind.")
+                    thread_note = (thread_note + ' ' if thread_note else '') + reuse_note
+                parsed['thread_kinds_note'] = thread_note
+                if thread_note:
+                    parsed.setdefault('notes', []).append(thread_note)
                 parsed = _safe_result(parsed, known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
                 if state == 'done':
                     confirmed_exit = True
-            # Join before leaving the SQL context. Cancel propagates to any
-            # in-flight SQL client via read_cancel, including the timer thread.
-            if timer is not None:
-                timer.cancel()
-                timer.join()
             context = {'state': 'unavailable', 'reason': 'SQL context could not be sampled.'}
             if 'first' in context_samples and state == 'done':
                 if 'second' not in context_samples:
@@ -1189,18 +1289,16 @@ def _execute(workspace, job, audit):
                 known.append(ssh_secret)
         except Exception:
             pass
-        state = 'cancelled' if event.is_set() else 'failed'
+        cancelled = event.is_set() if cancelled_at_exit is None else cancelled_at_exit
+        state = 'cancelled' if cancelled else 'failed'
         message = (CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.') \
-            if event.is_set() else _redact_text(str(exc), known)
+            if cancelled else _redact_text(str(exc), known)
         with _LOCK:
             job['public'].update(state=state, message=message)
         audit.complete(('error' if confirmed_exit else 'unknown') if job['spawned'] else 'refused',
                        outcome=state, message=message)
     finally:
         release_spawn_claim()
-        if timer is not None:
-            timer.cancel()
-            timer.join()
         with _LOCK:
             job['public']['finished_at'] = _iso()
             claim = _BUSY.get(target['host_key'])
@@ -1235,8 +1333,10 @@ def cancel(payload, workspace):
         result['busy_until'] = _iso(busy) if busy is not None else None
         if worker is None or worker.is_alive():
             result['message'] = 'Stop requested; waiting for the local SSH process to end.'
-        else:
+        elif result.get('state') == 'cancelled':
             result['message'] = CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.'
+        # A recording that finished before Stop took effect keeps its own
+        # state and message: Stop never claims a cancellation it did not make.
         return result
 
 

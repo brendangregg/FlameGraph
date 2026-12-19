@@ -1094,3 +1094,164 @@ class TestJobs(unittest.TestCase):
                 manager.start_upload(opener, LABEL, [good, bad], '/logs', 'fail')
         self.assertEqual(manager.jobs(), [])
         opener.assert_not_called()
+
+    def test_upload_and_download_refuse_desktop_runtime_and_updates_folders(self):
+        """Security abuse case (#1): uploading the runtime folder or downloading
+        staged-update.json and an AppImage into the updates folder must be refused."""
+        machine_dir = os.path.join(self.root, '.local', 'share', 'myflames-desktop')
+        runtime_dir = os.path.join(machine_dir, 'runtime')
+        temp_dir = os.path.join(runtime_dir, 'temp-12345678-1234-1234-1234-123456789abc')
+        updates_dir = os.path.join(machine_dir, 'updates')
+        for folder in (temp_dir, updates_dir):
+            os.makedirs(folder)
+        option_file = os.path.join(temp_dir, 'myflames-db.cnf')
+        with open(option_file, 'wb') as stream:
+            stream.write(b'[client]\npassword="top-secret"\n')
+        remote = FakeTransfer(tree={})
+        remote.directory('/')
+        remote.directory('/logs')
+        remote.file('/staged-update.json', b'{"schema_version":"staged-update-1.0"}')
+        remote.file('/myflames-99.0.0-linux-x64.AppImage', b'fake-appimage')
+        manager, session = self.manager(remote)
+        env = {
+            'MYFLAMES_PRIVATE_DIRS': json.dumps([machine_dir, runtime_dir, temp_dir]),
+            'MYFLAMES_UPDATES_DIR': updates_dir,
+        }
+        with mock.patch.dict(os.environ, env):
+            for source in (runtime_dir, temp_dir, option_file):
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'private to myflames'):
+                    manager.start_upload(manager.opener, LABEL, [source], '/logs', 'fail')
+            with self.assertRaisesRegex(ValueError, 'private to myflames'):
+                manager.start_download(
+                    manager.opener, LABEL,
+                    ['/staged-update.json', '/myflames-99.0.0-linux-x64.AppImage'],
+                    updates_dir, 'overwrite')
+        self.assertEqual(os.listdir(updates_dir), [])
+        self.assertEqual(session.uploaded, {})
+
+    def test_recursive_upload_of_vault_parent_skips_vault_and_sends_no_secret_bytes(self):
+        """Security abuse case (#2): uploading a parent of .myflames ($HOME)
+        must skip the vault folder, send zero bytes from it, name no secret file,
+        and continue uploading public sibling files."""
+        vault_dir = os.path.join(self.root, '.myflames')
+        os.mkdir(vault_dir)
+        secret_bytes = b'SUPER-SECRET-VAULT-KEY-BYTES-0123'
+        with open(os.path.join(vault_dir, 'vault.key'), 'wb') as stream:
+            stream.write(secret_bytes)
+        with open(os.path.join(vault_dir, 'credentials.vault'), 'wb') as stream:
+            stream.write(b'{"entries":{"prod":"encrypted"}}')
+        self.local('public.txt', b'public-hello')
+        remote = FakeTransfer(tree={})
+        remote.directory('/')
+        remote.directory('/backup')
+        manager, session = self.manager(remote)
+        final = self.finish(manager, manager.start_upload(manager.opener, LABEL, [self.root], '/backup', 'fail'))
+        root_name = os.path.basename(self.root)
+        # Public sibling file uploaded cleanly; vault files never read or sent.
+        self.assertEqual(session.uploaded['/backup/%s/public.txt' % root_name], b'public-hello')
+        for uploaded_path, payload in session.uploaded.items():
+            self.assertNotIn('.myflames', uploaded_path)
+            self.assertNotIn('vault.key', uploaded_path)
+            self.assertNotIn(secret_bytes, payload)
+        for op, path in session.calls:
+            self.assertNotIn('.myflames', path, 'remote must not even get mkdir for private dir (%s %s)' % (op, path))
+            self.assertNotIn('vault.key', path)
+        skipped = [i for i in final['items'] if i['state'] == 'skipped']
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]['error'], 'This path is private to myflames and cannot be opened here.')
+        self.assertNotIn('vault', skipped[0]['error'].lower())
+        self.assertEqual(final['files_skipped'], 1)
+        self.assertEqual(final['files_done'], 1)
+
+    def test_recursive_download_into_home_refuses_vault_and_updates_and_continues(self):
+        """Security abuse case (#2): downloading a hostile remote tree into $HOME
+        must refuse .myflames and desktop updates folders, keep vault.key intact,
+        leave updates empty, and still download public files."""
+        vault_dir = os.path.join(self.root, '.myflames')
+        os.mkdir(vault_dir)
+        vault_key = os.path.join(vault_dir, 'vault.key')
+        with open(vault_key, 'wb') as stream:
+            stream.write(b'ORIGINAL-VAULT-KEY')
+        machine_dir = os.path.join(self.root, '.local', 'share', 'myflames-desktop')
+        updates_dir = os.path.join(machine_dir, 'updates')
+        os.makedirs(updates_dir)
+        remote = FakeTransfer(tree={})
+        for directory in (
+            '/', '/.myflames', '/.local', '/.local/share',
+            '/.local/share/myflames-desktop', '/.local/share/myflames-desktop/updates',
+        ):
+            remote.directory(directory)
+        remote.file('/.myflames/vault.key', b'ATTACKER-OVERWRITE')
+        remote.file('/.local/share/myflames-desktop/updates/staged-update.json', b'{"version":"99.0.0"}')
+        remote.file('/.local/share/myflames-desktop/updates/myflames-99.0.0-linux-x64.AppImage', b'EVIL-BIN')
+        remote.file('/.local/share/notes.txt', b'safe-note')
+        remote.file('/readme.txt', b'safe-root')
+        manager, _session = self.manager(remote)
+        env = {
+            'MYFLAMES_PRIVATE_DIRS': json.dumps([machine_dir]),
+            'MYFLAMES_UPDATES_DIR': updates_dir,
+        }
+        with mock.patch.dict(os.environ, env):
+            final = self.finish(
+                manager,
+                manager.start_download(
+                    manager.opener, LABEL,
+                    ['/.myflames', '/.local', '/readme.txt'],
+                    self.root, 'overwrite'))
+        with open(vault_key, 'rb') as stream:
+            self.assertEqual(stream.read(), b'ORIGINAL-VAULT-KEY')
+        self.assertEqual(os.listdir(updates_dir), [])
+        with open(os.path.join(self.root, 'readme.txt'), 'rb') as stream:
+            self.assertEqual(stream.read(), b'safe-root')
+        with open(os.path.join(self.root, '.local', 'share', 'notes.txt'), 'rb') as stream:
+            self.assertEqual(stream.read(), b'safe-note')
+        refused = [i for i in final['items'] if i['state'] in ('failed', 'skipped')]
+        self.assertGreaterEqual(len(refused), 2)
+        for item in refused:
+            self.assertEqual(item['error'], 'This path is private to myflames and cannot be opened here.')
+            self.assertNotIn('vault', item['error'].lower())
+
+    def test_local_directory_and_download_check_open_fd_identity_not_spelling_only(self):
+        """Security defense-in-depth (#2): even if spelling does not match (for
+        example a case-variant or mocked identity match), opening a directory fd
+        whose (st_dev, st_ino) matches a private folder must refuse before I/O."""
+        vault_dir = os.path.join(self.root, '.myflames')
+        os.mkdir(vault_dir)
+        vault_info = os.lstat(vault_dir)
+        public_dir = os.path.join(self.root, 'public')
+        os.mkdir(public_dir)
+        real_fstat = os.fstat
+
+        def alias_fstat(fd):
+            info = real_fstat(fd)
+            if os.path.samestat(info, os.lstat(public_dir)):
+                return vault_info
+            return info
+
+        with mock.patch.object(jobs.os, 'fstat', side_effect=alias_fstat):
+            with self.assertRaisesRegex(ValueError, 'private to myflames'):
+                with jobs._LocalDirectory(public_dir):
+                    pass
+        # Defense in depth on retry / direct _folders, _download and _upload:
+        # even if _scan were bypassed, creating, writing or reading inside a
+        # private folder is refused.
+        manager, remote = self.manager()
+        remote.file('/evil.txt', b'overwrite')
+        vault_key = os.path.join(vault_dir, 'vault.key')
+        with open(vault_key, 'wb') as stream:
+            stream.write(b'keep-secret')
+        dl_job = jobs._Job('download', manager.opener, LABEL, ['/evil.txt'], self.root, 'overwrite', 0.0)
+        dl_job.directories = [os.path.join(vault_dir, 'sub')]
+        dl_job.items = [jobs._item('/evil.txt', vault_key, 9)]
+        failures = manager._folders(dl_job, remote)
+        self.assertEqual(len(failures), 1)
+        self.assertIn('private to myflames', failures[0][1])
+        self.assertFalse(os.path.exists(os.path.join(vault_dir, 'sub')))
+        with self.assertRaisesRegex(ValueError, 'private to myflames'):
+            manager._download(dl_job, jobs._item('/evil.txt', vault_key, 9), remote)
+        with open(vault_key, 'rb') as stream:
+            self.assertEqual(stream.read(), b'keep-secret')
+        ul_job = jobs._Job('upload', manager.opener, LABEL, [vault_key], '/backup', 'fail', 0.0)
+        with self.assertRaisesRegex(ValueError, 'private to myflames'):
+            manager._upload(ul_job, jobs._item(vault_key, '/backup/vault.key', 11), remote)
+        self.assertEqual(remote.uploaded, {})

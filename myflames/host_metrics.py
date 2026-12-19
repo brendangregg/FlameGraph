@@ -72,6 +72,8 @@ import re
 import struct
 import time
 
+from . import ebpf_catalog
+
 SCHEMA = 'host-1.0'
 SAMPLE_SCHEMA = 'host-sample-1.0'
 DEFAULT_INTERVAL = 10.0
@@ -701,7 +703,7 @@ def _parent_disk(name):
 
 
 def _role_paths(paths):
-    """Role -> absolute directory, from the SQL variables the caller read."""
+    """Role -> absolute directory, or a list when tmpdir names several."""
     if not isinstance(paths, dict):
         return {}
     out = {}
@@ -712,16 +714,25 @@ def _role_paths(paths):
         value = paths.get(role)
         if not isinstance(value, str) or not value or '\x00' in value or len(value) > 4096:
             continue
-        if role == 'binlog' and not value.endswith('/'):
-            value = posixpath.dirname(value) or '.'  # @@log_bin_basename is a file prefix.
-        if not value.startswith('/') and datadir is not None and datadir.startswith('/'):
-            value = posixpath.join(datadir, value)
-        if value.startswith('/'):
-            value = posixpath.normpath(value)
-            if (len(value) <= 4096 and '\x00' not in value and
-                    not any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)):
-                out[role] = value
-    return out
+        # Unix tmpdir uses ':' as DELIM: mysql-server/mysys/mf_tempdir.cc:52-79
+        # and mariadb-server/mysys/mf_tempdir.c:20-53. Host is Linux-only.
+        values = value.split(':') if role == 'tmpdir' else [value]
+        for value in values:
+            if not value:
+                continue
+            if role == 'binlog' and not value.endswith('/'):
+                value = posixpath.dirname(value) or '.'  # File prefix; see remote_trace._paths.
+            if not value.startswith('/') and datadir is not None and datadir.startswith('/'):
+                value = posixpath.join(datadir, value)
+            if value.startswith('/'):
+                value = posixpath.normpath(value)
+                if (len(value) <= 4096 and '\x00' not in value and
+                        not any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)):
+                    directories = out.setdefault(role, [])
+                    if value not in directories:
+                        directories.append(value)
+    return {role: directories[0] if len(directories) == 1 else directories
+            for role, directories in out.items()}
 
 
 def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
@@ -787,12 +798,16 @@ def take_sample(remote, pid, paths=None, clock=None, budget_s=SAMPLE_BUDGET_S):
     sample['net'] = {'retrans_segs': tcp.get('RetransSegs'), 'out_segs': tcp.get('OutSegs'),
                      'listen_overflows': ext.get('ListenOverflows'), 'listen_drops': ext.get('ListenDrops')}
     port = paths.get('port') if isinstance(paths, dict) else None
-    port = port if type(port) is int and 0 < port < 65536 else 3306
-    if not (isinstance(paths, dict) and type(paths.get('port')) is int):
-        reader.note('The MySQL port was not supplied, so the listen queue is read for port 3306.')
+    port = port if type(port) is int and 0 <= port < 65536 else None
+    # skip_networking sets the SQL-visible port to zero in both engines:
+    # mysql-server/sql/mysqld.cc:13358; mariadb-server/sql/mysqld.cc:9134-9135.
+    if port == 0:
+        reader.note('The SQL server reports port 0, so no TCP listen queue is read.')
+    elif port is None:
+        reader.note('The SQL server port is unavailable, so no TCP listen queue is read.')
     listener = None
-    target_views = [reader.read(base + '/net/' + name) for name in ('tcp', 'tcp6')]
-    own_views = [reader.read('/proc/net/' + name) for name in ('tcp', 'tcp6')]
+    target_views = [reader.read(base + '/net/' + name) for name in ('tcp', 'tcp6')] if port else []
+    own_views = [reader.read('/proc/net/' + name) for name in ('tcp', 'tcp6')] if port else []
     for text in target_views:
         if text is not None:
             found = parse_listen(text, port)
@@ -927,23 +942,25 @@ def _read_disks(reader, mounts, own_mounts, roles):
     mount_points = set(item['mount'] for item in mounts)
     grouped = {}
     for role in ROLES:
-        if role not in roles:
-            continue
-        directory = roles[role]
-        # The SQL path is mysqld's view. SFTP REALPATH resolves in the SSH
-        # login's view, so it is used only where both views agree.
-        if _fxm1_view(mounts, own_mounts, directory) == 'same':
-            real = reader.realpath(directory)
-            if real is None:
-                reader.note('The real path of the %s folder could not be resolved; its given path was used.' % role)
-            else:
-                directory = real
-        item = _best_mount(mounts, directory)
-        if item is None:
-            reader.fail(roles[role], 'unmapped')
-            continue
-        entry = grouped.setdefault(item['mount'], {'item': item, 'roles': []})
-        entry['roles'].append(role)
+        directories = roles.get(role, [])
+        if isinstance(directories, str):
+            directories = [directories]
+        for directory in directories:
+            # The SQL path is mysqld's view. SFTP REALPATH resolves in the SSH
+            # login's view, so it is used only where both views agree.
+            if _fxm1_view(mounts, own_mounts, directory) == 'same':
+                real = reader.realpath(directory)
+                if real is None:
+                    reader.note('The real path of the %s folder could not be resolved; its given path was used.' % role)
+                else:
+                    directory = real
+            item = _best_mount(mounts, directory)
+            if item is None:
+                reader.fail(directory, 'unmapped')
+                continue
+            entry = grouped.setdefault(item['mount'], {'item': item, 'roles': []})
+            if role not in entry['roles']:
+                entry['roles'].append(role)
     disks = []
     for mount in sorted(grouped):
         item = grouped[mount]['item']
@@ -1051,7 +1068,7 @@ def _section(first, second, key):
     return (a, b) if a is not None and b is not None else (None, None)
 
 
-def compare(first, second):
+def compare(first, second, threads=None, thread_note=None):
     """Build the host-1.0 report from two samples of the same process."""
     for sample in (first, second):
         if not isinstance(sample, dict) or sample.get('schema') != SAMPLE_SCHEMA:
@@ -1100,8 +1117,11 @@ def compare(first, second):
         'unreadable': unreadable,
         'notes': notes,
     }
-    threads, by_name = _threads(first, second, seconds, restarted)
-    report['threads'], report['threads_by_name'] = threads, by_name
+    thread_rows, by_name = _threads(first, second, seconds, restarted, threads)
+    report['threads'], report['threads_by_name'] = thread_rows, by_name
+    report['thread_kinds_note'] = thread_note
+    if thread_note:
+        notes.append(thread_note)
     report['disks'] = _disks(first, second, seconds, notes)
     if report['network']['namespace'] == 'other':
         for key in ('net.core.somaxconn', 'net.ipv4.tcp_keepalive_time'):
@@ -1263,19 +1283,24 @@ def _network(first, second, seconds, notes):
             'listen': {'port': listen['port'], 'queue': listen['queue'], 'backlog_limit': None}}
 
 
-def _threads(first, second, seconds, restarted):
+def _threads(first, second, seconds, restarted, threads=None):
     a, b = first.get('threads') or {}, second.get('threads') or {}
     if restarted:
         return [], []
     rows, groups = [], {}
     for tid, now in b.items():
         before = a.get(tid)
-        group = groups.setdefault(now['name'], {'name': now['name'], 'threads': 0,
+        stable = (before is not None and before['name'] == now['name']
+                  and before.get('starttime') is not None and now.get('starttime') is not None
+                  and before['starttime'] == now['starttime'])
+        # Only join a TID observed throughout this window. Preserve the raw
+        # comm on individual rows and keep comm grouping for unmatched IDs.
+        name = (ebpf_catalog.thread_kind(now['name'], tid, threads)
+                if stable and threads and (str(tid) in threads or (str(tid).isdigit() and int(tid) in threads)) else now['name'])
+        group = groups.setdefault(name, {'name': name, 'threads': 0,
                                                  'measured': 0, 'cpu_pct': None})
         group['threads'] += 1
-        if (before is None or before['name'] != now['name']
-                or before.get('starttime') is None or now.get('starttime') is None
-                or before.get('starttime') != now.get('starttime')):
+        if not stable:
             continue
         stat_path = '/proc/%d/task/%s/stat' % (second['pid'], tid)
         thread_seconds = _fxm2_elapsed(first, second, stat_path, seconds)
@@ -1287,7 +1312,7 @@ def _threads(first, second, seconds, restarted):
             group['measured'] += 1
         status_path = '/proc/%d/task/%s/status' % (second['pid'], tid)
         status_seconds = _fxm2_elapsed(first, second, status_path, seconds)
-        rows.append({'tid': int(tid), 'name': now['name'], 'cpu_pct': cpu,
+        rows.append({'tid': int(tid), 'name': now['name'], 'kind': name, 'cpu_pct': cpu,
                      'voluntary_switches_per_s': _rate(before['vol'], now['vol'], status_seconds),
                      'involuntary_switches_per_s': _rate(before['invol'], now['invol'], status_seconds),
                      'major_faults': _delta(before['majflt'], now['majflt'])})

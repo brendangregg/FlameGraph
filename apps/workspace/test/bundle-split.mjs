@@ -268,6 +268,8 @@ if (html) {
     ["PlanScreen", ["No plan is open", "Comparison measurements"]],
     ["Teach", ["myflames-lesson-focus", "Loading lesson"]],
     ["RemoteSettings", ["Remote management link saved.", "remote-check-result"]],
+    ["FreshWorkspaceSheet", ["Start fresh without a backup", "fresh-workspace-title"]],
+    ["tiles", ["tile-grid-frame", "sparkline-last"]],
   ]) {
     const chunk = files.find((f) => f.startsWith(`${name}-`) && f.endsWith(".js"));
     assert.ok(chunk, `build has a ${name} chunk`);
@@ -278,7 +280,9 @@ if (html) {
     }
   }
   assert.ok(!entryText.includes("remote/access/get"), `entry chunk ${entry} includes remoteApi endpoint marker`);
-  console.log(`Entry chunk: ${entry} (${size} bytes); Plans, Learn and RemoteSettings remain lazy.`);
+  // Privilege action labels (privilegeLabels.ts) load with the account privileges sheet.
+  assert.ok(!entryText.includes("Where settings come from"), `entry chunk ${entry} includes privilege action labels`);
+  console.log(`Entry chunk: ${entry} (${size} bytes); Plans, Learn, RemoteSettings, Start fresh, metric tiles and privilege labels remain lazy.`);
 
   const queryLab = files.find((f) => /^QueryLab.*\.js$/.test(f));
   assert.ok(queryLab, "build has a QueryLab chunk");

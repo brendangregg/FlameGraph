@@ -200,7 +200,6 @@ jobs:
           rpm -qpR "${packages[0]}"
           rpm -qp --queryformat '[%{RECOMMENDNAME}\n]' "${packages[0]}" > "$RUNNER_TEMP/rpm-recommends.txt"
           cat "$RUNNER_TEMP/rpm-recommends.txt"
-          grep -Fx libsecret "$RUNNER_TEMP/rpm-recommends.txt"
           grep -Fx zenity "$RUNNER_TEMP/rpm-recommends.txt"
       - name: Checksum packages
         working-directory: apps/desktop/dist
@@ -501,6 +500,8 @@ jobs:
           base = os.environ.get('LINUX_RELEASE_BASE', '')
           evidence = {
               'commit': os.environ['GITHUB_SHA'],
+              'run_id': int(os.environ['GITHUB_RUN_ID']),
+              'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
               'key_fingerprint': os.environ['LINUX_RELEASE_FPR'],
               'install_evidence_sha256': hashlib.sha256(install_bytes).hexdigest(),
               'packages': {name: {'unsigned_sha256': digest,
@@ -542,7 +543,7 @@ jobs:
           exit "$cleanup_status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: myflames-linux-x64-signed-unverified
+          name: myflames-linux-x64-signed-internal
           retention-days: 1
           path: |
             signed-linux/myflames-*-linux-x64.AppImage
@@ -575,7 +576,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: myflames-linux-x64-signed-unverified
+          name: myflames-linux-x64-signed-internal
           path: signed-linux
       - name: Install verification tools
         run: sudo apt-get update && sudo apt-get install -y rpm gnupg
@@ -593,16 +594,25 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as out:
               out.write(f'LINUX_RELEASE_BASE=myflames-{version}-linux-x64\n')
           PY
-      - name: Verify signed release files
+      - name: Verify signing evidence signature
+        id: evidence-verify
         working-directory: signed-linux
         run: |
           gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
             linux-signing-evidence.json.asc linux-signing-evidence.json
+      - name: Verify signed checksums
+        id: checksums-verify
+        working-directory: signed-linux
+        run: |
           gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
             "$LINUX_RELEASE_BASE-SHA256SUMS.asc" "$LINUX_RELEASE_BASE-SHA256SUMS"
+          sha256sum --check --strict "$LINUX_RELEASE_BASE-SHA256SUMS"
+      - name: Verify AppImage signature
+        id: appimage-verify
+        working-directory: signed-linux
+        run: |
           gpgv --homedir "$LINUX_VERIFY_HOME" --keyring "$LINUX_VERIFY_HOME/trusted.gpg" \
             "$LINUX_RELEASE_BASE.AppImage.asc" "$LINUX_RELEASE_BASE.AppImage"
-          sha256sum --check --strict "$LINUX_RELEASE_BASE-SHA256SUMS"
       - name: Install and remove signed deb
         id: deb-install
         working-directory: signed-linux
@@ -615,6 +625,64 @@ jobs:
         id: rpm-query
         working-directory: signed-linux
         run: rpm -qip "$LINUX_RELEASE_BASE.rpm"
+      - name: Write signed verification evidence
+        id: verify-evidence
+        working-directory: signed-linux
+        env:
+          VERIFY_STEPS: ${{ toJSON(steps) }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib
+          outcomes = json.loads(os.environ['VERIFY_STEPS'])
+          expected = {
+              'signing_evidence': 'evidence-verify',
+              'checksums': 'checksums-verify',
+              'appimage_signature': 'appimage-verify',
+              'deb_install_remove': 'deb-install',
+              'rpm_query': 'rpm-query',
+          }
+          base = os.environ['LINUX_RELEASE_BASE']
+          packages = {}
+          for extension in ('AppImage', 'deb', 'rpm'):
+              name = base + '.' + extension
+              # ubuntu-22.04 ships Python 3.10, which predates the hashlib file helper.
+              digest = hashlib.sha256()
+              with open(name, 'rb') as package:
+                  for chunk in iter(lambda: package.read(1 << 20), b''):
+                      digest.update(chunk)
+              packages[name] = digest.hexdigest()
+          def file_sha256(name):
+              digest = hashlib.sha256()
+              with open(name, 'rb') as source:
+                  for chunk in iter(lambda: source.read(1 << 20), b''):
+                      digest.update(chunk)
+              return digest.hexdigest()
+          evidence = {
+              'job': os.environ['GITHUB_JOB'],
+              'commit': os.environ['GITHUB_SHA'],
+              'run_id': int(os.environ['GITHUB_RUN_ID']),
+              'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
+              'packages': packages,
+              'signing_evidence_sha256': file_sha256('linux-signing-evidence.json'),
+              'signing_evidence_signature_sha256': file_sha256('linux-signing-evidence.json.asc'),
+              'checksums_sha256': file_sha256(base + '-SHA256SUMS'),
+              'checksums_signature_sha256': file_sha256(base + '-SHA256SUMS.asc'),
+              'checks': {name: 'pass' if outcomes.get(step, {}).get('outcome') == 'success'
+                         else 'fail' for name, step in expected.items()},
+          }
+          pathlib.Path('linux-verify-signed-evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
+          if evidence['job'] != 'verify-signed' or any(value != 'pass' for value in evidence['checks'].values()):
+              raise SystemExit('Signed Linux verification evidence contains a failed check or wrong job')
+          PY
+      - name: Remove verification keyring
+        if: always()
+        run: |
+          if [ -n "${LINUX_VERIFY_HOME:-}" ] && [ -d "$LINUX_VERIFY_HOME" ]; then
+            python3 -I - "$LINUX_VERIFY_HOME" <<'PY'
+          import shutil, sys
+          shutil.rmtree(sys.argv[1])
+          PY
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: myflames-linux-x64-signed
@@ -631,13 +699,5 @@ jobs:
             signed-linux/linux-install-evidence.json
             signed-linux/linux-signing-evidence.json
             signed-linux/linux-signing-evidence.json.asc
+            signed-linux/linux-verify-signed-evidence.json
           if-no-files-found: error
-      - name: Remove verification keyring
-        if: always()
-        run: |
-          if [ -n "${LINUX_VERIFY_HOME:-}" ] && [ -d "$LINUX_VERIFY_HOME" ]; then
-            python3 -I - "$LINUX_VERIFY_HOME" <<'PY'
-          import shutil, sys
-          shutil.rmtree(sys.argv[1])
-          PY
-          fi

@@ -51,7 +51,7 @@ import type {
   MemoryReport,
   WaitsReport,
 } from "./api";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { useReadiness } from "./readiness";
 import { validateDiagram, rebuildDiagramLayout, type DiagramDocument, type SchemaDiagram } from "./schemaDiagramModel";
 import type { AccountsReport } from "./accountsApi";
@@ -209,7 +209,7 @@ export const REFRESH_CONCURRENCY = 3;
 /** Views that sample over a window start first, so the total is the longest window. */
 const WINDOWED: ServerKind[] = ["health", "memory", "waits", "io", "host"];
 
-type RefreshState = "queued" | "loading" | "ok" | "failed" | "stopped" | "replaced";
+type RefreshState = "queued" | "loading" | "ok" | "failed" | "stopped" | "replaced" | "skipped";
 type RefreshItem = {
   view: ServerKind;
   label: string;
@@ -252,6 +252,7 @@ const REFRESH_TEXT: Record<RefreshState, [Tone, string]> = {
   failed: ["problem", "Failed"],
   stopped: ["unknown", "Not refreshed"],
   replaced: ["info", "Replaced"],
+  skipped: ["unknown", "Not refreshed"],
 };
 function ago(iso: string | null | undefined, now: number) {
   if (!iso) return "";
@@ -1186,14 +1187,12 @@ export function Server({
     })[view] ?? null;
   const reportOfRef = useRef(reportOf);
   reportOfRef.current = reportOf;
-  /** Host is in Refresh all only when it was read on this connection by a
-   * click and the host session is still open (Health's host line says
-   * "no_session" when it is not). */
+  /** Host is in Refresh all whenever it was read successfully on this
+   * connection by a click; Refresh all always sends open: false (never opens
+   * SSH), regardless of Health's host line. */
   function hostRefreshes(key: string): boolean {
     // Host metrics need no bpftrace or sudo: a successful read is enough.
-    if (!host || host.key !== key || !host.report.host) return false;
-    const line = health.key === key ? health.report?.host : undefined;
-    return !(line && "state" in line && line.state === "no_session");
+    return !!host && host.key === key && !!host.report.host;
   }
   /** Read every section with its current settings, whether or not it has
    * been opened. Imported diagrams remain local documents and are never replaced. */
@@ -1298,8 +1297,8 @@ export function Server({
         } : old);
       });
     }
-    // Host reads over SSH, so Refresh all includes it only after a click read it
-    // and while that SSH session is still open; it never opens a session itself.
+    // Host reads over SSH, so Refresh all includes it only after a click read it;
+    // it always sends open: false and never opens an SSH session itself.
     if (hostRefreshes(key)) {
       add("host", `host:${hostInterval}`, "remote/host", (c) => ({ connection: c, interval: hostInterval, open: false }), (b) => setHost(b as Bound<HostResponse>));
     }
@@ -1384,8 +1383,16 @@ export function Server({
           } else update(current.view, { state: "replaced", result, report: reportOfRef.current(current.view) });
         } catch (e) {
           const stopped = controller.signal.aborted || (e as Error).name === "AbortError";
+          const noSession = !stopped && current.view === "host" && e instanceof ApiError && e.code === "no_session";
           const report = reportOfRef.current(current.view);
-          update(current.view, stopped ? { state: "stopped", report } : { state: "failed", error: (e as Error).message, report });
+          update(
+            current.view,
+            stopped
+              ? { state: "stopped", report }
+              : noSession
+                ? { state: "skipped", error: "SSH session closed. Read host on Host to reopen it.", report }
+                : { state: "failed", error: (e as Error).message, report },
+          );
           if (!stopped && current.view === "cluster" && connectionKey(currentConnection()) === readKey) propOnClusterFailed?.(readKey, (e as Error).message);
         }
       }
@@ -1614,7 +1621,7 @@ export function Server({
   /** The view still shows the report it had when Refresh all could not refresh it
    * (a newer report from its own Refresh clears the mark; the run's list keeps the outcome). */
   const staleNow = (v: RefreshItem | undefined) =>
-    !!v && (v.state === "failed" || v.state === "stopped" || outcome(v) === "replaced") && reportOf(v.view) === v.report;
+    !!v && (v.state === "failed" || v.state === "stopped" || v.state === "skipped" || outcome(v) === "replaced") && reportOf(v.view) === v.report;
   const marked = (view: ServerKind): Pick<SourceItem, "badge" | "badgeText"> | undefined => {
     const item = refreshOf(view);
     const own = badges[view];
@@ -1622,8 +1629,8 @@ export function Server({
     if (item.state === "queued" || item.state === "loading")
       return { badge: <span className="spinner source-refreshing" aria-hidden="true" />, badgeText: "refreshing" };
     if (item && staleNow(item)) {
-      const why = item.state === "failed" ? `not refreshed: ${item.error}` : "not refreshed";
-      const state = item.state === "failed" ? "failed" : "stopped";
+      const why = (item.state === "failed" || item.state === "skipped") && item.error ? `not refreshed: ${item.error}` : "not refreshed";
+      const state = item.state === "failed" ? "failed" : item.state === "skipped" ? "skipped" : "stopped";
       return {
         badge: (
           <>
@@ -2540,7 +2547,9 @@ export function Server({
                                 ? `${state === "failed" ? `${v.error} ` : ""}Refreshed since by its own Refresh.`
                                 : state === "failed"
                                   ? `${v.error} ${retained}`
-                                  : state === "stopped"
+                                  : state === "skipped"
+                                    ? `${v.error ? `${v.error} ` : ""}${retained}`
+                                    : state === "stopped"
                                     ? retained
                                     : state === "replaced"
                                       ? `A newer read of this view was asked for, so this answer was not shown. ${retained}`
@@ -2576,9 +2585,11 @@ export function Server({
                   <Icon name="warning" size={14} />
                   {viewFailure.state === "failed"
                     ? `Refresh all could not refresh ${viewFailure.label}: ${viewFailure.error} ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
-                    : viewFailure.state === "replaced"
-                      ? `Refresh all did not refresh ${viewFailure.label}: a newer read replaced it. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
-                      : `Refresh all stopped before ${viewFailure.label}. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`}
+                    : viewFailure.state === "skipped"
+                      ? `${viewFailure.error || `Refresh all did not refresh ${viewFailure.label}.`} ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
+                      : viewFailure.state === "replaced"
+                        ? `Refresh all did not refresh ${viewFailure.label}: a newer read replaced it. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
+                        : `Refresh all stopped before ${viewFailure.label}. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`}
                 </p>
               )}
               {activeLoopBounds.map((bound) => (

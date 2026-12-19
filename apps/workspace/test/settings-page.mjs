@@ -53,10 +53,14 @@ try {
   // Hold the first preference read past bounded startup: the new select
   // must not overwrite a stored value before that read arrives.
   let releasePreferences;
+  // Set at the end: the Start fresh sheet's chunk fails to load.
+  let blockFresh = false;
   await page.setRequestInterception(true);
   page.on("request", request => {
     if (!releasePreferences && request.url().endsWith("/api/settings/ui") && request.postData() === "{}") {
       releasePreferences = () => { void request.continue(); };
+    } else if (blockFresh && /\/assets\/FreshWorkspaceSheet-[^/]*\.js$/.test(new URL(request.url()).pathname)) {
+      void request.abort();
     } else void request.continue();
   });
   await page.goto(url, { waitUntil: "domcontentloaded" });
@@ -495,6 +499,25 @@ try {
   }
   await page.evaluate(() => { delete document.documentElement.dataset.theme; });
   await page.setViewport({ width: 1440, height: 1000 });
+
+  // Start fresh loads its sheet before opening it. When that chunk cannot
+  // load, a dismissible error says so; no placeholder is left that only a
+  // reload could close. (Last: Chromium keeps a failed import for the page.)
+  blockFresh = true;
+  await openSection("Workspace");
+  await page.locator(".settings-panel button ::-p-text(Start fresh)").click();
+  const freshError = () => page.evaluate(() => [...document.querySelectorAll('[role="alert"].error')]
+    .some((e) => e.textContent.includes("Start fresh did not open: this part of the workspace did not load.")));
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"].error')]
+    .some((e) => e.textContent.includes("Start fresh did not open")), { timeout: 10000 });
+  assert.equal(await freshError(), true);
+  assert.equal(await page.$(".fresh-workspace-sheet"), null, "no Start fresh sheet opens");
+  assert.equal(await page.evaluate(() => document.body.textContent.includes("This part of the workspace did not load")), false,
+    "no undismissable load placeholder");
+  await page.click('[role="alert"].error button[aria-label="Dismiss error"]');
+  await page.waitForFunction(() => ![...document.querySelectorAll('[role="alert"].error')]
+    .some((e) => e.textContent.includes("Start fresh did not open")));
+  blockFresh = false;
 
   assert.deepEqual(errors, []);
   console.log("Settings page checks passed. " + directory);

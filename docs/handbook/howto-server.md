@@ -240,7 +240,9 @@ Use this on a saved connection linked to a Linux host in **Remote management** w
 4. On **CPU profile**, keep **Seconds** at **30** (or choose 5 to 120 s) and click **Record**. Review **Command on the host** and **bpftrace program**, then click **Start recording**.
 5. Wait through **Recording** and **Resolving symbols** until **Done** appears, then click frames in the flame graph to inspect where `mysqld` spends CPU, and click **Keep this recording** to save the parsed result on this computer.
 
-What you see: **Host** shows whether CPU, memory, swap, cgroup limits, disk wait, filesystem free space, or network overflows constrain `mysqld`, and **Recordings** turns the `CPU profile` into an interactive flame graph beside **Top statements** and **Waits** counts from the same window.
+![Open Workload > Host, click Read host, open Recordings, click Record on CPU profile, review the command and program, click Start recording, and read the done flame graph with the note about Top statements and Waits over the same window.](../screenshots/howto-host-recordings.gif)
+
+What you see: **Host** shows whether CPU, memory, swap, cgroup limits, disk wait, filesystem free space, or network overflows constrain `mysqld`, and **Recordings** turns the `CPU profile` into an interactive flame graph with a note under it of how many **Top statements** and **Waits** events changed over the same window (and **Open Top statements**).
 
 Good to know:
 

@@ -48,14 +48,11 @@ import {
   GroupedList,
   GroupedRow,
   InspectorSection,
-  MetricTile,
   NumberField,
   Popover,
   Select,
-  Sparkline,
   StatusPill,
   SummaryLine,
-  TileGrid,
   ToolbarSelect,
   ViewLayout,
   ViewStatus,
@@ -63,12 +60,11 @@ import {
   errorText,
   isIdentifier,
   toneRank,
-  trendRange,
   useAction,
   type InspectorContent,
   type Selection,
-  type TrendPoint,
 } from "./kit";
+import { MetricTile, Sparkline, TileGrid, trendRange, type TrendPoint } from "./tiles";
 import "./health.css";
 
 /** Automatic refresh choices (seconds); -1 follows the sampling window. */

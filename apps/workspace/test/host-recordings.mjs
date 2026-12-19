@@ -19,6 +19,10 @@ const readiness = await load("trace-readiness.json");
 const stacksRec = await load("trace-recording-stacks.json");
 const histRec = await load("trace-recording-histogram.json");
 const health = await load("health-mysql-8.4.json");
+// The SQL context comes from the backend itself: test/test_remote_trace_context_shape.py
+// builds it with remote_trace._context_compare and fails when this file drifts.
+const contexts = JSON.parse(await fs.readFile(
+  new URL("../../../test/fixtures/host/recording-context.json", import.meta.url), "utf8"));
 // The contract example lists two entries; the histogram recording needs its own.
 readiness.catalog.push({
   id: "fsync_by_file", title: "fsync latency by file", question: "How long do fsync calls take for the redo log and the binary log?",
@@ -371,7 +375,7 @@ try {
   await page.waitForSelector(`${view("recordings")} .rec-active[data-state="resolving"]`, { visible: true, timeout: 8000 });
   assert.match(await text(`${view("recordings")} .rec-active`), /Resolving symbols/);
   assert.match(await text(`${view("recordings")} .rec-active`), /turning addresses into function names/);
-  recs.set(id1, { ...stacksRec, recording_id: id1, catalog_id: "cpu_profile" });
+  recs.set(id1, { ...stacksRec, recording_id: id1, catalog_id: "cpu_profile", context: contexts.partial });
   await page.waitForSelector(`${view("recordings")} .rec-chart svg.mfc-flame g[data-node-id]`, { visible: true, timeout: 10000 });
   const frames = await page.$$eval(`${view("recordings")} .rec-chart svg.mfc-flame g[data-node-id]`, (g) => g.map((e) => e.getAttribute("aria-label")));
   assert.ok(frames.some((f) => f.startsWith("row_search_mvcc")), "the leaf frame is drawn");
@@ -381,7 +385,9 @@ try {
   assert.match(await text(`${view("recordings")} .rec-result`), /380 samples over 30 s/);
   assert.match(await text(`${view("recordings")} .rec-result`), /4% of samples stop before reaching the thread entry/);
   assert.match(await text(`${view("recordings")} [data-direction="flamegraph"]`), /narrower is better/);
-  assert.match(await text(`${view("recordings")} [data-recording-context]`), /0 top statements and 0 wait events/);
+  assert.match(await text(`${view("recordings")} [data-recording-context]`), /Over the same window .*: 1 top statement changed; 1 wait event changed\. Open Top statements$/);
+  assert.match(await page.$eval(`${view("recordings")} [data-recording-context]`, (e) => e.title), /only digests present in both top-200 samples/);
+  assert.ok(await page.$(`${view("recordings")} [data-recording-context] button`), "Open Top statements");
   assert.equal(await page.$(`${view("recordings")} .rec-active`), null, "nothing is running any more");
   await noOverflow("recordings 1440");
   await shoot("flamegraph");
@@ -394,7 +400,7 @@ try {
   await clickText("dialog.recording-confirm", "Start recording");
   await waitFor(() => calls.run.length === 2, "the second run");
   const id2 = [...recs.keys()].at(-1);
-  recs.set(id2, { ...histRec, recording_id: id2 });
+  recs.set(id2, { ...histRec, recording_id: id2, context: contexts.reset });
   await page.waitForSelector(`${view("recordings")} .rec-hist[data-series="redo log"] .rec-hist-row`, { visible: true, timeout: 10000 });
   const series = await page.$$eval(`${view("recordings")} .rec-hist`, (els) => els.map((e) => e.dataset.series));
   assert.deepEqual(series, ["redo log", "binary log"]);
@@ -405,6 +411,7 @@ try {
   assert.match(await text(`${view("recordings")} .rec-result`), /fewer slow calls is better/);
   assert.deepEqual(await page.$$eval(`${view("recordings")} .rec-notes li`, (els) => els.map((e) => e.textContent)), histRec.result.notes);
   assert.equal(await page.$(`${view("recordings")} .rec-notes img, ${view("recordings")} .rec-notes b`), null, "HTML-looking notes stay literal text");
+  assert.match(await text(`${view("recordings")} [data-recording-context]`), /Top statements could not be compared because the server's counters were reset; 0 wait events changed\./);
   await noOverflow("histogram 1440");
   await shoot("histogram");
 
@@ -414,7 +421,7 @@ try {
   await clickText("dialog.recording-confirm", "Start recording");
   await waitFor(() => calls.run.length === 3, "the page fault run");
   const id3 = [...recs.keys()].at(-1);
-  recs.set(id3, { ...eventsRec, recording_id: id3 });
+  recs.set(id3, { ...eventsRec, recording_id: id3, context: contexts.unavailable });
   await page.waitForSelector(`${view("recordings")} .rec-fault-summary`, { visible: true, timeout: 10000 });
   const summaryText = await text(`${view("recordings")} .rec-fault-summary`);
   assert.match(summaryText, /Major page faults over the whole recording/);
@@ -422,11 +429,47 @@ try {
   assert.match(summaryText, /fewer is better/);
   assert.match(await text(`${view("recordings")} .rec-result`), /OOM kill of another process/);
   assert.doesNotMatch(await text(`${view("recordings")} .rec-result`), /0\.000/, "fault counts are not events at time zero");
+  assert.match(await text(`${view("recordings")} [data-recording-context]`), /^No SQL context for this recording\. SQL context could not be sampled\.\s*$/);
+  assert.equal(await page.$(`${view("recordings")} [data-recording-context] button`), null, "no link without a context");
   await noOverflow("events 1440");
   await shoot("events");
 
+  // ---- 7c. Waits context edge cases: reset waits window, and capped + untimed wait events ----
+  const beforeResetWaits = calls.run.length;
+  await page.$eval(`${view("recordings")} [data-catalog="fsync_by_file"] button[data-action="record"]`, (b) => b.scrollIntoView({ block: "center" }));
+  await clickText(`${view("recordings")} [data-catalog="fsync_by_file"]`, "Record");
+  await page.waitForSelector("dialog.recording-confirm[open]");
+  await clickText("dialog.recording-confirm", "Start recording");
+  await waitFor(() => calls.run.length === beforeResetWaits + 1, "the waits-reset run");
+  const idWaitsReset = [...recs.keys()].at(-1);
+  recs.set(idWaitsReset, { ...histRec, recording_id: idWaitsReset, context: contexts.waits_reset });
+  await waitFor(
+    async () => (await page.$(`${view("recordings")} [data-result="${idWaitsReset}"] [data-recording-context]`)) !== null,
+    "waits-reset recording context",
+  );
+  const waitsResetText = await text(`${view("recordings")} [data-recording-context]`);
+  assert.doesNotMatch(waitsResetText, /0 wait events changed/, "reset waits window must not report 0 wait events changed");
+  assert.match(waitsResetText, /1 top statement changed; wait events could not be compared because the server's wait counters were reset\./);
+
+  const beforeCappedWaits = calls.run.length;
+  await page.$eval(`${view("recordings")} [data-catalog="fsync_by_file"] button[data-action="record"]`, (b) => b.scrollIntoView({ block: "center" }));
+  await clickText(`${view("recordings")} [data-catalog="fsync_by_file"]`, "Record");
+  await page.waitForSelector("dialog.recording-confirm[open]");
+  await clickText("dialog.recording-confirm", "Start recording");
+  await waitFor(() => calls.run.length === beforeCappedWaits + 1, "the waits-capped run");
+  const idWaitsCapped = [...recs.keys()].at(-1);
+  recs.set(idWaitsCapped, { ...histRec, recording_id: idWaitsCapped, context: contexts.waits_capped });
+  await waitFor(
+    async () => (await page.$(`${view("recordings")} [data-result="${idWaitsCapped}"] [data-recording-context]`)) !== null,
+    "waits-capped recording context",
+  );
+  const waitsCappedText = await text(`${view("recordings")} [data-recording-context]`);
+  assert.match(waitsCappedText, /1 top statement changed; 25 wait events changed\./, "changed waits count includes events + more + untimed");
+
   // ---- 8. Cancel says what is true -------------------------------------------------------
   const before = calls.run.length;
+  // The result above (flame graph, notes, context) is tall: bring the button into view first.
+  await page.$eval(cpuRecord, (b) => b.scrollIntoView({ block: "center" }));
   await page.click(cpuRecord);
   await page.waitForSelector("dialog.recording-confirm[open]");
   await clickText("dialog.recording-confirm", "Start recording");

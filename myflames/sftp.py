@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 
-from . import dbops, read_cancel, ssh_tunnel
+from . import dbops, read_cancel, secret_store, ssh_tunnel
 from .connector import ConnectorError, terminal_text
 
 INIT, VERSION, OPEN, CLOSE, READ, WRITE, LSTAT, FSTAT = 1, 2, 3, 4, 5, 6, 7, 8
@@ -491,6 +491,7 @@ def ssh_options(record, has_secret=False, binary=None, host_key_alias=None, pin_
         raise SftpAuthError('Enter an SSH password for password sign-in.')
     if auth == 'key':
         quoted_path(key_path)
+        secret_store.check_public_path(os.path.realpath(key_path))
     elif key_path:
         raise ValueError('A key file is only used with key authentication.')
     if known_hosts is not None:
@@ -624,6 +625,8 @@ class SftpSession(object):
         if self._password is not None and os.name == 'nt':
             raise SftpAuthError('SSH password and key passphrase sign-in are unavailable on Windows in this build. '
                                 'Use SSH keys without a passphrase or an agent.')
+        if auth == 'key':
+            secret_store.check_public_path(os.path.realpath(key_path))
         self.packet_timeout = packet_timeout
         self._before_login = before_login
         self.lock = threading.RLock()

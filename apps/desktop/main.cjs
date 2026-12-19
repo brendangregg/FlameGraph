@@ -277,8 +277,13 @@ function fail(error) {
   app.quit();
 }
 async function start() {
+  // A private per-launch temp folder (TEMP, TMP, TMPDIR) for the backend's
+  // client option files: removed when the backend exits; earlier launches'
+  // folders are swept inside launchTempDirectory.
+  const tempDirectory = launchTempDirectory(machineDirectory);
   // Every packaged platform searches its bundled client last, after PATH.
-  const env = backendEnvironment(dataDirectory, process.env, process.platform, fs, app.isPackaged ? process.resourcesPath : null);
+  const env = backendEnvironment(dataDirectory, process.env, process.platform, fs,
+    app.isPackaged ? process.resourcesPath : null, { machineDirectory, tempDirectory });
   env.HOME = isolatedBackendHome(dataDirectory, os.homedir());
   env.USERPROFILE = env.HOME;
   // ssh reads ~/.ssh from the user's real home (see backendEnvironment).
@@ -308,10 +313,7 @@ async function start() {
     // Where the backend lists the dump, restore and clone tool process groups
     // it owns, so quitting stops them even if the backend must be killed.
     groupsFile: process.platform === 'win32' ? null : toolGroupsFile(machineDirectory),
-    // A private per-launch temp folder (TEMP, TMP, TMPDIR) for the backend's
-    // client option files: removed when the backend exits; earlier launches'
-    // folders are swept inside launchTempDirectory.
-    tempDirectory: launchTempDirectory(machineDirectory),
+    tempDirectory,
   });
   backend = await launching;
   starting.close();

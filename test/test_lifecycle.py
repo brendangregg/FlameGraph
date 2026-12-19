@@ -1621,7 +1621,7 @@ class LifecycleTests(unittest.TestCase):
         self.detect.start()
         self.detecting = True
         self.addCleanup(self.stop_detect)
-        self.store = WorkspaceStore(str(self.root / 'workspace.sqlite3'))
+        self.store = WorkspaceStore(str(self.root / '.myflames' / 'workspace.sqlite3'))
         self.conn = ReplayConnection()
         self.output = str(self.root / 'backup')
         self.jobs = []
@@ -2363,9 +2363,9 @@ class LifecycleTests(unittest.TestCase):
 
     def test_sql_dump_and_restore_commands_are_labeled_as_posix_shell(self):
         self.make_dump()
-        for platform_name, os_name, expect_windows in (('linux', 'posix', False), ('win32', 'nt', True)):
+        for platform_name, expect_windows in (('linux', False), ('win32', True)):
             with self.subTest(platform=platform_name), \
-                    mock.patch.object(lc.os, 'name', os_name), \
+                    mock.patch.object(lc, '_on_windows', return_value=expect_windows), \
                     mock.patch.object(lc.sys, 'platform', platform_name):
                 dump_out = self.root / ('posix-label-' + platform_name)
                 dump_out.mkdir()

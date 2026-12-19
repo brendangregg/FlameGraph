@@ -358,10 +358,36 @@ class CheckReleaseSyncTest(unittest.TestCase):
                     self.assertIn(name, problems[0])
                     self.assertIn("'3.3.9', not '3.4.0'", problems[0])
 
+    def test_stale_linux_download_names_include_each_release_format(self):
+        suffixes = (
+            "linux-x64.deb", "linux-x64.deb.sha256",
+            "linux-x64.rpm", "linux-x64.rpm.sha256",
+            "linux-x64.AppImage", "linux-x64.AppImage.sha256", "linux-x64.AppImage.asc",
+            "linux-x64-SHA256SUMS", "linux-x64-SHA256SUMS.asc",
+        )
+        for suffix in suffixes:
+            with self.subTest(suffix=suffix):
+                name = "myflames-3.3.9-" + suffix
+                write_repo(self.tmp, **{"README.md": "# Downloads\n\nDownload `%s`.\n" % name})
+                problems = sync.check(self.tmp, "3.4.0")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("README.md:3:", problems[0])
+                self.assertIn(name, problems[0])
+                self.assertIn("'3.3.9', not '3.4.0'", problems[0])
+
     def test_matching_download_names_and_templates_pass(self):
         text = ("# Downloads\n\n[macOS](https://example.invalid/myflames-3.4.0-macos-arm64.dmg)\n"
                 "`myflames-3.4.0-windows-x64-setup.exe`\n"
                 "`myflames-3.4.0-macos-arm64.zip.sha256`\n"
+                "`myflames-3.4.0-linux-x64.deb`\n"
+                "`myflames-3.4.0-linux-x64.deb.sha256`\n"
+                "`myflames-3.4.0-linux-x64.rpm.sha256`\n"
+                "`myflames-3.4.0-linux-x64.rpm`\n"
+                "`myflames-3.4.0-linux-x64.AppImage`\n"
+                "`myflames-3.4.0-linux-x64.AppImage.sha256`\n"
+                "`myflames-3.4.0-linux-x64.AppImage.asc`\n"
+                "`myflames-3.4.0-linux-x64-SHA256SUMS`\n"
+                "`myflames-3.4.0-linux-x64-SHA256SUMS.asc`\n"
                 "Template: `myflames-<version>-macos-arm64.dmg`\n")
         write_repo(self.tmp, **{"README.md": text, "docs/DESKTOP.md": text})
         self.assertEqual(sync.check(self.tmp, "v3.4.0"), [])
@@ -638,6 +664,7 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         self.public_key.parent.mkdir(parents=True)
         self.public_key.write_bytes(b"public key fixture, only used by the fake verifier")
         self.signature = b"signature fixture"
+        self.checksum_signature = b"signature fixture"
         self.verifier = mock.Mock(return_value="A" * 40)
         self.build_release("3.7.3")
 
@@ -648,6 +675,7 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         self.linux_names = [name for package in self.packages for name in (package, package + ".sha256")] + [
             base + ".AppImage.asc", base + "-SHA256SUMS", base + "-SHA256SUMS.asc",
             "linux-install-evidence.json", "linux-signing-evidence.json", "linux-signing-evidence.json.asc",
+            "linux-verify-signed-evidence.json",
         ]
         self.windows = evidence(installer=f"myflames-{version}-windows-x64-setup.exe")
         self.install = {
@@ -657,7 +685,7 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
                                     "appimage_smoke", "rpm_verify"), "pass"),
         }
         self.signing = {
-            "commit": TAG_COMMIT, "key_fingerprint": "A" * 40,
+            "commit": TAG_COMMIT, "run_id": 12345, "run_attempt": 1, "key_fingerprint": "A" * 40,
             "signatures": {name: hashlib.sha256(b"signature fixture").hexdigest()
                            for name in (base + ".AppImage.asc", base + "-SHA256SUMS.asc")},
             "packages": {name: {"unsigned_sha256": self.install["packages"][name],
@@ -667,6 +695,16 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
             "steps": dict.fromkeys(("unsigned_verify", "key_import", "rpm_sign", "deb_sign", "appimage_sign",
                                     "checksums", "public_keyring", "appimage_verify", "checksums_verify",
                                     "rpm_verify", "deb_verify"), "pass"),
+        }
+        self.verify_signed = {
+            "job": "verify-signed", "commit": TAG_COMMIT, "run_id": 12345, "run_attempt": 1,
+            "packages": {name: self.signing["packages"][name]["signed_sha256"] for name in self.packages},
+            "signing_evidence_sha256": hashlib.sha256(json.dumps(self.signing).encode()).hexdigest(),
+            "signing_evidence_signature_sha256": hashlib.sha256(self.signature).hexdigest(),
+            "checksums_sha256": None,
+            "checksums_signature_sha256": hashlib.sha256(self.signature).hexdigest(),
+            "checks": dict.fromkeys(("signing_evidence", "checksums", "appimage_signature",
+                                     "deb_install_remove", "rpm_query"), "pass"),
         }
         self.payload = release(*[name.replace("3.4.0", version) for name in INSTALLERS], *self.linux_names)
         self.by_name = {item["name"]: item for item in self.payload["assets"]}
@@ -679,21 +717,30 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
             line = f"{digest}  {name}\n".encode()
             self.set_digest(name + ".sha256", line)
             lines.append(line)
-        self.set_digest(base + "-SHA256SUMS", b"".join(lines))
+        self.checksums_bytes = b"".join(lines)
+        self.set_digest(base + "-SHA256SUMS", self.checksums_bytes)
+        self.verify_signed["checksums_sha256"] = hashlib.sha256(self.checksums_bytes).hexdigest()
         self.signing["install_evidence_sha256"] = hashlib.sha256(json.dumps(self.install).encode()).hexdigest()
+        self.verify_signed["signing_evidence_sha256"] = hashlib.sha256(json.dumps(self.signing).encode()).hexdigest()
         self.refresh_evidence()
 
     def set_digest(self, name, data):
         self.by_name[name]["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
 
     def refresh_evidence(self):
+        self.verify_signed["signing_evidence_sha256"] = hashlib.sha256(json.dumps(self.signing).encode()).hexdigest()
+        self.verify_signed["signing_evidence_signature_sha256"] = hashlib.sha256(self.signature).hexdigest()
+        self.verify_signed["checksums_sha256"] = hashlib.sha256(self.checksums_bytes).hexdigest()
+        self.verify_signed["checksums_signature_sha256"] = hashlib.sha256(self.checksum_signature).hexdigest()
         self.set_digest("linux-install-evidence.json", json.dumps(self.install).encode())
         self.set_digest("linux-signing-evidence.json", json.dumps(self.signing).encode())
+        self.set_digest("linux-verify-signed-evidence.json", json.dumps(self.verify_signed).encode())
 
     def check(self, **overrides):
         kwargs = {"root": self.root, "evidence": self.windows, "commit": TAG_COMMIT,
                   "linux_evidence": json.dumps(self.install).encode(),
                   "linux_signing_evidence": json.dumps(self.signing).encode(),
+                  "linux_verify_signed_evidence": json.dumps(self.verify_signed).encode(),
                   "linux_signing_evidence_sig": self.signature, "verify_linux_signature": self.verifier}
         kwargs.update(overrides)
         return assets.check(self.payload, self.version, **kwargs)
@@ -703,11 +750,13 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         name = self.packages[1]
         digest = hashlib.sha256(b"substituted package").hexdigest()
         self.signing["packages"][name]["signed_sha256"] = digest
+        self.verify_signed["packages"][name] = digest
         self.by_name[name]["digest"] = "sha256:" + digest
         self.set_digest(name + ".sha256", assets.checksum_line(name, digest))
-        self.set_digest(f"myflames-{self.version}-linux-x64-SHA256SUMS", b"".join(
+        self.checksums_bytes = b"".join(
             assets.checksum_line(package, self.signing["packages"][package]["signed_sha256"])
-            for package in sorted(self.packages)))
+            for package in sorted(self.packages))
+        self.set_digest(f"myflames-{self.version}-linux-x64-SHA256SUMS", self.checksums_bytes)
         self.refresh_evidence()
         self.verifier.return_value = False
         self.assertEqual(self.check(), ["linux-signing-evidence.json.asc signature does not verify with the committed public key."])
@@ -810,6 +859,8 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         changed = json.dumps(self.signing).encode() + b" "
         # Updating the GitHub digest cannot authenticate changed evidence.
         self.set_digest("linux-signing-evidence.json", changed)
+        self.verify_signed["signing_evidence_sha256"] = hashlib.sha256(changed).hexdigest()
+        self.set_digest("linux-verify-signed-evidence.json", json.dumps(self.verify_signed).encode())
         self.assertEqual(self.check(linux_signing_evidence=changed, verify_linux_signature=None),
                          ["linux-signing-evidence.json.asc signature does not verify with the committed public key."])
 
@@ -967,7 +1018,10 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
             with self.subTest(name=name):
                 saved = self.by_name[name]["digest"]
                 self.by_name[name]["digest"] = "sha256:" + "0" * 64
-                self.assertIn(f"{name} attached digest does not match signed_sha256.", self.check())
+                problems = self.check()
+                self.assertIn(f"{name} attached digest does not match signed_sha256.", problems)
+                self.assertIn(f"linux-verify-signed-evidence.json package digest for {name} does not match the attached digest.",
+                              problems)
                 self.by_name[name]["digest"] = saved
 
     def test_unsigned_digest_must_match_install_evidence(self):
@@ -989,6 +1043,57 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
                 self.refresh_evidence()
                 self.assertTrue(any(name in p and "not the tag commit" in p for p in self.check()))
                 document["commit"] = TAG_COMMIT
+
+    def test_verify_signed_evidence_is_required_and_bound_to_signing_run(self):
+        self.assertTrue(any("linux-verify-signed-evidence.json was not checked" in problem
+                            for problem in self.check(linux_verify_signed_evidence=None)))
+        self.verify_signed["run_id"] += 1
+        self.refresh_evidence()
+        self.assertTrue(any("run_id" in problem and "linux-signing-evidence.json" in problem
+                            for problem in self.check()))
+
+    def test_verify_signed_package_digests_match_attached_packages(self):
+        name = self.packages[1]
+        self.verify_signed["packages"][name] = "0" * 64
+        self.refresh_evidence()
+        self.verify_signed["packages"][name] = "0" * 64
+        self.set_digest("linux-verify-signed-evidence.json", json.dumps(self.verify_signed).encode())
+        self.assertTrue(any("linux-verify-signed-evidence.json" in problem and name in problem
+                            and "attached digest" in problem for problem in self.check()))
+
+    def test_verify_signed_evidence_requires_every_check_to_pass(self):
+        self.verify_signed["checks"]["rpm_query"] = "fail"
+        self.refresh_evidence()
+        self.assertTrue(any("rpm_query" in problem and "did not pass" in problem for problem in self.check()))
+
+    def test_verify_signed_evidence_binds_signing_and_checksum_asset_digests(self):
+        for field, name in (
+                ("signing_evidence_sha256", "linux-signing-evidence.json"),
+                ("signing_evidence_signature_sha256", "linux-signing-evidence.json.asc"),
+                ("checksums_sha256", f"myflames-{self.version}-linux-x64-SHA256SUMS"),
+                ("checksums_signature_sha256", f"myflames-{self.version}-linux-x64-SHA256SUMS.asc")):
+            with self.subTest(field=field):
+                original = self.verify_signed[field]
+                self.refresh_evidence()
+                self.verify_signed[field] = "0" * 64
+                self.set_digest("linux-verify-signed-evidence.json", json.dumps(self.verify_signed).encode())
+                problems = self.check()
+                self.assertTrue(any(field in problem or name in problem for problem in problems), problems)
+                self.verify_signed[field] = original
+                self.refresh_evidence()
+
+    def test_verify_signed_attempt_cannot_precede_signing_attempt(self):
+        self.signing["run_attempt"] = 2
+        self.refresh_evidence()
+        self.assertTrue(any("run_attempt" in problem and "must not precede" in problem
+                            for problem in self.check()))
+
+    def test_verify_signed_evidence_and_package_digests_pass(self):
+        # A failed verification job may be rerun without rerunning the sign job.
+        self.verify_signed["run_attempt"] = 2
+        self.refresh_evidence()
+        self.assertEqual(self.check(), [])
+
 
     def test_failed_missing_or_empty_steps_fail_closed(self):
         for document in (self.install, self.signing):
@@ -1020,9 +1125,17 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         for name in (base + ".AppImage.asc", base + "-SHA256SUMS.asc"):
             with self.subTest(name=name):
                 saved = self.by_name[name]["digest"]
+                binding = "checksums_signature_sha256" if name.endswith("-SHA256SUMS.asc") else None
+                saved_binding = self.verify_signed.get(binding) if binding else None
                 self.set_digest(name, b"another signature\n")
+                if binding:
+                    self.verify_signed[binding] = self.by_name[name]["digest"][7:]
+                    self.set_digest("linux-verify-signed-evidence.json", json.dumps(self.verify_signed).encode())
                 self.assertEqual(self.check(), [f"{name} attached digest does not match the signing evidence."])
                 self.by_name[name]["digest"] = saved
+                if binding:
+                    self.verify_signed[binding] = saved_binding
+                    self.set_digest("linux-verify-signed-evidence.json", json.dumps(self.verify_signed).encode())
                 recorded = self.signing["signatures"].pop(name)
                 self.refresh_evidence()
                 self.assertIn(f"{name} has no valid sha256 in the signing evidence signatures.", self.check())
@@ -1038,7 +1151,8 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         self.assertEqual(self.check(), [])
 
     def test_evidence_bytes_must_be_the_attached_files(self):
-        for option, document in (("linux_evidence", self.install), ("linux_signing_evidence", self.signing)):
+        for option, document in (("linux_evidence", self.install), ("linux_signing_evidence", self.signing),
+                                 ("linux_verify_signed_evidence", self.verify_signed)):
             with self.subTest(option=option):
                 # Even a whitespace-only local edit must be caught by the API digest.
                 self.assertTrue(any("bytes do not match" in p for p in self.check(**{option: json.dumps(document).encode() + b"\n"})))
@@ -1068,25 +1182,30 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         self.sign_with_test_key()
         (self.root / "signing.asc").write_bytes(self.signature)
         files = {"release.json": self.payload, "windows.json": self.windows,
-                 "install.json": self.install, "signing.json": self.signing}
+                 "install.json": self.install, "signing.json": self.signing,
+                 "verify-signed.json": self.verify_signed,
+                 "run.json": {"path": ".github/workflows/linux-desktop.yml", "head_sha": TAG_COMMIT},
+                 "jobs.json": {"jobs": [{"name": "verify-signed", "conclusion": "success"}]}}
         for name, document in files.items():
             (self.root / name).write_text(json.dumps(document), encoding="utf-8")
         args = (self.version, str(self.root / "release.json"), "--root", str(self.root),
                 "--evidence", str(self.root / "windows.json"), "--commit", TAG_COMMIT,
                 "--linux-evidence", str(self.root / "install.json"),
                 "--linux-signing-evidence", str(self.root / "signing.json"),
-                "--linux-signing-evidence-sig", str(self.root / "signing.asc"))
+                "--linux-verify-signed-evidence", str(self.root / "verify-signed.json"),
+                "--linux-signing-evidence-sig", str(self.root / "signing.asc"),
+                "--linux-verify-run", str(self.root / "run.json"),
+                "--linux-verify-jobs", str(self.root / "jobs.json"))
         done = run("check_release_assets.py", *args)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("Linux install and signing evidence match", done.stdout)
+        self.assertIn("Linux install, signing and signed-verification evidence match", done.stdout)
         (self.root / "signing.json").write_text(json.dumps(self.signing) + "\n", encoding="utf-8")
         failed = run("check_release_assets.py", *args)
         self.assertEqual(failed.returncode, 1)
         self.assertIn("bytes do not match the attached evidence asset digest", failed.stderr)
-        missing = run("check_release_assets.py", *args[:-6])
+        missing = run("check_release_assets.py", *(args[:12] + args[14:]))
         self.assertEqual(missing.returncode, 1)
-        self.assertIn("--linux-evidence", missing.stderr)
-        self.assertIn("--linux-signing-evidence", missing.stderr)
+        self.assertIn("--linux-verify-signed-evidence", missing.stderr)
 
     def workflow_python(self, step):
         script = workflow_step(REPO / ".github/workflows/linux-desktop.yml", step)
@@ -1219,21 +1338,37 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         public_keyring = sign.split("      - name: Prepare public-only verification keyrings\n", 1)[1].split("      - name:", 1)[0]
         self.assertIn("--no-autostart --import", public_keyring)
         self.assertIn("--no-autostart --export", public_keyring)
-        self.assertIn("name: myflames-linux-x64-signed-unverified", sign)
+        self.assertIn("name: myflames-linux-x64-signed-internal", sign)
         self.assertIn("retention-days: 1", sign)
         self.assertNotIn("name: myflames-linux-x64-signed\n", sign)
+        self.assertIn("'run_id': int(os.environ['GITHUB_RUN_ID'])", evidence_step)
+        self.assertIn("'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT'])", evidence_step)
         self.assertNotIn("id: deb-install", sign)
         self.assertNotIn("id: rpm-query", sign)
         self.assertNotIn("environment:", verify)
         self.assertNotIn("secrets", verify)
         self.assertIn("needs: sign", verify)
-        self.assertIn("    permissions:\n      contents: read", verify)
-        self.assertIn("name: myflames-linux-x64-signed-unverified", verify)
+        self.assertIn("    permissions:\n      contents: read\n    runs-on", verify)
+        self.assertIn("name: myflames-linux-x64-signed-internal", verify)
         self.assertLess(verify.index("sha256sum --check --strict"), verify.index("sudo dpkg -i"))
         self.assertLess(verify.index("id: deb-install"), verify.index("name: myflames-linux-x64-signed\n"))
         self.assertLess(verify.index("id: rpm-query"), verify.index("name: myflames-linux-x64-signed\n"))
+        verify_evidence = verify.split("      - name: Write signed verification evidence\n", 1)[1].split("      - name:", 1)[0]
+        self.assertLess(verify.index("id: verify-evidence"), verify.index("name: myflames-linux-x64-signed\n"))
+        self.assertIn("'job': os.environ['GITHUB_JOB']", verify_evidence)
+        self.assertIn("'run_id': int(os.environ['GITHUB_RUN_ID'])", verify_evidence)
+        self.assertIn("'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT'])", verify_evidence)
+        self.assertIn("'packages': packages", verify_evidence)
+        for field in ("signing_evidence_sha256", "signing_evidence_signature_sha256",
+                      "checksums_sha256", "checksums_signature_sha256"):
+            self.assertIn("'%s': file_sha256(" % field, verify_evidence)
+        self.assertIn("'checks':", verify_evidence)
+        self.assertIn("linux-verify-signed-evidence.json", verify_evidence)
+        self.assertLess(verify.index("Write signed verification evidence"), verify.index("Remove verification keyring"))
+        self.assertLess(verify.index("Remove verification keyring"), verify.index("uses: actions/upload-artifact"))
         verify_upload = verify.split("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", 1)[1]
         self.assertIn("name: myflames-linux-x64-signed\n", verify_upload)
+        self.assertIn("signed-linux/linux-verify-signed-evidence.json", verify_upload)
         self.assertIn("if-no-files-found: error", verify_upload)
         for job in (packages, sign, verify):
             for action in re.findall(r"uses: (\S+)", job):
@@ -1261,7 +1396,7 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
             for match in re.finditer(r"(?ms)^\s*python3 [^\n]*<<'PY'[^\n]*\n(.*?)^PY$", script):
                 compile(match[1], str(path), "exec")
                 python_blocks += 1
-        self.assertEqual(python_blocks, 9)
+        self.assertEqual(python_blocks, 10)
         refusal = workflow_step(path, "Require the committed release public key")
         missing_root = self.root / "without-public-key"
         missing_root.mkdir()
@@ -1270,6 +1405,40 @@ class CheckLinuxReleaseAssetsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("The myflames release public key is not committed yet "
                       "(apps/desktop/build-resources/linux/myflames-release-key.asc)", result.stdout)
+
+
+class CheckVerifySignedRunTest(unittest.TestCase):
+    """Linux signed-verification evidence must match GitHub's workflow record."""
+
+    def setUp(self):
+        self.evidence = {"run_id": 12345, "run_attempt": 2}
+        self.run = {"path": ".github/workflows/linux-desktop.yml", "head_sha": TAG_COMMIT}
+        self.jobs = {"jobs": [{"name": "verify-signed", "conclusion": "success"}]}
+
+    def check(self):
+        return assets.check_verify_signed_run(self.evidence, self.run, self.jobs, TAG_COMMIT)
+
+    def test_accepts_the_matching_successful_verify_signed_job(self):
+        self.assertEqual(self.check(), [])
+
+    def test_refuses_failed_missing_or_duplicate_verify_signed_jobs(self):
+        cases = (
+            {"jobs": [{"name": "verify-signed", "conclusion": "failure"}]},
+            {"jobs": [{"name": "packages", "conclusion": "success"}]},
+            {"jobs": [{"name": "verify-signed", "conclusion": "success"},
+                      {"name": "verify-signed", "conclusion": "success"}]},
+        )
+        for jobs in cases:
+            with self.subTest(jobs=jobs):
+                self.jobs = jobs
+                self.assertTrue(self.check())
+
+    def test_refuses_another_workflow_or_head_commit(self):
+        for field, value in (("path", ".github/workflows/other.yml"), ("head_sha", "c" * 40)):
+            with self.subTest(field=field):
+                self.run[field] = value
+                self.assertTrue(self.check())
+                self.run[field] = ".github/workflows/linux-desktop.yml" if field == "path" else TAG_COMMIT
 
 
 class CheckReleaseAssetsTest(unittest.TestCase):
@@ -1751,6 +1920,11 @@ class DocsSyncWorkflowTest(unittest.TestCase):
     """Abuse cases for .github/workflows/docs-sync.yml's shell steps."""
 
     def test_release_job_binds_the_windows_installer_to_its_ci_evidence(self):
+        workflow = (REPO / ".github/workflows/docs-sync.yml").read_text(encoding="utf-8")
+        release_job = workflow.split("\njobs:\n", 1)[1].split("\n  release:\n", 1)[1].split("\n  store:\n", 1)[0]
+        permissions = release_job.split("    permissions:\n", 1)[1].split("\n    env:", 1)[0]
+        self.assertEqual(sorted(line.strip() for line in permissions.splitlines() if line.strip()),
+                         ["actions: read", "contents: write"])
         step = workflow_step(REPO / ".github/workflows/docs-sync.yml", "Release files and upload order")
         self.assertIn('gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG"', step)
         self.assertIn('gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha', step)
@@ -1764,9 +1938,26 @@ class DocsSyncWorkflowTest(unittest.TestCase):
         self.assertIn("v >= (3, 7, 3)", branch)
         for name, option in (("linux-install-evidence.json", "--linux-evidence"),
                              ("linux-signing-evidence.json", "--linux-signing-evidence"),
-                             ("linux-signing-evidence.json.asc", "--linux-signing-evidence-sig")):
+                             ("linux-signing-evidence.json.asc", "--linux-signing-evidence-sig"),
+                             ("linux-verify-signed-evidence.json", "--linux-verify-signed-evidence")):
             self.assertIn("--pattern " + name, branch)
             self.assertIn(f'{option} "$RUNNER_TEMP/evidence/{name}"', branch)
+        # Every Linux evidence file the release check requires is downloaded and passed.
+        spec = importlib.util.spec_from_file_location("cra_docs_sync", REPO / "scripts/check_release_assets.py")
+        cra = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(REPO / "scripts"))
+        try:
+            spec.loader.exec_module(cra)
+        finally:
+            sys.path.remove(str(REPO / "scripts"))
+        for name in (cra.LINUX_INSTALL_EVIDENCE, cra.LINUX_SIGNING_EVIDENCE, cra.LINUX_SIGNING_EVIDENCE_SIG,
+                     cra.LINUX_VERIFY_SIGNED_EVIDENCE):
+            self.assertIn("--pattern " + name, branch)
+        self.assertIn('--linux-verify-run "$RUNNER_TEMP/linux-verify-run.json"', branch)
+        self.assertIn('--linux-verify-jobs "$RUNNER_TEMP/linux-verify-jobs.json"', branch)
+        verify_run = workflow_step(REPO / ".github/workflows/docs-sync.yml", "Fetch Linux verify-signed job record")
+        self.assertIn('actions/runs/$LINUX_VERIFY_RUN_ID/attempts/$LINUX_VERIFY_RUN_ATTEMPT/jobs', verify_run)
+        self.assertIn('actions/runs/$LINUX_VERIFY_RUN_ID"', verify_run)
         code = re.search(r"if python3 -I -c '([^']+)'", branch)[1]
         for version in ("3.7.3", "3.7.3-rc.1", "3.7.3+build1", "4.0.0"):
             result = subprocess.run([sys.executable, "-c", code, version], capture_output=True, timeout=10)
@@ -1886,7 +2077,7 @@ class DocsSyncWorkflowTest(unittest.TestCase):
     WORKFLOW_HEADER_SHA256 = "77d50414aa52fac83918236d18bbfdfa8d168ab2591f5a3f21085992aace1fd9"
     # Pin the whole Linux workflow, including the manual-only header and master
     # gate, so the signing exception cannot admit secrets in any other job.
-    LINUX_WORKFLOW_SHA256 = "e24cae5f4c5fc8444892cca190900176107b21f487c03ab2a831e8123c23791a"
+    LINUX_WORKFLOW_SHA256 = "8486fc21e94e563677a0f683c38cf05a1bd48eba66e5b9c1db60d743c89f2a23"
 
     # Whole source lines that legitimately contain "environment" outside
     # store-submit.yml. They are removed before any normalization, so a

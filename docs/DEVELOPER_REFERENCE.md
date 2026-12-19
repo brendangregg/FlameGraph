@@ -1504,9 +1504,10 @@ declares three `x64` Linux targets with literal `x64` artifact names:
 `myflames-${version}-linux-x64.AppImage` (`appImage.executableArgs: []`,
 `toolsets.appimage: "1.0.3"`, static type 2 runtime with no host `libfuse2`
 dependency), `myflames-${version}-linux-x64.deb` (`deb.packageName: "myflames"`,
-`recommends`: `libsecret-tools`, `zenity`), and
+`recommends`: `zenity`; the desktop app keeps saved passwords in its own
+encrypted vault, so neither package recommends libsecret), and
 `myflames-${version}-linux-x64.rpm` (`rpm.packageName: "myflames"`, `fpm`:
-`Recommends: libsecret, zenity`, and `--directories /opt/myflames` so removing
+`Recommends: zenity`, and `--directories /opt/myflames` so removing
 the rpm also removes its folders). Both `.deb` and `.rpm` install under the
 package name `myflames`, placing the application in `/opt/myflames`, the
 launcher link at `/usr/bin/myflames`, and the desktop entry at
@@ -1707,7 +1708,7 @@ and adds an AppArmor profile only where AppArmor is enabled and
   verifies the AppImage static type 2 ELF runtime (`AI\x02`, no `INTERP` or
   `NEEDED`), checks that extracted `AppRun` and `.desktop` files contain no
   `--no-sandbox`, smoke-tests the extracted AppImage with SUID `chrome-sandbox`,
-  verifies `.rpm` metadata and `Recommends` (`libsecret`, `zenity`), and
+  verifies `.rpm` metadata and `Recommends` (`zenity`), and
   uploads all three packages, their `.sha256` files, and
   `linux-install-evidence.json` as `myflames-linux-x64`.
 - **Signing.** The Linux desktop workflow uses two release jobs, `sign` and
@@ -1752,23 +1753,43 @@ and adds an AppArmor profile only where AppArmor is enabled and
   `GNUPGHOME`; final cleanup runs even after failure. `sign` uploads those 12
   files (the three packages, their `.sha256` files, the AppImage `.asc`,
   `SHA256SUMS` and its `.asc`, the unchanged install evidence, and signing
-  evidence with its `.asc`) as `myflames-linux-x64-signed-unverified` with a
-  1-day retention period.
+  evidence with its `.asc`) as `myflames-linux-x64-signed-internal` with a
+  1-day retention period. The signing evidence also records the workflow
+  `run_id` and `run_attempt`.
 
   `verify-signed` runs after `sign` on a separate runner with no environment
-  or secrets. It downloads `myflames-linux-x64-signed-unverified`, verifies the
-  evidence, checksum-list and AppImage signatures against the committed public
-  key, and runs `sha256sum --check --strict`. It then installs the signed deb's
-  dependencies, installs and queries the deb, removes it, and queries the
-  signed rpm. Only after all checks and installs pass does it upload the same 12
-  files as `myflames-linux-x64-signed`; this job writes no evidence.
+  or secrets. It downloads `myflames-linux-x64-signed-internal` and verifies,
+  each in its own step, the evidence signature, the checksum-list signature
+  with `sha256sum --check --strict`, and the AppImage signature against the
+  committed public key. It then installs the signed deb's dependencies,
+  installs and queries the deb, removes it, and queries the signed rpm. Only
+  after all of these pass does it write `linux-verify-signed-evidence.json`
+  (job `verify-signed`, commit, `run_id`, `run_attempt`, the SHA-256 of each
+  package it checked, the SHA-256 of `linux-signing-evidence.json` and its
+  `.asc` and of `myflames-VERSION-linux-x64-SHA256SUMS` and its `.asc`, and a
+  `pass` for each check), remove its keyring, and
+  upload the same 12 files plus that evidence (13 files) as
+  `myflames-linux-x64-signed`, the only artifact a release takes.
 
   `scripts/check_release_assets.py` requires these Linux files from 3.7.3,
   including prereleases and versions with build suffixes. The release
   machine needs GnuPG (`gpg` and `gpgv`). Supply downloaded files with
-  `--linux-evidence`, `--linux-signing-evidence` and
-  `--linux-signing-evidence-sig`, alongside `--commit` and the Windows
-  `--evidence`. The checker verifies the evidence signature over the exact
+  `--linux-evidence`, `--linux-signing-evidence`,
+  `--linux-signing-evidence-sig` and `--linux-verify-signed-evidence`,
+  alongside `--commit` and the Windows `--evidence`. The verify-signed evidence
+  must name job `verify-signed`, the tag commit, the same `run_id` as the
+  signed signing evidence and a `run_attempt` no earlier than its attempt, a
+  `pass` for every check, package digests equal to the attached packages, and
+  the four recorded digests equal to the attached signing evidence, its
+  signature, `SHA256SUMS` and its signature (the signing evidence digest also
+  equal to the downloaded bytes). `--linux-verify-run` and
+  `--linux-verify-jobs` take GitHub's run record
+  (`gh api repos/vgrippa/myflames/actions/runs/RUN_ID`) and that attempt's
+  jobs (`.../runs/RUN_ID/attempts/ATTEMPT/jobs`): the run must be
+  `.github/workflows/linux-desktop.yml` on the tag commit with exactly one
+  `verify-signed` job that concluded `success`, so a hand-written evidence file
+  cannot stand in for a failed job. On publish, `docs-sync.yml` (with
+  `actions: read`) fetches both records with its own token and passes them. The checker verifies the evidence signature over the exact
   bytes with a fresh public-only keyring (in a short `/tmp/mfg-*` homedir on
   POSIX hosts) from the committed key, without network access. It runs `gpgv`
   with `--weak-digest SHA1` and `--status-fd 1`, requires exactly one
@@ -1946,8 +1967,10 @@ are the contracts of the tools that check them.
   `scripts/check_release_assets.py X.Y.Z RELEASE_JSON --evidence
   windows-install-evidence.json --commit TAG_COMMIT` (from 3.7.3, also pass
   `--linux-evidence linux-install-evidence.json`,
-  `--linux-signing-evidence linux-signing-evidence.json` and
-  `--linux-signing-evidence-sig linux-signing-evidence.json.asc`; see the
+  `--linux-signing-evidence linux-signing-evidence.json`,
+  `--linux-signing-evidence-sig linux-signing-evidence.json.asc` and
+  `--linux-verify-signed-evidence linux-verify-signed-evidence.json`,
+  `--linux-verify-run RUN_JSON` and `--linux-verify-jobs JOBS_JSON`; see the
   Signing paragraph under [Linux packaging](#linux-packaging); RELEASE_JSON is the
   `gh api repos/vgrippa/myflames/releases/tags/vX.Y.Z` answer, which carries
   each asset's `digest`; for a draft, which has no tag yet, select the draft
@@ -2908,7 +2931,7 @@ connections, the investigation notebook, `ClientMissingNotice` (`CLIENT_HINT`),
 the shared kit, the shared database catalog cache in `schemaCatalog.ts`
 (re-exported through `PerfShared.tsx` for command-palette object search, while
 `sqlHighlight.ts` stays out of the entry chunk), and two parts that
-intentionally stay eager (about 471 KB, `471,517` bytes measured by
+intentionally stay eager (about 472 KB, `471,619` bytes measured by
 `npm run build && node test/bundle-split.mjs` in `apps/workspace`, down from
 `499,503` bytes in 3.5.1 and 1.1 MB before the original split, after moving
 `CommandPalette`, `ClientToolsDialog`, the `accountsApi` runtime code,
@@ -2916,9 +2939,12 @@ intentionally stay eager (about 471 KB, `471,517` bytes measured by
 moved into `UpdateBadge.tsx`), the `readiness` module, `WhyDisabled` (behind
 `whyDisabledBus.ts`), the Import dialog (`ImportPlanDialog.tsx`), the palette's
 workspace command list (`workspaceCommands.ts`), the skip-loop polling of
-restored workspaces and other members (`loopPolling.ts`) and Home's News pane
+restored workspaces and other members (`loopPolling.ts`), Home's News pane
 (`HomeNews.tsx` with `newsApi.ts`, loaded when Home mounts; Settings imports
-`NewsSetting` from the same chunk) behind lazy chunks).
+`NewsSetting` from the same chunk), the **Start fresh** sheet
+(`FreshWorkspaceSheet.tsx`), the metric tiles, tile grids and sparklines of the
+server views (`tiles.tsx`) and the privilege action labels
+(`privilegeLabels.ts`, shown by the account privileges sheet) behind lazy chunks).
 What stays eager in `main.tsx` and why:
 - Other-member skip-loop **Stop** (`stopOtherLoop` in `main.tsx`) calls
   `stopSkipLoop` and `readSkipLoops` (`opsApi.ts`) directly rather than
@@ -16796,7 +16822,7 @@ Linux database-host metrics and reviewed `bpftrace` recordings live under **Work
   - `POST /api/remote/trace/run` `{"token"}` -> `{"recording_id", "state": "planned"}`.
   - `POST /api/remote/trace/cancel` `{"recording_id"}` -> recording object with `state` (`"cancelled"` or terminal state) and `message`.
   - `POST /api/remote/trace/list` `{"connection"}` -> `{"recordings": [...]}` (in-memory jobs and saved disk files for that `connection_identity`, without `result` or `context`; never opens SSH).
-  - `POST /api/remote/trace/get` `{"recording_id"}` -> `{recording_id, state: "planned"|"running"|"resolving"|"done"|"failed"|"cancelled", catalog_id, options, created_at, started_at, finished_at, result, context, message, saved, audit_id}`. `context` holds `top` (matched digest `count`/`total_ms` deltas from `top_report(limit=200)`) and `waits` (`compute_waits` deltas) over the recording window when available, or `null` for saved files loaded from disk.
+  - `POST /api/remote/trace/get` `{"recording_id"}` -> `{recording_id, state: "planned"|"running"|"resolving"|"done"|"failed"|"cancelled", catalog_id, options, created_at, started_at, finished_at, result, context, message, saved, audit_id}`. `context` holds `top` (matched digest `count`/`total_ms` deltas from `top_report(limit=200)`) and `waits` (`compute_waits` deltas) over the recording window when available, or `null` for saved files loaded from disk. When sampling failed it is `{state: "unavailable", reason}`. `Recordings.tsx` (`contextNote`) reads it as server-derived data (every field optional): statements from `top.statements`, wait events from `waits.window.events`, the window from `started_at`/`finished_at`, `top.note` as the hint's title. `test/test_remote_trace_context_shape.py` builds the shape with `_context_compare` and compares it to `test/fixtures/host/recording-context.json`, which `apps/workspace/test/host-recordings.mjs` and the how-to guide `host-recordings` load.
   - `POST /api/remote/trace/save` `{"recording_id"}` -> full recording object with `saved: true`.
   - `POST /api/remote/trace/delete` `{"recording_id"}` -> `{"deleted": true}`.
   - **Refusal codes (`remote_trace.py`)**: `invalid_request`, `no_link`, `no_session`, `link_changed`, `ssh_changed`, `host_key_changed`, `unproved`, `pid_unreadable`, `pid_changed`, `invalid_catalog`, `invalid_options`, `unavailable`, `invalid_program`, `closed`, `busy`, `capacity`, `not_found`, `not_finished`, `too_large`, `cancelled`, and `review` (default code, used for expired/reused tokens or modified program), in addition to `RemoteActionRefusal` codes raised by `_target`, `_current`, `_open_sql`, or `_claim_attempt`.

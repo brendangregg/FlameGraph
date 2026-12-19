@@ -6,6 +6,7 @@ Performance Schema and optional optimizer trace. Metadata is collected later.
 import datetime
 import json
 import math
+import os
 import re
 import statistics
 import subprocess
@@ -13,6 +14,7 @@ import threading
 import time
 import uuid
 
+from . import secret_store
 from .connector import MySQLConnection, ConnectorError, client_environment, MAX_STDOUT_BYTES, MAX_STDERR_BYTES, _client_text
 from .connection_groups import ProfileReadError
 from .collectors import (_SQLTokenScanner, collect_schema, collect_stats, collect_stats_freshness,
@@ -170,6 +172,8 @@ def connection_options(value):
             v = trim(v, start=False)
         if v == '':
             continue
+        if name == 'ssl_ca':
+            secret_store.check_public_path(os.path.realpath(os.path.expanduser(v)))
         out[name] = v
     out.setdefault('host', '127.0.0.1')
     if out.get('ssl_mode') not in (None, 'DISABLED', 'PREFERRED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'):

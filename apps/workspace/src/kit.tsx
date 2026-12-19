@@ -1387,6 +1387,59 @@ export function useWindowStatus(scope: string, value: WindowStatus) {
   }, [publish, scope, engineVersion, connectionState, transaction, refreshedAt, refreshing, sessionState, lastRunAt, durationMs, rows]);
   useEffect(() => () => publish?.(scope, null), [publish, scope]);
 }
+type StatusLayout = { dropped: string[]; shrink: string[]; shrinkLead: boolean };
+const EMPTY_STATUS_LAYOUT: StatusLayout = { dropped: [], shrink: [], shrinkLead: false };
+const STATUS_TIER_2 = ["refreshing", "rows", "duration", "session", "transaction"];
+const STATUS_TIER_3 = ["refreshed", "last-run"];
+function fitStatusFacts(
+  totalAvail: number,
+  gap: number,
+  items: { status: string; width: number }[],
+  moreReserve = 0,
+): StatusLayout {
+  const widthOf = (list: { width: number }[]) =>
+    list.reduce((sum, item) => sum + item.width, 0) + gap * Math.max(0, list.length - 1);
+  if (totalAvail <= 0 || widthOf(items) <= totalAvail) return EMPTY_STATUS_LAYOUT;
+  const dropped = new Set<string>();
+  const visible = () => items.filter((item) => !dropped.has(item.status));
+  const availFor = () => (dropped.size > 0 ? Math.max(0, totalAvail - moreReserve) : totalAvail);
+  // Tier 3 (last run and refreshed) drops first while keeping its DOM node,
+  // tooltip and assistive text reachable. Dropping any fact adds the "+N"
+  // button, so once dropped is non-empty we measure against the space left
+  // beside that button.
+  for (const key of STATUS_TIER_3) {
+    if (widthOf(visible()) <= availFor()) break;
+    if (items.some((item) => item.status === key)) dropped.add(key);
+  }
+  if (widthOf(visible()) <= availFor()) {
+    return { dropped: [...dropped], shrink: [], shrinkLead: false };
+  }
+  // Tier 1 (safety lead, engine, connection) stays whole whenever the bar can hold it;
+  // Tier 2 (transaction, session, rows, duration, refreshing) shrinks next.
+  const tier1 = items.filter((item) => !STATUS_TIER_2.includes(item.status) && !STATUS_TIER_3.includes(item.status));
+  const tier1Width = widthOf(tier1);
+  const tier2Count = visible().filter((item) => STATUS_TIER_2.includes(item.status)).length;
+  const availBeforeTier2 = availFor();
+  if (tier1Width <= availBeforeTier2 && (tier2Count === 0 || availBeforeTier2 - tier1Width - gap >= 24)) {
+    return { dropped: [...dropped], shrink: [], shrinkLead: false };
+  }
+  for (const key of STATUS_TIER_2) {
+    if (items.some((item) => item.status === key)) dropped.add(key);
+  }
+  const availAfter = availFor();
+  if (tier1Width <= availAfter) {
+    return { dropped: [...dropped], shrink: [], shrinkLead: false };
+  }
+  const shrink: string[] = [];
+  if (items.some((item) => item.status === "connection")) shrink.push("connection");
+  const withoutConnection = tier1.filter((item) => item.status !== "connection");
+  if (widthOf(withoutConnection) > availAfter && items.some((item) => item.status === "engine")) {
+    shrink.push("engine");
+  }
+  const leadOnly = withoutConnection.filter((item) => item.status !== "engine");
+  return { dropped: [...dropped], shrink, shrinkLead: widthOf(leadOnly) > availAfter };
+}
+
 /** The window footer. *lead* comes first, left-aligned: the shell puts the
  * write safety of the connection in use there (Connections.tsx SafetyStatus)
  * on the places that send to it. */
@@ -1404,20 +1457,121 @@ export function WindowStatusBar({ scope, fallback = {}, lead }: { scope: string;
   const knownNumber = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
   const hasFacts = !!(lead || value.engineVersion || value.connectionState || value.sessionState || value.transaction
     || ran || knownNumber(value.durationMs) || knownNumber(value.rows) || value.refreshing || refreshed);
-  return <footer className="window-statusbar" aria-label="Workspace status" tabIndex={hasFacts ? 0 : undefined}>
-    <div className="window-statusbar-facts">
+  const barRef = useRef<HTMLElement>(null);
+  const factsRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLSpanElement>(null);
+  const [layout, setLayout] = useState<StatusLayout>(EMPTY_STATUS_LAYOUT);
+  const hasDropped = layout.dropped.length > 0;
+  const measure = useCallback(() => {
+    const bar = barRef.current;
+    const el = factsRef.current;
+    if (!bar || !el) return;
+    const barStyle = getComputedStyle(bar);
+    const totalAvail = bar.clientWidth
+      - (parseFloat(barStyle.paddingLeft) || 0)
+      - (parseFloat(barStyle.paddingRight) || 0);
+    if (totalAvail <= 0) return;
+    const barGap = parseFloat(barStyle.columnGap || barStyle.gap) || 0;
+    const gap = parseFloat(getComputedStyle(el).columnGap || getComputedStyle(el).gap) || 0;
+    const moreWidth = moreRef.current
+      ? Math.ceil(moreRef.current.getBoundingClientRect().width)
+      : Math.ceil((parseFloat(barStyle.fontSize) || 12) * 3.2);
+    const moreReserve = moreWidth + barGap;
+    el.dataset.measuring = "1";
+    const items = Array.from(el.children).map((child) => ({
+      status: (child as HTMLElement).dataset.status || "lead",
+      width: child.getBoundingClientRect().width,
+    }));
+    delete el.dataset.measuring;
+    const next = fitStatusFacts(totalAvail, gap, items, moreReserve);
+    setLayout((prev) =>
+      prev.shrinkLead === next.shrinkLead
+      && prev.dropped.length === next.dropped.length
+      && prev.shrink.length === next.shrink.length
+      && prev.dropped.every((v, i) => v === next.dropped[i])
+      && prev.shrink.every((v, i) => v === next.shrink[i])
+        ? prev
+        : next
+    );
+  }, []);
+  useLayoutEffect(measure, [
+    measure,
+    hasFacts,
+    hasDropped,
+    lead,
+    value.engineVersion,
+    value.connectionState,
+    value.sessionState,
+    value.transaction,
+    value.lastRunAt,
+    value.durationMs,
+    value.rows,
+    value.refreshing,
+    value.refreshedAt,
+  ]);
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [measure]);
+  const lastRunTitle = ran ? `Last run ${new Date(value.lastRunAt!).toLocaleString()}` : undefined;
+  const refreshedTitle = refreshed ? `Refreshed ${new Date(value.refreshedAt!).toLocaleString()}` : undefined;
+  const durationTitle = knownNumber(value.durationMs) ? `${value.durationMs.toLocaleString()} ms` : undefined;
+  const rowsTitle = knownNumber(value.rows) ? `${value.rows.toLocaleString()} ${value.rows === 1 ? "row" : "rows"}` : undefined;
+  const titles: Record<string, string | undefined> = {
+    engine: value.engineVersion,
+    connection: value.connectionState,
+    session: value.sessionState,
+    transaction: value.transaction,
+    "last-run": lastRunTitle,
+    duration: durationTitle,
+    rows: rowsTitle,
+    refreshing: value.refreshing ? "Refreshing…" : undefined,
+    refreshed: refreshedTitle,
+  };
+  const droppedFacts = layout.dropped
+    .map((key) => ({ key, text: titles[key] }))
+    .filter((item): item is { key: string; text: string } => Boolean(item.text));
+  const droppedTitle = droppedFacts.map((item) => item.text).join(" · ");
+  const moreLabel = `${droppedFacts.length} more status ${droppedFacts.length === 1 ? "fact" : "facts"}`;
+  const factClass = (key: string, base?: string) =>
+    [base, layout.dropped.includes(key) && "is-dropped", layout.shrink.includes(key) && "is-shrinkable"].filter(Boolean).join(" ") || undefined;
+  return <footer ref={barRef} className="window-statusbar" aria-label="Workspace status" tabIndex={hasFacts ? 0 : undefined} title={droppedTitle || undefined}>
+    <div ref={factsRef} className="window-statusbar-facts" data-shrink-lead={layout.shrinkLead ? "1" : undefined}>
       {lead}
-      {value.engineVersion && <span data-status="engine" title={value.engineVersion}>{value.engineVersion}</span>}
-      {value.connectionState && <span data-status="connection" title={value.connectionState}>{value.connectionState}</span>}
-      {value.sessionState && <span data-status="session" title={value.sessionState}>{value.sessionState}</span>}
-      {value.transaction && <span data-status="transaction" title={value.transaction}>{value.transaction}</span>}
-      {ran && <span data-status="last-run" title={`Last run ${new Date(value.lastRunAt!).toLocaleString()}`}>Last run {ran}</span>}
-      {knownNumber(value.durationMs) && <span data-status="duration" title={`${value.durationMs.toLocaleString()} ms`}>{value.durationMs.toLocaleString()} ms</span>}
-      {knownNumber(value.rows) && <span data-status="rows" title={`${value.rows.toLocaleString()} ${value.rows === 1 ? "row" : "rows"}`}>{value.rows.toLocaleString()} {value.rows === 1 ? "row" : "rows"}</span>}
+      {value.engineVersion && <span className={factClass("engine")} data-status="engine" title={value.engineVersion}>{value.engineVersion}</span>}
+      {value.connectionState && <span className={factClass("connection")} data-status="connection" title={value.connectionState}>{value.connectionState}</span>}
+      {value.sessionState && <span className={factClass("session")} data-status="session" title={value.sessionState}>{value.sessionState}</span>}
+      {value.transaction && <span className={factClass("transaction")} data-status="transaction" title={value.transaction}>{value.transaction}</span>}
+      {ran && <span className={factClass("last-run")} data-status="last-run" title={lastRunTitle}>Last run {ran}</span>}
+      {durationTitle && <span className={factClass("duration")} data-status="duration" title={durationTitle}>{durationTitle}</span>}
+      {rowsTitle && <span className={factClass("rows")} data-status="rows" title={rowsTitle}>{rowsTitle}</span>}
       {/* Drawn, not announced: the view's own status line announces its read. */}
-      {value.refreshing && <span data-status="refreshing" title="Refreshing…">Refreshing…</span>}
-      {refreshed && <span className="window-statusbar-refresh" data-status="refreshed" title={`Refreshed ${new Date(value.refreshedAt!).toLocaleString()}`}>Refreshed {refreshed}</span>}
+      {value.refreshing && <span className={factClass("refreshing")} data-status="refreshing" title="Refreshing…">Refreshing…</span>}
+      {refreshed && <span className={factClass("refreshed", "window-statusbar-refresh")} data-status="refreshed" title={refreshedTitle}>Refreshed {refreshed}</span>}
     </div>
+    {droppedFacts.length > 0 && (
+      <span ref={moreRef} className="window-statusbar-more-wrap">
+        <Popover
+          label={moreLabel}
+          trigger={`+${droppedFacts.length}`}
+          className="window-statusbar-more-anchor"
+          buttonClassName="window-statusbar-more"
+          panelClassName="window-statusbar-more-panel"
+          buttonTitle={moreLabel}
+          width={280}
+        >
+          <div className="popover-title">More status</div>
+          <ul className="window-statusbar-more-list">
+            {droppedFacts.map((fact) => (
+              <li key={fact.key} data-status-more={fact.key}>{fact.text}</li>
+            ))}
+          </ul>
+        </Popover>
+      </span>
+    )}
   </footer>;
 }
 
@@ -2777,155 +2931,6 @@ export function GroupedRow({
         <div className={`grouped-row is-static${wrap ? " is-wrapping" : ""}`}>{body}</div>
       )}
     </li>
-  );
-}
-
-// ---- Metric tiles ------------------------------------------------------------
-
-export function MetricTile({
-  rowKey,
-  selection,
-  label,
-  value,
-  unit,
-  tone,
-  toneLabel,
-  trend,
-  attrs,
-  compare,
-  badge,
-}: {
-  rowKey: string;
-  selection?: Selection;
-  label: string;
-  value: string;
-  unit?: string;
-  tone?: Tone;
-  toneLabel?: string;
-  trend?: ReactNode;
-  attrs?: Record<string, string | undefined>;
-  /** One short muted line under the value (a baseline's "was 12/s"). */
-  compare?: ReactNode;
-  /** A marker after the status (a changed verdict). */
-  badge?: ReactNode;
-}) {
-  const selected = !!selection && selection.key === rowKey;
-  const content = (
-    <>
-      <span className="tile-label">{label}</span>
-      <span className="tile-value">
-        {value}
-        {unit && <span className="tile-unit">{unit === "%" || unit.startsWith("/") ? unit : ` ${unit}`}</span>}
-      </span>
-      {compare && <span className="tile-compare">{compare}</span>}
-      <span className="tile-foot">
-        {/* A tile without a threshold (info, no label of its own) draws no
-            marker: a lone dash in most tiles read as missing data. */}
-        {tone && !(tone === "info" && !toneLabel) && <StatusPill tone={tone} label={toneLabel} quiet />}
-        {badge}
-        {trend}
-      </span>
-    </>
-  );
-  return (
-    <li className={`tile-item${tone ? ` is-${tone}` : ""}`} {...(attrs || {})}>
-      {selection ? (
-        <button
-          type="button"
-          className={`metric-tile${selected ? " is-selected" : ""}`}
-          data-row-key={rowKey}
-          data-row-axis="both"
-          aria-current={selected ? "true" : undefined}
-          onClick={() => selection.select(rowKey, true)}
-          onKeyDown={(e) => {
-            const next = moveRowFocus(e, "button.metric-tile[data-row-key]", ".view-main, [data-rows]");
-            if (next?.dataset.rowKey) selection.select(next.dataset.rowKey, false);
-          }}
-        >
-          {content}
-        </button>
-      ) : (
-        <div className="metric-tile is-static">{content}</div>
-      )}
-    </li>
-  );
-}
-
-/** Equal-width tiles: every tile in a grid has the same width. The frame is a
- * size container, so kit.css picks the column count from the tile count and
- * the room the grid has: up to six in one row, seven or eight as rows of
- * four, and balanced rows (three, then two) when a row does not fit. */
-export function TileGrid({ label, children }: { label: string; children: ReactNode }) {
-  const tiles = Children.toArray(children).length;
-  const columns = tiles <= 6 ? Math.max(1, tiles) : tiles <= 8 ? 4 : 6;
-  return (
-    <div className="tile-grid-frame">
-      <ul className="tile-grid" aria-label={label} data-tiles={tiles > 8 ? "many" : tiles}
-        style={{ "--tiles": columns } as CSSProperties}>
-        {children}
-      </ul>
-    </div>
-  );
-}
-
-// ---- Sparkline ----------------------------------------------------------------
-
-export type TrendPoint = { at: string; value: number };
-/** How a series of readings reads on screen: how many there are, the latest,
- * the lowest and highest as *format* writes them, and steady when two or more
- * readings all show the same text (a Min equal to its Max says nothing). Only
- * the server's values are formatted; nothing is computed from them. */
-export type TrendRange = { readings: number; current: string; low: string; high: string; steady: boolean };
-export function trendRange(points: TrendPoint[], format: (value: number) => string): TrendRange | null {
-  if (!points.length) return null;
-  const values = points.map((p) => p.value);
-  const low = format(Math.min(...values));
-  const high = format(Math.max(...values));
-  return { readings: points.length, current: format(values[values.length - 1]), low, high, steady: points.length > 1 && low === high };
-}
-/** A small single-series trend: muted line, the latest point in the accent,
- * each sample's value on hover, and a text summary for screen readers. */
-export function Sparkline({
-  points,
-  label,
-  format,
-  width = 96,
-  height = 22,
-  className = "",
-}: {
-  points: TrendPoint[];
-  label: string;
-  format: (value: number) => string;
-  width?: number;
-  height?: number;
-  className?: string;
-}) {
-  if (points.length < 2) return null;
-  const pad = 3;
-  const values = points.map((p) => p.value);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const step = (width - 2 * pad) / (points.length - 1);
-  const x = (i: number) => pad + i * step;
-  const y = (v: number) => height - pad - ((v - min) / span) * (height - 2 * pad);
-  const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(p.value).toFixed(1)}`).join(" ");
-  const last = points[points.length - 1];
-  const range = trendRange(points, format) as TrendRange;
-  const summary = range.steady
-    ? `${label}, last ${points.length} samples: steady at ${range.current}`
-    : `${label}, last ${points.length} samples: low ${range.low}, high ${range.high}, latest ${range.current}`;
-  return (
-    <svg className={`sparkline ${className}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={summary}>
-      <title>{summary}</title>
-      <path d={path} className="sparkline-line" vectorEffect="non-scaling-stroke" />
-      {points.map((p, i) => (
-        <rect key={i} className="sparkline-hit" x={x(i) - step / 2} y={0} width={step} height={height}>
-          <title>{`${new Date(p.at).toLocaleTimeString()}: ${format(p.value)}`}</title>
-        </rect>
-      ))}
-      <circle cx={x(points.length - 1)} cy={y(last.value)} r={2.5} className="sparkline-last" />
-    </svg>
   );
 }
 
