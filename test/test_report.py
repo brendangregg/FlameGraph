@@ -1602,12 +1602,15 @@ class TestAdditionalCheckFamilies(ReportShape):
                 limit = [n for n in result['numbers'] if n['label'] == 'duckdb_memory_limit']
                 self.assertEqual([(n['text'], n['value']) for n in limit], [('0 (automatic)', 0)])
 
-    def test_gate_duckdb_status_without_limit_is_incomplete(self):
+    def test_gate_duckdb_inactive_without_the_plugin_variable(self):
+        # Status counters alone never switch DuckDB on: the plugin always
+        # registers duckdb_memory_limit while it is loaded.
         _, variables, raw = self.memory('mariadb114')
-        raw['status']['Duckdb_queries'] = '0'
-        result = server_checks._memory_budget(Server(variables, {}), raw)
-        self.assertEqual(result['value'], 'partial budget')
-        self.assertIn('duckdb_memory_limit', result['why'])
+        before = server_checks._memory_budget(Server(dict(variables), {}), raw)
+        raw['status']['Duckdb_commits'] = '0'
+        after = server_checks._memory_budget(Server(variables, {}), raw)
+        self.assertEqual(after, before)
+        self.assertNotIn('DuckDB', after['why'])
 
     def test_gate_engine_sizes_explain_unreported_values(self):
         engines = [{'engine': name, 'tables': 1, 'bytes': size} for name, size in

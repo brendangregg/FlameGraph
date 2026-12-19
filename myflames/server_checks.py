@@ -790,13 +790,11 @@ def _memory_budget(server, raw):
     global_names = list(GLOBAL_MEMORY)
     if server.engine == "mariadb":
         global_names += ["query_cache_size", "aria_pagecache_buffer_size"]
-    # MariaDB exposes the limit only with the plugin loaded. AliSQL exposes
-    # it even with DuckDB off, so its mode must explicitly enable the engine.
-    duckdb_active = (server.engine == "mariadb" and (
-        "duckdb_memory_limit" in variables or any(
-            name.lower().startswith("duckdb_")
-            for status in (server.status, raw.get("status") or {}) for name in status))) or (
-                getattr(server, "flavor", None) == "alisql" and _on(variables.get("duckdb_mode")))
+    # MariaDB registers the limit only while the plugin is loaded (ha_duckdb.cc
+    # MYSQL_SYSVAR(memory_limit)). AliSQL registers it even with DuckDB off, so
+    # there duckdb_mode must be ON.
+    duckdb_active = (server.engine == "mariadb" and "duckdb_memory_limit" in variables) or (
+        getattr(server, "flavor", None) == "alisql" and _on(variables.get("duckdb_mode")))
     if duckdb_active:
         global_names.append("duckdb_memory_limit")
     binlog_names = ("binlog_cache_size", "binlog_stmt_cache_size")
