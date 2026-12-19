@@ -229,7 +229,10 @@ export function Library({
   }
   async function importPlan(raw: string, name: string) {
     try {
-      const parsed = JSON.parse(raw);
+      // Not JSON is still a plan: MariaDB leaves quotes in string members
+      // unescaped, and the backend's parser repairs that, as in Plans' Import.
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
       const id = "imported-plan";
       await open(parsed?.schema_version === "investigation-1.0" ? parsed : {
         schema_version: "investigation-1.0", name: "Untitled investigation", notes: "", tags: [],

@@ -20,11 +20,11 @@ export function villageSQLLabel(version?: string | null, base?: string | null, p
   return `${name} (${codebase}${upstream})`;
 }
 
-/** "AliSQL 8.0.44-3" for "8.0.44-3-alisql-dev"; null for another product. Mirrors
+/** "AliSQL 8.0.44-3" for "8.0.44-3-alisql-dev" (or a build's "-alisql-dev-debug"); null for another product. Mirrors
  * server_info.alisql_version: a bounded shape, never raw server text. */
 export function aliSQLLabel(version?: string | null, product?: string | null): string | null {
   const match = version && version.length <= 96
-    ? version.match(/^[ \t\r\n\f\v]*(\d{1,3}\.\d{1,3}\.\d{1,3}(?:-\d{1,6})?)-alisql(?:-[0-9A-Za-z.]{1,40})?[ \t\r\n\f\v]*$/i)
+    ? version.match(/^[ \t\r\n\f\v]*(\d{1,3}\.\d{1,3}\.\d{1,3}(?:-\d{1,6})?)-alisql(?:-[0-9A-Za-z.]{1,40}){0,5}[ \t\r\n\f\v]*$/i)
     : null;
   if (!match && product !== "AliSQL") return null;
   return `AliSQL ${match?.[1] || "?"}`;

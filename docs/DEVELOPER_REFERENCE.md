@@ -7990,7 +7990,10 @@ including valid JSON escapes and all existing client-output quirks, keeps
 its existing meaning. The fallback does not repair multiline values or
 general JSON syntax errors. The Query editor's plan read (`editor_session.run_plan`) checks the
 plan cell with the same `load_explain_json`, so it accepts these plans too; a NULL cell is a plan error
-(`test_editor_session` `test_plan_accepts_mariadb_json_with_unescaped_sql_text`). Tests: `test_myflames.TestMariaDBJSONQuotes`;
+(`test_editor_session` `test_plan_accepts_mariadb_json_with_unescaped_sql_text`). Import plan in Plans (`main.tsx`
+`importFile`) and in Investigations (`Library.tsx` `importPlan`) parses the text only to recognize a saved
+envelope (Plans: `investigation-1.0` or `capture-1.0`; Investigations: `investigation-1.0`); text that is not JSON goes to `/api/analyze` unchanged, so a pasted
+or opened MariaDB plan reaches the same repair (`investigation.mjs`, the pasted MariaDB plan scenario). Tests: `test_myflames.TestMariaDBJSONQuotes`;
 unchanged MariaDB 11.8.10 captures: `test/fixtures/mariadb-11.8-json-quotes/`.
 
 #### Plan measurements
