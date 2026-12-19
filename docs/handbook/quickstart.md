@@ -1,6 +1,6 @@
 # Installation & first steps
 
-myflames is a desktop performance workspace for MySQL, MariaDB, Percona Server for MySQL and VillageSQL. You can start with the built-in sample plan or an exported JSON execution plan before connecting to a server.
+myflames is a desktop performance workspace for MySQL, MariaDB, Percona Server for MySQL, VillageSQL and AliSQL (including DuckDB tables on MariaDB with `mariadb-plugin-duckdb` and on AliSQL with `duckdb_mode`). You can start with the built-in sample plan or an exported JSON execution plan before connecting to a server.
 
 ## Install and update
 
@@ -26,9 +26,11 @@ Linux x86_64 builds require glibc 2.34 or newer (RHEL, Rocky Linux, or AlmaLinux
 - **Fedora and RHEL-family (`.rpm`)**: install with `sudo dnf install ./myflames-<version>-linux-x64.rpm` and remove with `sudo dnf remove myflames`.
 - **AppImage**: for other x86_64 distributions or installing without root. Make it executable and start it: `chmod +x myflames-<version>-linux-x64.AppImage && ./myflames-<version>-linux-x64.AppImage`.
 
+To verify a Linux download, download `apps/desktop/build-resources/linux/myflames-release-key.asc` at the release tag, check its fingerprint (`FINGERPRINT-PENDING`), and import it with `gpg --import myflames-release-key.asc`. Verify the checksum list with `gpg --verify myflames-*-linux-x64-SHA256SUMS.asc myflames-*-linux-x64-SHA256SUMS`, then check your downloaded `.deb`, `.rpm`, or AppImage with `sha256sum --check --ignore-missing myflames-*-linux-x64-SHA256SUMS`. For the AppImage, you can also verify its detached signature with `gpg --verify myflames-*-linux-x64.AppImage.asc myflames-*-linux-x64.AppImage`; for the `.rpm`, import the key with `sudo rpm --import myflames-release-key.asc` and run `rpm --checksig myflames-*-linux-x64.rpm`.
+
 myflames runs only with the Chromium sandbox enabled and refuses to start with `--no-sandbox` or other sandbox-disabling switches. Where AppArmor is enabled and its parser accepts the profile (such as Ubuntu 24.04, which restricts unprivileged user namespaces by default), the `.deb` and `.rpm` install script adds an AppArmor profile during installation. If you use the AppImage on such a system, myflames prints the AppArmor profile commands only for an accepted path (plain characters, owned by you or root, with no folder above it that other users can write); otherwise it asks you to move or rename the AppImage to a private folder such as `~/Applications`.
 
-Saved connection passwords use the desktop Secret Service (GNOME Keyring or KWallet) through `secret-tool`, falling back to the local encrypted vault when unavailable. Native file dialogs use `zenity` (`kdialog` is also supported for Save as). The `.deb` package recommends `libsecret-tools` and `zenity`; the `.rpm` package recommends `libsecret` and `zenity`. Configuration and workspace data live under `$XDG_CONFIG_HOME/myflames-desktop` (default `~/.config/myflames-desktop`), unless `MYFLAMES_DESKTOP_DATA` overrides the data root; otherwise updates, downloaded tools and runtime files use a trusted absolute `$XDG_DATA_HOME/myflames-desktop`, then a trusted `~/.local/share/myflames-desktop`, and finally the app's data folder.
+Configuration and workspace data live under `$XDG_CONFIG_HOME/myflames-desktop` (default `~/.config/myflames-desktop`), unless `MYFLAMES_DESKTOP_DATA` overrides the data root. Saved connection passwords use `credentials.vault` and `vault.key` (mode `0600`) in `backend-home/.myflames` under that data folder, the same encrypted vault the macOS and Windows apps use. Native file dialogs use `zenity` (`kdialog` is also supported for Save as); the `.deb` and `.rpm` packages recommend `zenity`. Updates, downloaded tools and runtime files use a trusted absolute `$XDG_DATA_HOME/myflames-desktop`, then a trusted `~/.local/share/myflames-desktop`, and finally the app's data folder.
 
 ### Updates and news
 
