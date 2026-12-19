@@ -453,6 +453,20 @@ def _attribution(conn, server, runs, workers, cancel, password):
 # ---- composing -------------------------------------------------------------------------------
 
 
+# Option-file prefixes that MySQL and MariaDB strip before matching an option
+# name (mysql-server mysys/my_getopt.cc, MariaDB mysys/my_getopt.c; same list
+# as _config_secret_pattern).
+_OPTION_PREFIXES = re.compile(r"^(?:(?:loose|maximum|persisted|skip|disable|enable|autoset)_)*")
+
+
+def _secret_setting_name(text):
+    """Whether *text* names a secret variable, read as an option file reads it:
+    '-' equals '_', and surrounding spaces, a leading '--' and the prefixes
+    above are ignored."""
+    key = text.strip().lstrip("-").replace("-", "_").lower()
+    return bool(key) and (dbops.sensitive(key) or dbops.sensitive(_OPTION_PREFIXES.sub("", key)))
+
+
 def _redact_setting(setting):
     if not isinstance(setting, dict):
         return setting
@@ -463,12 +477,9 @@ def _redact_setting(setting):
     # show it or fail the report. A missing name or alias is not malformed.
     malformed = ((name is not None and not isinstance(name, str))
                  or (alias is not None and not isinstance(alias, str)))
-    # Option-file spellings: '-' and '_' are the same in a variable name, and
-    # surrounding spaces are not part of it.
-    name = name.strip().replace("-", "_") if isinstance(name, str) else ""
-    alias = alias.strip().replace("-", "_") if isinstance(alias, str) else ""
-    if not (setting.get("sensitive") or malformed or (name and dbops.sensitive(name))
-            or (alias and dbops.sensitive(alias))):
+    if not (setting.get("sensitive") or malformed
+            or (isinstance(name, str) and _secret_setting_name(name))
+            or (isinstance(alias, str) and _secret_setting_name(alias))):
         return setting
     out = dict(setting, sensitive=True)
     for key in ("value", "display", "default"):

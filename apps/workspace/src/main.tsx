@@ -3850,7 +3850,14 @@ function App() {
               restoreEnabled={restoreEnabled}
               skipRestore={skipRestore}
               onToggleRestore={toggleRestore}
-              onStartFresh={() => setConfirmFresh(true)}
+              onStartFresh={() => {
+                // Load the sheet first: a chunk that cannot load reports here,
+                // dismissible, instead of mounting an undismissable placeholder.
+                FreshWorkspaceSheet.preload().then(
+                  () => setConfirmFresh(true),
+                  () => setError("Start fresh did not open: this part of the workspace did not load. Reload the window, then try again."),
+                );
+              }}
               onAuditLog={openAuditLog}
             />
           )}

@@ -169,12 +169,18 @@ class TestHostReport(unittest.TestCase):
     def test_option_file_spellings_and_tuple_settings_hide_secret_values(self):
         for setting in ({"name": "wsrep-sst-auth", "value": "HyphenLeak99"},
                         {"name": " wsrep_sst_auth ", "value": "HyphenLeak99"},
-                        {"name": "x", "alias": "WSREP-SST-AUTH", "value": "HyphenLeak99"}):
+                        {"name": "x", "alias": "WSREP-SST-AUTH", "value": "HyphenLeak99"},
+                        {"name": "loose-wsrep-sst-auth", "value": "HyphenLeak99"},
+                        {"name": "--loose_maximum-wsrep_sst_auth", "value": "HyphenLeak99"},
+                        {"name": "x", "alias": "persisted-wsrep-sst-auth", "value": "HyphenLeak99"}):
             with self.subTest(setting=setting):
                 self.assertEqual(report._redact_setting(setting)["value"], "[redacted]")
+        # A plain setting whose name only contains a prefix word keeps its value.
+        self.assertEqual(report._redact_setting({"name": "skip_name_resolve", "value": "ON"})["value"], "ON")
         result = _report({"family": {"diagnostics": [DIAGNOSTIC]}})
         target = next(f for f in result["findings"] if f["id"] == "host.memory_pressure")
         target["settings"] = ({"name": "wsrep_sst_auth", "value": "TupleLeak99"},
+                              {"name": "loose-wsrep-sst-auth", "value": "TupleLeak99"},
                               {"name": 0, "value": "TupleLeak99"},
                               {"name": "wsrep-sst-auth", "value": "TupleLeak99"})
         result["findings"] = tuple(result["findings"])
