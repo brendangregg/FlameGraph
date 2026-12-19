@@ -20,11 +20,9 @@ import {
   GroupedList,
   GroupedRow,
   InspectorSection,
-  MetricTile,
   PrerequisiteGate,
   StatusPill,
   SummaryLine,
-  TileGrid,
   ViewLayout,
   ViewStatus,
   isIdentifier,
@@ -33,6 +31,7 @@ import {
   type Selection,
   type Tone,
 } from "./kit";
+import { MetricTile, TileGrid } from "./tiles";
 
 const pct = (v: number | null | undefined, digits = 1) => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(digits)}` : "—");
 const rate = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? count(v) : "—");

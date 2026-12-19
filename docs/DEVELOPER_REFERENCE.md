@@ -2931,7 +2931,7 @@ connections, the investigation notebook, `ClientMissingNotice` (`CLIENT_HINT`),
 the shared kit, the shared database catalog cache in `schemaCatalog.ts`
 (re-exported through `PerfShared.tsx` for command-palette object search, while
 `sqlHighlight.ts` stays out of the entry chunk), and two parts that
-intentionally stay eager (about 471 KB, `471,517` bytes measured by
+intentionally stay eager (about 472 KB, `471,619` bytes measured by
 `npm run build && node test/bundle-split.mjs` in `apps/workspace`, down from
 `499,503` bytes in 3.5.1 and 1.1 MB before the original split, after moving
 `CommandPalette`, `ClientToolsDialog`, the `accountsApi` runtime code,
@@ -2939,9 +2939,12 @@ intentionally stay eager (about 471 KB, `471,517` bytes measured by
 moved into `UpdateBadge.tsx`), the `readiness` module, `WhyDisabled` (behind
 `whyDisabledBus.ts`), the Import dialog (`ImportPlanDialog.tsx`), the palette's
 workspace command list (`workspaceCommands.ts`), the skip-loop polling of
-restored workspaces and other members (`loopPolling.ts`) and Home's News pane
+restored workspaces and other members (`loopPolling.ts`), Home's News pane
 (`HomeNews.tsx` with `newsApi.ts`, loaded when Home mounts; Settings imports
-`NewsSetting` from the same chunk) behind lazy chunks).
+`NewsSetting` from the same chunk), the **Start fresh** sheet
+(`FreshWorkspaceSheet.tsx`), the metric tiles, tile grids and sparklines of the
+server views (`tiles.tsx`) and the privilege action labels
+(`privilegeLabels.ts`, shown by the account privileges sheet) behind lazy chunks).
 What stays eager in `main.tsx` and why:
 - Other-member skip-loop **Stop** (`stopOtherLoop` in `main.tsx`) calls
   `stopSkipLoop` and `readSkipLoops` (`opsApi.ts`) directly rather than

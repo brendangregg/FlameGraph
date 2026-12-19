@@ -28,10 +28,30 @@ import { connectionKey, connectionLabel, useConnectionReads, type Bound } from "
 import { useWritePolicy } from "./Connections";
 import { ConnectionGroupBar } from "./ConnectionGroupBar";
 import {
-  DataTable, EmptyState, Fields, InfoPopover, InspectorContext, InspectorSection, MetricTile, Pill, PrerequisiteGate,
-  SearchField, Segmented, StatusPill, SummaryLine, TileGrid, ToolbarButton, ToolbarSelect, ViewLayout, ViewStatus, useWindowStatus,
-  type Column, type InspectorContent, type InspectorShared, type Selection, type Tone,
+  DataTable,
+  EmptyState,
+  Fields,
+  InfoPopover,
+  InspectorContext,
+  InspectorSection,
+  Pill,
+  PrerequisiteGate,
+  SearchField,
+  Segmented,
+  StatusPill,
+  SummaryLine,
+  ToolbarButton,
+  ToolbarSelect,
+  ViewLayout,
+  ViewStatus,
+  useWindowStatus,
+  type Column,
+  type InspectorContent,
+  type InspectorShared,
+  type Selection,
+  type Tone,
 } from "./kit";
+import { MetricTile, TileGrid } from "./tiles";
 import { useOpenRead, useViewOnScreen } from "./viewOnScreen";
 import { bytes, CompactNumber, CopySql, count, ms } from "./PerfShared";
 import { plural } from "./OpsShared";
