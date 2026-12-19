@@ -380,6 +380,23 @@ class TestEbpfProgramGeneration(unittest.TestCase):
 class TestEbpfKillBudgetAndThreads(unittest.TestCase):
     """Verify kill_budget resolution margins and MySQL/MariaDB thread mapping."""
 
+    def test_thread_kind_looks_up_integer_and_string_ids_without_reindexing(self):
+        class DirectMap(dict):
+            def items(self):
+                raise AssertionError('thread maps must not be scanned')
+
+            def __iter__(self):
+                raise AssertionError('thread maps must not be scanned')
+
+        for key in (105, '105'):
+            for tid in (105, '105'):
+                with self.subTest(key=key, tid=tid), \
+                        mock.patch.object(ebpf_catalog, '_index_threads', side_effect=AssertionError('reindexed')):
+                    threads = DirectMap({key: {'NAME': 'thread/sql/one_connection'}})
+                    self.assertEqual(ebpf_catalog.thread_kind('mariadbd', tid, threads), 'connection')
+                    self.assertEqual(ebpf_catalog.thread_kind('mariadbd', 106, threads), 'server')
+                    self.assertEqual(ebpf_catalog.thread_kind('mariadbd', 'unknown', threads), 'server')
+
     def test_kill_budget_covers_symbol_resolution_for_stack_entries(self):
         b_014 = ebpf_catalog.kill_budget("cpu_profile", {"seconds": 30}, "0.14.0")
         b_017 = ebpf_catalog.kill_budget("off_cpu", {"seconds": 30}, "0.17.0")

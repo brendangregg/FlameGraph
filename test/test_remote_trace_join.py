@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import myflames
-from myflames import ebpf_catalog, host_metrics, remote_trace
+from myflames import ebpf_catalog, galera_host, host_metrics, remote_trace
 from myflames.connector import ConnectorError
 from test_remote_trace import TraceHarness
 from test_remote_service_actions import _FakeSqlConn
@@ -165,6 +165,18 @@ class RecordingJoinTests(TraceHarness):
         self.assertTrue(parse.call_args[1]['threads'])
         self.assertEqual(self.thread_reads, 1)
 
+    def test_join_explains_single_snapshot_and_tid_reuse(self):
+        result, _ = self.recording()
+        note = ("Thread kinds come from one Performance Schema read at the end of the window; "
+                "a thread that ended and whose ID was reused during the window can show "
+                "the newer thread's kind.")
+        self.assertIn(note, result['result'].get('notes', []))
+        self.assertIn(note, result['result']['thread_kinds_note'])
+        self.assertEqual(self.thread_reads, 1)
+        self.thread_rows = []
+        result, _ = self.recording()
+        self.assertNotIn(note, result['result']['notes'])
+
     def test_snapshot_precedes_symbol_resolution_and_uses_context_connection(self):
         timers = []
 
@@ -233,6 +245,177 @@ class RecordingJoinTests(TraceHarness):
         self.assertEqual({g['name'] for g in result['host']['threads_by_name']},
                          {'server', 'connection', 'InnoDB I/O'})
         self.assertEqual(self.thread_reads, 1)
+
+
+class RecordingCompletionTests(TraceHarness):
+    """Transport completion is authoritative before optional SQL or timer cleanup."""
+
+    def setUp(self):
+        super().setUp()
+        self.timers = []
+        self.join_hook = None
+        owner = self
+
+        class ManualTimer:
+            def __init__(self, interval, callback):
+                self.callback = callback
+                self.cancelled = False
+                self.joined = False
+                owner.timers.append(self)
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                self.cancelled = True
+
+            def join(self):
+                self.joined = True
+                if owner.join_hook:
+                    owner.join_hook()
+
+        patch = mock.patch.object(remote_trace.threading, 'Timer', ManualTimer)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def assert_released(self, result, audit_status):
+        record, = self.store.audit_records(record_id=result['audit_id'])
+        self.assertEqual(record['status'], audit_status, record)
+        self.assertNotIn(('db1.example', 22), remote_trace._BUSY)
+
+    def test_late_cancel_during_post_trace_sql_keeps_completed_recording(self):
+        def sample(conn):
+            if self.trace_commands:
+                self.trace_commands[-1][1]['cancel'].set()
+            raise ValueError('optional context unavailable')
+
+        self.context_reader.side_effect = sample
+        result = self.finish(self.start())
+        self.assertEqual(self.context_reader.call_count, 2)
+        self.assertEqual(result['state'], 'done', result)
+        self.assertIsNotNone(result['result'])
+        self.assert_released(result, 'ok')
+
+    def test_late_cancel_while_joining_resolving_timer_keeps_completed_recording(self):
+        def finish_sample():
+            self.trace_commands[-1][1]['cancel'].set()
+
+        self.join_hook = finish_sample
+        result = self.finish(self.start())
+        self.assertEqual(result['state'], 'done', result)
+        self.assert_released(result, 'ok')
+
+    def test_post_trace_sql_exception_releases_host_and_finishes_audit(self):
+        self.context_reader.side_effect = [ValueError('no baseline'), RuntimeError('post-trace failure')]
+        result = self.finish(self.start())
+        self.assertEqual(result['state'], 'failed', result)
+        self.assertIn('post-trace failure', result['message'])
+        self.assert_released(result, 'error')
+
+    def test_timer_join_exception_releases_host_and_finishes_audit(self):
+        def fail_once():
+            self.join_hook = None
+            raise RuntimeError('join failure')
+
+        self.join_hook = fail_once
+        result = self.finish(self.start())
+        self.assertEqual(result['state'], 'failed', result)
+        self.assertIn('join failure', result['message'])
+        self.assert_released(result, 'error')
+
+    def assert_no_post_trace_sql(self, response, cancelled=False):
+        def trace(kwargs):
+            if cancelled:
+                kwargs['cancel'].set()
+            return response
+
+        self.trace_handler = trace
+        with mock.patch.object(remote_trace, '_thread_snapshot') as snapshot, \
+                mock.patch.object(remote_trace, 'OUTPUT_CAP', 128):
+            result = self.finish(self.start())
+        self.assertEqual(result['state'], 'cancelled' if cancelled else 'failed', result)
+        self.assertEqual(self.context_reader.call_count, 1, 'only the baseline may be read')
+        snapshot.assert_not_called()
+        self.catalog.parse.assert_not_called()
+
+    def test_timeout_does_not_read_post_trace_sql(self):
+        self.assert_no_post_trace_sql({'outcome': 'unknown', 'output': '', 'reason': 'SSH timed out.'})
+
+    def test_cancel_does_not_read_post_trace_sql(self):
+        self.assert_no_post_trace_sql({'outcome': 'unknown', 'output': ''}, cancelled=True)
+
+    def test_empty_error_does_not_read_post_trace_sql(self):
+        self.assert_no_post_trace_sql({'outcome': 'error', 'output': ''})
+
+    def test_truncated_does_not_read_post_trace_sql(self):
+        self.assert_no_post_trace_sql({'outcome': 'ok', 'output': '{}', 'truncated': True})
+
+    def test_oversized_does_not_read_post_trace_sql(self):
+        self.assert_no_post_trace_sql({'outcome': 'ok', 'output': 'x' * 129})
+
+    def test_unspawned_run_does_not_read_post_trace_sql(self):
+        plan = self.planned()
+
+        def unspawned(argv, ssh, secret, timeout, **kwargs):
+            if not kwargs.get('trace'):
+                return self._fake_host_run(argv, ssh, secret, timeout, **kwargs)
+            kwargs['before_login']()
+            return {'outcome': 'error', 'output': '', 'reason': 'SSH did not start.'}
+
+        with mock.patch.object(galera_host, 'run', side_effect=unspawned), \
+                mock.patch.object(remote_trace, '_thread_snapshot') as snapshot:
+            result = self.finish(self.start(plan))
+        self.assertEqual(result['state'], 'failed', result)
+        self.assertEqual(self.context_reader.call_count, 1)
+        snapshot.assert_not_called()
+        self.assertEqual(self.timers, [])
+        self.assert_released(result, 'refused')
+
+    def test_run_exception_joins_timer_before_sql_connection_closes(self):
+        connections = []
+        joined_while_open = []
+
+        def sample(conn):
+            connections.append(conn)
+            raise ValueError('no context')
+
+        self.context_reader.side_effect = sample
+        self.join_hook = lambda: joined_while_open.append(not connections[-1].closed)
+        self.trace_handler = mock.Mock(side_effect=RuntimeError('transport failure'))
+        result = self.finish(self.start())
+        self.assertEqual(result['state'], 'failed', result)
+        self.assertIn('transport failure', result['message'])
+        self.assertTrue(self.timers[0].cancelled)
+        self.assertTrue(self.timers[0].joined)
+        self.assertTrue(connections[-1].closed)
+        self.assertEqual(joined_while_open, [True])
+
+    def test_parse_text_exception_joins_timer_before_sql_connection_closes(self):
+        plan = self.planned()
+        connections = []
+        joined_while_open = []
+        original = galera_host.parse_text
+
+        def sample(conn):
+            connections.append(conn)
+            raise ValueError('no context')
+
+        def parse_text(result):
+            if self.trace_commands:
+                raise RuntimeError('parse text failure')
+            return original(result)
+
+        self.context_reader.side_effect = sample
+        self.join_hook = lambda: joined_while_open.append(not connections[-1].closed)
+        with mock.patch.object(galera_host, 'parse_text', side_effect=parse_text):
+            result = self.finish(self.start(plan))
+        self.assertEqual(result['state'], 'failed', result)
+        self.assertIn('parse text failure', result['message'])
+        self.assertTrue(self.timers[0].cancelled)
+        self.assertTrue(self.timers[0].joined)
+        self.assertTrue(connections[-1].closed)
+        self.assertEqual(joined_while_open, [True])
+        self.assert_released(result, 'error')
 
 
 if __name__ == '__main__':

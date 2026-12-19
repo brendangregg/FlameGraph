@@ -1611,8 +1611,14 @@ def thread_kind(
         # every call made parsing quadratic. Lists are indexed per call.
         if isinstance(threads, dict):
             row = threads.get(tid_key)
-            if row is None and not isinstance(tid, str):
-                row = threads.get(tid)
+            if row is None:
+                if isinstance(tid, str):
+                    try:
+                        row = threads.get(int(tid_key))
+                    except ValueError:
+                        pass
+                else:
+                    row = threads.get(tid)
         else:
             row = _index_threads(threads).get(tid_key)
         if row is not None:

@@ -1296,7 +1296,7 @@ def _threads(first, second, seconds, restarted, threads=None):
         # Only join a TID observed throughout this window. Preserve the raw
         # comm on individual rows and keep comm grouping for unmatched IDs.
         name = (ebpf_catalog.thread_kind(now['name'], tid, threads)
-                if stable and threads and str(tid) in threads else now['name'])
+                if stable and threads and (str(tid) in threads or (str(tid).isdigit() and int(tid) in threads)) else now['name'])
         group = groups.setdefault(name, {'name': name, 'threads': 0,
                                                  'measured': 0, 'cpu_pct': None})
         group['threads'] += 1

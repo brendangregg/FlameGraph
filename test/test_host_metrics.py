@@ -128,6 +128,24 @@ def report_for(case, **kwargs):
     return report, remote
 
 
+class TestThreadMapKeys(unittest.TestCase):
+    def test_integer_and_string_thread_maps_join_without_changing_unmatched_names(self):
+        for key in (105, '105'):
+            for tid in (105, '105'):
+                with self.subTest(key=key, tid=tid):
+                    before = {'name': 'mariadbd', 'starttime': 10, 'ticks': 1,
+                              'vol': 0, 'invol': 0, 'majflt': 0}
+                    after = dict(before, ticks=3)
+                    first = {'pid': 104, 'threads': {tid: before, '106': before}}
+                    second = {'pid': 104, 'threads': {tid: after, '106': after}}
+                    rows, groups = hm._threads(first, second, 2, False,
+                                               threads={key: {'NAME': 'thread/sql/one_connection'}})
+                    self.assertEqual({row['tid']: row['kind'] for row in rows},
+                                     {105: 'connection', 106: 'mariadbd'})
+                    self.assertEqual({group['name'] for group in groups}, {'connection', 'mariadbd'})
+                    self.assertEqual({row['name'] for row in rows}, {'mariadbd'})
+
+
 class TestPlainVm(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

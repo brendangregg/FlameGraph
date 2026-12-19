@@ -1092,6 +1092,7 @@ def _execute(workspace, job, audit):
         known.append(session_pw)
     context_samples = {}
     confirmed_exit = False
+    cancelled_at_exit = None
     spawn_claim = None
 
     def release_spawn_claim():
@@ -1171,39 +1172,50 @@ def _execute(workspace, job, audit):
                 timer.daemon = True
                 timer.start()
 
-            result = galera_host.run(details['argv'], target['ssh'], secret, details['kill_budget_s'],
-                                     trace=True, parse_only=True,
-                                     stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
-                                     cancel=event, host_key_alias=remote_service._host_key_alias(target['ssh']),
-                                     before_login=before_spawn, on_spawn=spawned)
-            # Popen failure returns without on_spawn. Release its transaction
-            # before audit completion opens another SQLite writer.
-            release_spawn_claim()
-            outcome = result.get('outcome')
-            truncated = bool(result.get('truncated'))
-            reason = result.get('reason')
-            display_output = result.get('output') or ''
-            raw_output = galera_host.parse_text(result)
-            del result
-            # The timer takes the map at the window's end, before potentially
-            # slow symbol resolution. Join it before parsing so both parse
-            # paths see that same map. Early exit samples here instead.
-            if timer is not None:
-                timer.cancel()
-                timer.join()
-            if not event.is_set() and 'threads' not in context_samples:
+            try:
+                result = galera_host.run(details['argv'], target['ssh'], secret, details['kill_budget_s'],
+                                         trace=True, parse_only=True,
+                                         stdin_bytes=pre['program'].encode('utf-8'), cap=OUTPUT_CAP,
+                                         cancel=event, host_key_alias=remote_service._host_key_alias(target['ssh']),
+                                         before_login=before_spawn, on_spawn=spawned)
+                # Freeze the transport result before waiting for optional SQL.
+                # Stop during that wait must not discard a completed recording.
+                cancelled_at_exit = event.is_set()
+                outcome = result.get('outcome')
+                truncated = bool(result.get('truncated'))
+                reason = result.get('reason')
+                display_output = result.get('output') or ''
+                # A clean transport exit remains conclusive even if extracting
+                # or parsing output, optional reads, or timer cleanup raises.
+                confirmed_exit = (outcome == 'ok' or (outcome == 'error' and bool(display_output)))
+                # Popen failure returns without on_spawn. Release its transaction
+                # before audit completion opens another SQLite writer.
+                release_spawn_claim()
+                raw_output = galera_host.parse_text(result)
+                confirmed_exit = confirmed_exit or (outcome == 'error' and bool(raw_output))
+                truncated = (truncated or _utf8_exceeds(raw_output, OUTPUT_CAP)
+                             or (bool(display_output) and display_output is not raw_output
+                                 and _utf8_exceeds(display_output, OUTPUT_CAP)))
+                del result
+            finally:
+                # The timer samples at the window's end, before symbol resolution.
+                # Drain it while SQL is still open, including when run/parse_text
+                # raises, so no callback can use a closed connection.
+                if timer is not None:
+                    try:
+                        timer.cancel()
+                    finally:
+                        timer.join()
+            # An early exit needs a fallback only when its output will be parsed.
+            # Failed, truncated or unspawned runs need no optional SQL end sample.
+            will_parse = (job['spawned'] and not cancelled_at_exit and not truncated
+                          and (outcome == 'ok' or (outcome == 'error' and bool(raw_output))))
+            if will_parse and 'threads' not in context_samples:
                 context_sample('second')
             thread_snapshot = context_samples.get('threads') or {'threads': {}, 'note': None}
-            # Successful transport exit is conclusive even if parsing fails.
-            # An SSH error without bpftrace output remains uncertain.
-            confirmed_exit = (outcome == 'ok'
-                              or (outcome == 'error' and bool(raw_output or display_output)))
-            if event.is_set():
+            if cancelled_at_exit:
                 state, message, parsed = 'cancelled', CANCEL_MESSAGE, None
-            elif (truncated
-                  or _utf8_exceeds(raw_output, OUTPUT_CAP)
-                  or (display_output and display_output is not raw_output
-                      and _utf8_exceeds(display_output, OUTPUT_CAP))):
+            elif truncated:
                 state, message, parsed = 'failed', ('Recording output exceeded the %d MiB limit. Record for fewer '
                                                     'seconds.' % (OUTPUT_CAP >> 20)), None
             elif outcome != 'ok':
@@ -1233,9 +1245,15 @@ def _execute(workspace, job, audit):
                                             arch=details.get('arch'),
                                             hide=known)
                 del raw_output
-                parsed['thread_kinds_note'] = thread_snapshot['note']
-                if thread_snapshot['note']:
-                    parsed.setdefault('notes', []).append(thread_snapshot['note'])
+                thread_note = thread_snapshot['note']
+                if thread_snapshot['threads']:
+                    reuse_note = ("Thread kinds come from one Performance Schema read at the end of the window; "
+                                  "a thread that ended and whose ID was reused during the window can show "
+                                  "the newer thread's kind.")
+                    thread_note = (thread_note + ' ' if thread_note else '') + reuse_note
+                parsed['thread_kinds_note'] = thread_note
+                if thread_note:
+                    parsed.setdefault('notes', []).append(thread_note)
                 parsed = _safe_result(parsed, known)
                 # No raw output or transport object survives parsing.
                 state, message = ('failed', parsed.get('error')) if parsed.get('error') else ('done', None)
@@ -1270,18 +1288,16 @@ def _execute(workspace, job, audit):
                 known.append(ssh_secret)
         except Exception:
             pass
-        state = 'cancelled' if event.is_set() else 'failed'
+        cancelled = event.is_set() if cancelled_at_exit is None else cancelled_at_exit
+        state = 'cancelled' if cancelled else 'failed'
         message = (CANCEL_MESSAGE if job['spawned'] else 'Cancelled before SSH started; nothing was run.') \
-            if event.is_set() else _redact_text(str(exc), known)
+            if cancelled else _redact_text(str(exc), known)
         with _LOCK:
             job['public'].update(state=state, message=message)
         audit.complete(('error' if confirmed_exit else 'unknown') if job['spawned'] else 'refused',
                        outcome=state, message=message)
     finally:
         release_spawn_claim()
-        if timer is not None:
-            timer.cancel()
-            timer.join()
         with _LOCK:
             job['public']['finished_at'] = _iso()
             claim = _BUSY.get(target['host_key'])
