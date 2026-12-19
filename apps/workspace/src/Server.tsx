@@ -51,7 +51,7 @@ import type {
   MemoryReport,
   WaitsReport,
 } from "./api";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { useReadiness } from "./readiness";
 import { validateDiagram, rebuildDiagramLayout, type DiagramDocument, type SchemaDiagram } from "./schemaDiagramModel";
 import type { AccountsReport } from "./accountsApi";
@@ -209,7 +209,7 @@ export const REFRESH_CONCURRENCY = 3;
 /** Views that sample over a window start first, so the total is the longest window. */
 const WINDOWED: ServerKind[] = ["health", "memory", "waits", "io", "host"];
 
-type RefreshState = "queued" | "loading" | "ok" | "failed" | "stopped" | "replaced";
+type RefreshState = "queued" | "loading" | "ok" | "failed" | "stopped" | "replaced" | "skipped";
 type RefreshItem = {
   view: ServerKind;
   label: string;
@@ -245,10 +245,6 @@ type RefreshTask = {
   request: (c: Connection, signal: AbortSignal) => Promise<unknown>;
   accept: (b: Bound<never>) => void | boolean;
 };
-/** Health memory stamped with a monotonic sequence when a new report arrives. */
-type SequencedHealth = HealthMemory & { hostSeq: number };
-/** Host report stamped with the same monotonic sequence so newer observations win. */
-type SequencedHost = Bound<HostResponse> & { seq: number };
 const REFRESH_TEXT: Record<RefreshState, [Tone, string]> = {
   queued: ["info", "Waiting"],
   loading: ["info", "Reading"],
@@ -256,6 +252,7 @@ const REFRESH_TEXT: Record<RefreshState, [Tone, string]> = {
   failed: ["problem", "Failed"],
   stopped: ["unknown", "Not refreshed"],
   replaced: ["info", "Replaced"],
+  skipped: ["unknown", "Not refreshed"],
 };
 function ago(iso: string | null | undefined, now: number) {
   if (!iso) return "";
@@ -701,21 +698,12 @@ export function Server({
   // Reports, kept while the place is mounted (never saved). Each one carries
   // the key of the connection it was read from (binding.ts): a report from
   // another connection stays on screen, greyed, with its actions off.
-  const hostSessionSeq = useRef(0);
-  const [health, setHealth] = useState<SequencedHealth>(() => ({ ...emptyHealth, hostSeq: 0 }));
-  const updateHealth = useCallback((next: (previous: HealthMemory) => HealthMemory) => {
-    const seq = ++hostSessionSeq.current;
-    setHealth((previous) => {
-      const updated = next(previous);
-      if (updated === previous) return previous;
-      return { ...updated, hostSeq: updated.report !== previous.report ? seq : previous.hostSeq };
-    });
-  }, []);
+  const [health, setHealth] = useState<HealthMemory>(emptyHealth);
   // A connection switch clears Health's readings and stops Capture when…
   // (a capture on its way finishes for the connection it started on).
   useEffect(() => {
-    updateHealth((prev) => switchHealthConnection(prev, activeKey));
-  }, [activeKey, updateHealth]);
+    setHealth((prev) => switchHealthConnection(prev, activeKey));
+  }, [activeKey]);
   const [innodb, setInnodb] = useState<Bound<InnodbReport> | null>(null);
   const [errorlog, setErrorlog] = useState<Bound<ErrorLogReport> | null>(null);
   const [sessions, setSessions] = useState<Bound<SessionsReport> | null>(null);
@@ -723,13 +711,7 @@ export function Server({
   const [waits, setWaits] = useState<Bound<WaitsReport> | null>(null);
   const [io, setIo] = useState<Bound<IoReport> | null>(null);
   // Host: read only on a click (it opens SSH). Its seconds are not saved with the session.
-  const [host, setHost] = useState<SequencedHost | null>(null);
-  const acceptHost = useCallback((b: Bound<HostResponse>) => {
-    const seq = ++hostSessionSeq.current;
-    setHost((previous) =>
-      previous && previous.key === b.key && previous.report === b.report ? previous : { ...b, seq },
-    );
-  }, []);
+  const [host, setHost] = useState<Bound<HostResponse> | null>(null);
   const [hostInterval, setHostInterval] = useState(10);
   const [locks, setLocks] = useState<Bound<LocksReport> | null>(null);
   const [indexes, setIndexes] = useState<Bound<IndexesReport> | null>(null);
@@ -1205,18 +1187,12 @@ export function Server({
     })[view] ?? null;
   const reportOfRef = useRef(reportOf);
   reportOfRef.current = reportOf;
-  /** Host is in Refresh all only when it was read on this connection by a
-   * click and the newest observation of the host session on this connection
-   * (Host's last successful read vs Health's last host line) does not say
-   * "no_session". */
+  /** Host is in Refresh all whenever it was read successfully on this
+   * connection by a click; Refresh all always sends open: false (never opens
+   * SSH), regardless of Health's host line. */
   function hostRefreshes(key: string): boolean {
     // Host metrics need no bpftrace or sudo: a successful read is enough.
-    if (!host || host.key !== key || !host.report.host) return false;
-    const line = health.key === key ? health.report?.host : undefined;
-    if (line && "state" in line && line.state === "no_session") {
-      return host.seq > health.hostSeq;
-    }
-    return true;
+    return !!host && host.key === key && !!host.report.host;
   }
   /** Read every section with its current settings, whether or not it has
    * been opened. Imported diagrams remain local documents and are never replaced. */
@@ -1248,7 +1224,7 @@ export function Server({
     };
     // with_identity, as Health's own read: a baseline names the server its reading came from.
     add("health", `health:${healthInterval}`, "live/health", (c) => ({ connection: c, interval: healthInterval, with_identity: true }), (b) =>
-        updateHealth((previous) => rememberHealth(previous, b as Bound<HealthReport>)),
+        setHealth((previous) => rememberHealth(previous, b as Bound<HealthReport>)),
       );
     add("memory", `memory:${memoryInterval}`, "live/memory", (c) => ({ connection: c, interval: memoryInterval }), (b) => setMemory(b as Bound<MemoryReport>));
     add("waits", `waits:${waitsInterval}`, "live/waits", (c) => ({ connection: c, interval: waitsInterval }), (b) => setWaits(b as Bound<WaitsReport>));
@@ -1321,10 +1297,10 @@ export function Server({
         } : old);
       });
     }
-    // Host reads over SSH, so Refresh all includes it only after a click read it
-    // and while that SSH session is still open; it never opens a session itself.
+    // Host reads over SSH, so Refresh all includes it only after a click read it;
+    // it always sends open: false and never opens an SSH session itself.
     if (hostRefreshes(key)) {
-      add("host", `host:${hostInterval}`, "remote/host", (c) => ({ connection: c, interval: hostInterval, open: false }), (b) => acceptHost(b as Bound<HostResponse>));
+      add("host", `host:${hostInterval}`, "remote/host", (c) => ({ connection: c, interval: hostInterval, open: false }), (b) => setHost(b as Bound<HostResponse>));
     }
     add("accounts", "accounts", "accounts/list", (c) => ({ connection: c }), (b) => setAccounts(b as Bound<AccountsReport>));
     add("config", "config", "live/config", (c) => ({ connection: c }), (b) => setConfig(b as Bound<ConfigReport>));
@@ -1407,8 +1383,16 @@ export function Server({
           } else update(current.view, { state: "replaced", result, report: reportOfRef.current(current.view) });
         } catch (e) {
           const stopped = controller.signal.aborted || (e as Error).name === "AbortError";
+          const noSession = !stopped && current.view === "host" && e instanceof ApiError && e.code === "no_session";
           const report = reportOfRef.current(current.view);
-          update(current.view, stopped ? { state: "stopped", report } : { state: "failed", error: (e as Error).message, report });
+          update(
+            current.view,
+            stopped
+              ? { state: "stopped", report }
+              : noSession
+                ? { state: "skipped", error: "SSH session closed. Read host on Host to reopen it.", report }
+                : { state: "failed", error: (e as Error).message, report },
+          );
           if (!stopped && current.view === "cluster" && connectionKey(currentConnection()) === readKey) propOnClusterFailed?.(readKey, (e as Error).message);
         }
       }
@@ -1637,7 +1621,7 @@ export function Server({
   /** The view still shows the report it had when Refresh all could not refresh it
    * (a newer report from its own Refresh clears the mark; the run's list keeps the outcome). */
   const staleNow = (v: RefreshItem | undefined) =>
-    !!v && (v.state === "failed" || v.state === "stopped" || outcome(v) === "replaced") && reportOf(v.view) === v.report;
+    !!v && (v.state === "failed" || v.state === "stopped" || v.state === "skipped" || outcome(v) === "replaced") && reportOf(v.view) === v.report;
   const marked = (view: ServerKind): Pick<SourceItem, "badge" | "badgeText"> | undefined => {
     const item = refreshOf(view);
     const own = badges[view];
@@ -1645,8 +1629,8 @@ export function Server({
     if (item.state === "queued" || item.state === "loading")
       return { badge: <span className="spinner source-refreshing" aria-hidden="true" />, badgeText: "refreshing" };
     if (item && staleNow(item)) {
-      const why = item.state === "failed" ? `not refreshed: ${item.error}` : "not refreshed";
-      const state = item.state === "failed" ? "failed" : "stopped";
+      const why = (item.state === "failed" || item.state === "skipped") && item.error ? `not refreshed: ${item.error}` : "not refreshed";
+      const state = item.state === "failed" ? "failed" : item.state === "skipped" ? "skipped" : "stopped";
       return {
         badge: (
           <>
@@ -2218,7 +2202,7 @@ export function Server({
             interval={healthInterval}
             onIntervalChange={setHealthInterval}
             memory={health}
-            onMemory={updateHealth}
+            onMemory={setHealth}
             onOpenView={openView}
             onOpenLesson={onOpenLesson}
             performanceSchema={performanceSchema}
@@ -2358,7 +2342,7 @@ export function Server({
             interval={hostInterval}
             onIntervalChange={setHostInterval}
             report={host}
-            onReport={acceptHost}
+            onReport={setHost}
             onOpenRemoteSetup={onOpenRemoteSetup}
             onOpenView={openView}
           />
@@ -2563,7 +2547,9 @@ export function Server({
                                 ? `${state === "failed" ? `${v.error} ` : ""}Refreshed since by its own Refresh.`
                                 : state === "failed"
                                   ? `${v.error} ${retained}`
-                                  : state === "stopped"
+                                  : state === "skipped"
+                                    ? `${v.error ? `${v.error} ` : ""}${retained}`
+                                    : state === "stopped"
                                     ? retained
                                     : state === "replaced"
                                       ? `A newer read of this view was asked for, so this answer was not shown. ${retained}`
@@ -2599,9 +2585,11 @@ export function Server({
                   <Icon name="warning" size={14} />
                   {viewFailure.state === "failed"
                     ? `Refresh all could not refresh ${viewFailure.label}: ${viewFailure.error} ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
-                    : viewFailure.state === "replaced"
-                      ? `Refresh all did not refresh ${viewFailure.label}: a newer read replaced it. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
-                      : `Refresh all stopped before ${viewFailure.label}. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`}
+                    : viewFailure.state === "skipped"
+                      ? `${viewFailure.error || `Refresh all did not refresh ${viewFailure.label}.`} ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
+                      : viewFailure.state === "replaced"
+                        ? `Refresh all did not refresh ${viewFailure.label}: a newer read replaced it. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`
+                        : `Refresh all stopped before ${viewFailure.label}. ${viewFailure.report ? "This is the previous report." : "No report has been loaded yet."}`}
                 </p>
               )}
               {activeLoopBounds.map((bound) => (

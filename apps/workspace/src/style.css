@@ -4570,6 +4570,46 @@ kbd {
   clip-path: none;
   flex: 0 0 auto;
 }
+.window-statusbar:has(.popover) {
+  z-index: 40;
+}
+.window-statusbar-more-wrap {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+.window-statusbar-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.window-statusbar-more:hover,
+.window-statusbar-more[aria-expanded="true"] {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.window-statusbar-more:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+.window-statusbar-more-panel .window-statusbar-more-list {
+  display: grid;
+  gap: var(--space-1);
+  list-style: none;
+  padding-left: 0;
+}
 .window-statusbar-refresh { margin-left: auto; }
 @media (max-width: 1200px) {
   .window-statusbar { gap: var(--space-2); }

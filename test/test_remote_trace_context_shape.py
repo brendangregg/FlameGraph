@@ -53,11 +53,36 @@ def build_unknown():
     return remote_trace._context_compare(first, second, 30)
 
 
+def build_waits_reset():
+    first = _sample(1000, [{'schema': 'shop', 'digest': 'd1', 'count': 100, 'total_ms': 400.0}],
+                    {WAIT_A: (50, 5000000000, 5000)}, '2026-12-18T18:01:00+00:00')
+    second = _sample(1030, [{'schema': 'shop', 'digest': 'd1', 'count': 110, 'total_ms': 450.0}],
+                     {WAIT_A: (5, 500000000, 5000)}, '2026-12-18T18:01:30+00:00')
+    return remote_trace._context_compare(first, second, 30)
+
+
+def build_waits_capped():
+    # waits.DEFAULT_LIMIT is 20: 23 timed wait events yield 20 events + more=3,
+    # and 2 untimed wait events (ps == 0) add 2 untimed entries (25 changed total).
+    rows_second = {}
+    for index in range(23):
+        name = 'wait/io/file/innodb/ev_%02d' % index
+        rows_second[name] = (index + 1, (index + 1) * 100000000, 1000)
+    rows_second['wait/synch/mutex/innodb/untimed_1'] = (4, 0, 0)
+    rows_second['wait/synch/mutex/innodb/untimed_2'] = (2, 0, 0)
+    first = _sample(1000, [{'schema': 'shop', 'digest': 'd1', 'count': 100, 'total_ms': 400.0}],
+                    {}, '2026-12-18T18:01:00+00:00')
+    second = _sample(1030, [{'schema': 'shop', 'digest': 'd1', 'count': 115, 'total_ms': 460.0}],
+                     rows_second, '2026-12-18T18:01:30+00:00')
+    return remote_trace._context_compare(first, second, 30)
+
+
 UNAVAILABLE = {'state': 'unavailable', 'reason': 'SQL context could not be sampled.'}
 
 
 def build_all():
     return {'partial': build_partial(), 'reset': build_reset(), 'unknown': build_unknown(),
+            'waits_reset': build_waits_reset(), 'waits_capped': build_waits_capped(),
             'unavailable': UNAVAILABLE}
 
 
@@ -77,6 +102,14 @@ class ContextShapeTest(unittest.TestCase):
         self.assertIsNone(built['unknown']['waits'])
         events = built['partial']['waits']['window']['events']
         self.assertEqual([e['event'] for e in events], [WAIT_A])
+        waits_reset = built['waits_reset']['waits']['window']
+        self.assertEqual(waits_reset['status'], 'reset')
+        self.assertEqual(waits_reset['events'], [])
+        waits_capped = built['waits_capped']['waits']['window']
+        self.assertEqual(waits_capped['status'], 'ok')
+        self.assertEqual(len(waits_capped['events']), 20)
+        self.assertEqual(waits_capped['more'], 3)
+        self.assertEqual(len(waits_capped['untimed']), 2)
 
 
 if __name__ == '__main__':

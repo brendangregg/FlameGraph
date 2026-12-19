@@ -85,7 +85,7 @@ function contextNote(recording: Recording): { text: string; title?: string; link
     ? top.statements.filter((s) => !!s && typeof s === "object" && (Number(s.count) > 0 || Number(s.total_ms) > 0)).length
     : null;
   const waits = context.waits && typeof context.waits === "object" ? context.waits : null;
-  const events = Array.isArray(waits?.window?.events) ? waits.window.events.length : null;
+  const waitsWindow = waits?.window && typeof waits.window === "object" ? waits.window : null;
   const from = clock(recording.started_at);
   const to = clock(recording.finished_at);
   const span = from && to ? ` (${from} to ${to})` : "";
@@ -93,8 +93,23 @@ function contextNote(recording: Recording): { text: string; title?: string; link
   if (top?.state === "reset") parts.push("Top statements could not be compared because the server's counters were reset");
   else if (top?.state === "unknown" || statements === null) parts.push("Top statements could not be compared because the two samples are not from the same running server");
   else parts.push(`${statements} top ${statements === 1 ? "statement" : "statements"} changed`);
-  if (events !== null) parts.push(`${events} wait ${events === 1 ? "event" : "events"} changed`);
-  else parts.push("no wait events were compared");
+  if (!waitsWindow) {
+    parts.push("no wait events were compared");
+  } else if (waitsWindow.status === "reset") {
+    parts.push("wait events could not be compared because the server's wait counters were reset");
+  } else if (waitsWindow.status === "restarted") {
+    parts.push("wait events could not be compared because the server restarted");
+  } else if (waitsWindow.status !== "ok") {
+    parts.push("wait events could not be compared");
+  } else if (Array.isArray(waitsWindow.events)) {
+    const more = typeof waitsWindow.more === "number" && Number.isFinite(waitsWindow.more) && waitsWindow.more > 0
+      ? Math.floor(waitsWindow.more) : 0;
+    const untimed = Array.isArray(waitsWindow.untimed) ? waitsWindow.untimed.length : 0;
+    const events = waitsWindow.events.length + more + untimed;
+    parts.push(`${events} wait ${events === 1 ? "event" : "events"} changed`);
+  } else {
+    parts.push("no wait events were compared");
+  }
   const note = typeof top?.note === "string" ? top.note.slice(0, 300) : "";
   return { text: `Over the same window${span}: ${parts.join("; ")}.`, title: note || undefined, link: true };
 }

@@ -434,6 +434,38 @@ try {
   await noOverflow("events 1440");
   await shoot("events");
 
+  // ---- 7c. Waits context edge cases: reset waits window, and capped + untimed wait events ----
+  const beforeResetWaits = calls.run.length;
+  await page.$eval(`${view("recordings")} [data-catalog="fsync_by_file"] button[data-action="record"]`, (b) => b.scrollIntoView({ block: "center" }));
+  await clickText(`${view("recordings")} [data-catalog="fsync_by_file"]`, "Record");
+  await page.waitForSelector("dialog.recording-confirm[open]");
+  await clickText("dialog.recording-confirm", "Start recording");
+  await waitFor(() => calls.run.length === beforeResetWaits + 1, "the waits-reset run");
+  const idWaitsReset = [...recs.keys()].at(-1);
+  recs.set(idWaitsReset, { ...histRec, recording_id: idWaitsReset, context: contexts.waits_reset });
+  await waitFor(
+    async () => (await page.$(`${view("recordings")} [data-result="${idWaitsReset}"] [data-recording-context]`)) !== null,
+    "waits-reset recording context",
+  );
+  const waitsResetText = await text(`${view("recordings")} [data-recording-context]`);
+  assert.doesNotMatch(waitsResetText, /0 wait events changed/, "reset waits window must not report 0 wait events changed");
+  assert.match(waitsResetText, /1 top statement changed; wait events could not be compared because the server's wait counters were reset\./);
+
+  const beforeCappedWaits = calls.run.length;
+  await page.$eval(`${view("recordings")} [data-catalog="fsync_by_file"] button[data-action="record"]`, (b) => b.scrollIntoView({ block: "center" }));
+  await clickText(`${view("recordings")} [data-catalog="fsync_by_file"]`, "Record");
+  await page.waitForSelector("dialog.recording-confirm[open]");
+  await clickText("dialog.recording-confirm", "Start recording");
+  await waitFor(() => calls.run.length === beforeCappedWaits + 1, "the waits-capped run");
+  const idWaitsCapped = [...recs.keys()].at(-1);
+  recs.set(idWaitsCapped, { ...histRec, recording_id: idWaitsCapped, context: contexts.waits_capped });
+  await waitFor(
+    async () => (await page.$(`${view("recordings")} [data-result="${idWaitsCapped}"] [data-recording-context]`)) !== null,
+    "waits-capped recording context",
+  );
+  const waitsCappedText = await text(`${view("recordings")} [data-recording-context]`);
+  assert.match(waitsCappedText, /1 top statement changed; 25 wait events changed\./, "changed waits count includes events + more + untimed");
+
   // ---- 8. Cancel says what is true -------------------------------------------------------
   const before = calls.run.length;
   // The result above (flame graph, notes, context) is tall: bring the button into view first.

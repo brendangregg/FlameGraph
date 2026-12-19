@@ -1,12 +1,13 @@
-// Refresh all host-session ordering (Server.tsx hostRefreshes):
-// (c) Host never read on this connection: skipped by Refresh all (even when
+// Refresh all and Host (Server.tsx hostRefreshes):
+// (d) Host never read on this connection: skipped by Refresh all (even when
 //     Health sees an open session or no_session).
 // (a) Health records no_session, then Host read succeeds (open: true):
-//     Host's newer observation wins, so Refresh all includes Host (open: false)
-//     and updates the Refresh all section counter to match.
-// (b) Host read succeeded, then a newer Health read records no_session:
-//     Health's newer observation wins, so Refresh all skips Host and updates
-//     the section counter to match.
+//     Refresh all includes Host (open: false) and updates the section count.
+// (b) A Health no_session read that started before a Host read and arrives
+//     after it does not stop Refresh all from refreshing Host (open: false).
+// (c) When /api/remote/host (open: false) answers with the backend no_session
+//     refusal, Refresh all shows a plain non-error status for Host, keeps the
+//     previous Host report on screen, and never opens SSH.
 // Every endpoint is mocked: no SSH, no host, no database.
 import assert from "node:assert/strict";
 import { connectionAction } from "./connection-helpers.mjs";
@@ -73,6 +74,9 @@ const links = {
 };
 
 let healthBody = { ...health, host: family };
+let holdNextHealth = false;
+let heldHealthRequest = null;
+let heldHealthBody = null;
 let healthCalls = 0;
 let configCalls = 0;
 
@@ -86,8 +90,14 @@ const h = await open("/api/remote/host", "host-refresh-all", {
     body: { version: "8.4.11", engine: "mysql", flavor: "mysql", product: "MySQL", databases: ["app"], schemas: ["app"] },
   }),
   "/api/remote/access/list": () => ({ status: 200, body: links }),
-  "/api/live/health": () => {
+  "/api/live/health": (_body, request) => {
     healthCalls += 1;
+    if (holdNextHealth) {
+      holdNextHealth = false;
+      heldHealthRequest = request;
+      heldHealthBody = healthBody;
+      return null;
+    }
     return { status: 200, body: healthBody };
   },
   "/api/live/config": () => {
@@ -146,7 +156,7 @@ async function runRefreshAll() {
   assert.ok(statusMatch, `unexpected Refresh all status text: ${statusText}`);
   const statusTotal = Number(statusMatch[1]);
   assert.equal(statusTotal, menuCount, "Refresh all status total matches menu section count");
-  return { menuCount, statusTotal };
+  return { menuCount, statusTotal, statusText };
 }
 
 async function checkViewports(label) {
@@ -169,27 +179,26 @@ try {
   await page.waitForSelector("#connections-table", { visible: true });
   await connectionAction(page, "db1-prod", "Use");
 
-  // ---- (c) Host never read: skipped even if Health reports a session, and when Health reports no_session ----
+  // ---- (d) Host never read: skipped even if Health reports a session, and when Health reports no_session ----
   await h.server();
   await h.view("health");
   await page.waitForSelector(`${view("health")} .health-host [data-diagnostic="host:host_swap"]`, { visible: true });
   assert.equal(hostRead().length, 0, "Health never calls /api/remote/host");
 
   const { menuCount: baseCount } = await runRefreshAll();
-  assert.equal(hostRead().length, 0, "(c) Host never read: Refresh all skips Host even when Health saw a session");
+  assert.equal(hostRead().length, 0, "(d) Host never read: Refresh all skips Host even when Health saw a session");
 
-  // Now record Health no_session (still without ever reading Host).
+  // Record Health no_session (still without ever reading Host).
   healthBody = { ...health, host: noSession };
   const healthBeforeNoSession = healthCalls;
   await h.refresh();
   await waitFor(() => healthCalls > healthBeforeNoSession, "Health no_session read");
   await page.waitForSelector(`${view("health")} [data-host-state="no_session"]`, { visible: true });
-  assert.equal(await readRefreshMenuCount(), baseCount, "(c) menu count excludes Host after Health no_session");
+  assert.equal(await readRefreshMenuCount(), baseCount, "(d) menu count excludes Host after Health no_session");
   await runRefreshAll();
-  assert.equal(hostRead().length, 0, "(c) Host never read: Refresh all skips Host after Health no_session");
+  assert.equal(hostRead().length, 0, "(d) Host never read: Refresh all skips Host after Health no_session");
 
   // ---- (a) Health no_session, then Host read succeeds, then Refresh all includes Host (open: false) ----
-  // Health still holds the older no_session report in state; we do not refresh Health before Refresh all.
   await h.workload();
   await h.view("host");
   await page.waitForSelector(`${view("host")} .view-empty`, { visible: true });
@@ -200,8 +209,6 @@ try {
   assert.equal(hostRead().length, 1, "Read host calls /api/remote/host once");
   assert.equal(hostRead()[0].open, true, "Read host click sends open=true");
 
-  // Now the SSH session is open, so subsequent Health reads during Refresh all see family;
-  // Health's currently stored report is still the older no_session until Refresh all runs.
   healthBody = { ...health, host: family };
   assert.equal(
     await readRefreshMenuCount(),
@@ -215,25 +222,90 @@ try {
   assert.equal(hostRead()[1].open, false, "(a) Refresh all sends open=false and never opens SSH");
   await checkViewports("host-after-refresh-all");
 
-  // ---- (b) Host read succeeded, then a newer Health no_session, then Refresh all skips Host ----
-  healthBody = { ...health, host: noSession };
-  const healthBeforeDrop = healthCalls;
+  // ---- (b) Delayed Health no_session that started before Host read and arrives after it ----
   await h.server();
   await h.view("health");
-  if (healthCalls === healthBeforeDrop) await h.refresh();
-  await waitFor(() => healthCalls > healthBeforeDrop, "newer Health no_session read");
+  await page.waitForSelector(`${view("health")} .health-host [data-diagnostic="host:host_swap"]`, { visible: true });
+  healthBody = { ...health, host: noSession };
+  holdNextHealth = true;
+  heldHealthRequest = null;
+  await h.refresh();
+  await waitFor(() => heldHealthRequest !== null, "delayed Health request to start");
+
+  // While that older Health request is still in flight, click Refresh on Host (open: true).
+  await h.workload();
+  await h.view("host");
+  await page.waitForSelector(`${view("host")} .tile-grid`, { visible: true });
+  await h.refresh();
+  await waitFor(() => hostRead().length === 3, "Host click refresh while Health is still in flight");
+  assert.equal(hostRead()[2].open, true, "(b) Host refresh click sends open=true");
+
+  // Now let the older Health no_session response arrive AFTER the Host read succeeded.
+  await heldHealthRequest.respond({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify(heldHealthBody),
+  });
+  heldHealthRequest = null;
+  await h.server();
+  await h.view("health");
   await page.waitForSelector(`${view("health")} [data-host-state="no_session"]`, { visible: true });
 
+  // Host must still be included in Refresh all despite the late-arriving Health no_session.
   assert.equal(
     await readRefreshMenuCount(),
-    baseCount,
-    "(b) menu section count drops Host after newer Health no_session",
+    baseCount + 1,
+    "(b) delayed Health no_session arriving after Host read does not drop Host from Refresh all",
   );
+  const afterDelayedHealth = await runRefreshAll();
+  assert.equal(afterDelayedHealth.menuCount, baseCount + 1, "(b) Refresh all still includes Host");
+  assert.equal(hostRead().length, 4, "(b) Refresh all calls /api/remote/host after late Health no_session");
+  assert.equal(hostRead()[3].open, false, "(b) Refresh all still sends open=false");
 
-  const afterDropRun = await runRefreshAll();
-  assert.equal(afterDropRun.menuCount, baseCount, "(b) Refresh all excludes Host in section count");
-  assert.equal(hostRead().length, 2, "(b) Refresh all skips Host after newer Health no_session");
-  await checkViewports("health-after-no-session");
+  // ---- (c) Backend no_session refusal shows plain non-error status and keeps Host report ----
+  // Exact refusal shape from myflames/ui.py + remote_trace.host for open:false when no SSH session is open.
+  state.queue.push({
+    status: 400,
+    body: {
+      error: "Read host to open its SSH session.",
+      code: "no_session",
+      fix: null,
+      sudoers_line: null,
+    },
+  });
+  const afterClosedSession = await runRefreshAll();
+  assert.equal(afterClosedSession.menuCount, baseCount + 1, "(c) Refresh all attempts Host with open=false");
+  assert.equal(hostRead().length, 5, "(c) Refresh all calls /api/remote/host once and never retries with open=true");
+  assert.equal(hostRead()[4].open, false, "(c) Refresh all sends open=false and never opens SSH");
+  assert.doesNotMatch(afterClosedSession.statusText, /\bHost\b.*failed/, "(c) closed SSH session is not reported as a Host failure");
+
+  // Open the Refresh all popover and verify the Host entry is a plain, non-error status.
+  await page.click(".server-place .refresh-all-status");
+  await page.waitForSelector('.popover .refresh-all-list li[data-view="host"]', { visible: true });
+  const hostEntry = await page.$eval('.popover .refresh-all-list li[data-view="host"]', (el) => ({
+    state: el.dataset.state || "",
+    pillClass: el.querySelector(".pill, [class*='pill']")?.className || "",
+    text: el.textContent?.trim() || "",
+  }));
+  assert.notEqual(hostEntry.state, "failed", "(c) Refresh all Host entry is not in failed state");
+  assert.equal(hostEntry.state, "skipped", "(c) Refresh all Host entry is in skipped state");
+  assert.doesNotMatch(hostEntry.pillClass, /tone-problem|problem/, "(c) Refresh all Host status pill is non-error");
+  assert.match(hostEntry.text, /Not refreshed/, "(c) Refresh all Host pill uses existing non-error wording");
+  assert.match(hostEntry.text, /SSH session closed\. Read host on Host to reopen it\./, "(c) Refresh all Host entry explains closed SSH session");
+  assert.match(hostEntry.text, /The previous report stays\./, "(c) Refresh all Host entry says the previous report stays");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".popover .refresh-all-list", { hidden: true });
+
+  // The last Host report stays on screen, with a plain note above it, and no SSH read was triggered.
+  await h.workload();
+  await h.view("host");
+  await page.waitForSelector(`${view("host")} .tile-grid`, { visible: true });
+  assert.equal(await page.$(`${view("host")} .gate`), null, "(c) last Host report stays on screen instead of gate");
+  const hostNote = await page.$eval('.refresh-note[data-view="host"]', (e) => e.textContent.trim());
+  assert.match(hostNote, /SSH session closed\. Read host on Host to reopen it\./);
+  assert.match(hostNote, /This is the previous report\./);
+  assert.equal(hostRead().length, 5, "(c) viewing Host after no_session opens no SSH");
+  await checkViewports("host-after-no-session");
 } finally {
   const errors = h.errors.filter((e) => !/Not mocked/.test(e));
   await h.close();

@@ -1391,19 +1391,27 @@ type StatusLayout = { dropped: string[]; shrink: string[]; shrinkLead: boolean }
 const EMPTY_STATUS_LAYOUT: StatusLayout = { dropped: [], shrink: [], shrinkLead: false };
 const STATUS_TIER_2 = ["refreshing", "rows", "duration", "session", "transaction"];
 const STATUS_TIER_3 = ["refreshed", "last-run"];
-function fitStatusFacts(avail: number, gap: number, items: { status: string; width: number }[]): StatusLayout {
+function fitStatusFacts(
+  totalAvail: number,
+  gap: number,
+  items: { status: string; width: number }[],
+  moreReserve = 0,
+): StatusLayout {
   const widthOf = (list: { width: number }[]) =>
     list.reduce((sum, item) => sum + item.width, 0) + gap * Math.max(0, list.length - 1);
-  if (avail <= 0 || widthOf(items) <= avail) return EMPTY_STATUS_LAYOUT;
+  if (totalAvail <= 0 || widthOf(items) <= totalAvail) return EMPTY_STATUS_LAYOUT;
   const dropped = new Set<string>();
   const visible = () => items.filter((item) => !dropped.has(item.status));
+  const availFor = () => (dropped.size > 0 ? Math.max(0, totalAvail - moreReserve) : totalAvail);
   // Tier 3 (last run and refreshed) drops first while keeping its DOM node,
-  // tooltip and assistive text reachable.
+  // tooltip and assistive text reachable. Dropping any fact adds the "+N"
+  // button, so once dropped is non-empty we measure against the space left
+  // beside that button.
   for (const key of STATUS_TIER_3) {
-    if (widthOf(visible()) <= avail) break;
+    if (widthOf(visible()) <= availFor()) break;
     if (items.some((item) => item.status === key)) dropped.add(key);
   }
-  if (widthOf(visible()) <= avail) {
+  if (widthOf(visible()) <= availFor()) {
     return { dropped: [...dropped], shrink: [], shrinkLead: false };
   }
   // Tier 1 (safety lead, engine, connection) stays whole whenever the bar can hold it;
@@ -1411,23 +1419,25 @@ function fitStatusFacts(avail: number, gap: number, items: { status: string; wid
   const tier1 = items.filter((item) => !STATUS_TIER_2.includes(item.status) && !STATUS_TIER_3.includes(item.status));
   const tier1Width = widthOf(tier1);
   const tier2Count = visible().filter((item) => STATUS_TIER_2.includes(item.status)).length;
-  if (tier1Width <= avail && (tier2Count === 0 || avail - tier1Width - gap >= 24)) {
+  const availBeforeTier2 = availFor();
+  if (tier1Width <= availBeforeTier2 && (tier2Count === 0 || availBeforeTier2 - tier1Width - gap >= 24)) {
     return { dropped: [...dropped], shrink: [], shrinkLead: false };
   }
   for (const key of STATUS_TIER_2) {
     if (items.some((item) => item.status === key)) dropped.add(key);
   }
-  if (tier1Width <= avail) {
+  const availAfter = availFor();
+  if (tier1Width <= availAfter) {
     return { dropped: [...dropped], shrink: [], shrinkLead: false };
   }
   const shrink: string[] = [];
   if (items.some((item) => item.status === "connection")) shrink.push("connection");
   const withoutConnection = tier1.filter((item) => item.status !== "connection");
-  if (widthOf(withoutConnection) > avail && items.some((item) => item.status === "engine")) {
+  if (widthOf(withoutConnection) > availAfter && items.some((item) => item.status === "engine")) {
     shrink.push("engine");
   }
   const leadOnly = withoutConnection.filter((item) => item.status !== "engine");
-  return { dropped: [...dropped], shrink, shrinkLead: widthOf(leadOnly) > avail };
+  return { dropped: [...dropped], shrink, shrinkLead: widthOf(leadOnly) > availAfter };
 }
 
 /** The window footer. *lead* comes first, left-aligned: the shell puts the
@@ -1447,21 +1457,33 @@ export function WindowStatusBar({ scope, fallback = {}, lead }: { scope: string;
   const knownNumber = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
   const hasFacts = !!(lead || value.engineVersion || value.connectionState || value.sessionState || value.transaction
     || ran || knownNumber(value.durationMs) || knownNumber(value.rows) || value.refreshing || refreshed);
+  const barRef = useRef<HTMLElement>(null);
   const factsRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLSpanElement>(null);
   const [layout, setLayout] = useState<StatusLayout>(EMPTY_STATUS_LAYOUT);
+  const hasDropped = layout.dropped.length > 0;
   const measure = useCallback(() => {
+    const bar = barRef.current;
     const el = factsRef.current;
-    if (!el) return;
-    const avail = el.clientWidth;
-    if (avail <= 0) return;
+    if (!bar || !el) return;
+    const barStyle = getComputedStyle(bar);
+    const totalAvail = bar.clientWidth
+      - (parseFloat(barStyle.paddingLeft) || 0)
+      - (parseFloat(barStyle.paddingRight) || 0);
+    if (totalAvail <= 0) return;
+    const barGap = parseFloat(barStyle.columnGap || barStyle.gap) || 0;
     const gap = parseFloat(getComputedStyle(el).columnGap || getComputedStyle(el).gap) || 0;
+    const moreWidth = moreRef.current
+      ? Math.ceil(moreRef.current.getBoundingClientRect().width)
+      : Math.ceil((parseFloat(barStyle.fontSize) || 12) * 3.2);
+    const moreReserve = moreWidth + barGap;
     el.dataset.measuring = "1";
     const items = Array.from(el.children).map((child) => ({
       status: (child as HTMLElement).dataset.status || "lead",
       width: child.getBoundingClientRect().width,
     }));
     delete el.dataset.measuring;
-    const next = fitStatusFacts(avail, gap, items);
+    const next = fitStatusFacts(totalAvail, gap, items, moreReserve);
     setLayout((prev) =>
       prev.shrinkLead === next.shrinkLead
       && prev.dropped.length === next.dropped.length
@@ -1475,6 +1497,7 @@ export function WindowStatusBar({ scope, fallback = {}, lead }: { scope: string;
   useLayoutEffect(measure, [
     measure,
     hasFacts,
+    hasDropped,
     lead,
     value.engineVersion,
     value.connectionState,
@@ -1487,10 +1510,10 @@ export function WindowStatusBar({ scope, fallback = {}, lead }: { scope: string;
     value.refreshedAt,
   ]);
   useEffect(() => {
-    const el = factsRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    const bar = barRef.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(el);
+    observer.observe(bar);
     return () => observer.disconnect();
   }, [measure]);
   const lastRunTitle = ran ? `Last run ${new Date(value.lastRunAt!).toLocaleString()}` : undefined;
@@ -1508,10 +1531,14 @@ export function WindowStatusBar({ scope, fallback = {}, lead }: { scope: string;
     refreshing: value.refreshing ? "Refreshing…" : undefined,
     refreshed: refreshedTitle,
   };
-  const droppedTitle = layout.dropped.map((key) => titles[key]).filter(Boolean).join(" · ");
+  const droppedFacts = layout.dropped
+    .map((key) => ({ key, text: titles[key] }))
+    .filter((item): item is { key: string; text: string } => Boolean(item.text));
+  const droppedTitle = droppedFacts.map((item) => item.text).join(" · ");
+  const moreLabel = `${droppedFacts.length} more status ${droppedFacts.length === 1 ? "fact" : "facts"}`;
   const factClass = (key: string, base?: string) =>
     [base, layout.dropped.includes(key) && "is-dropped", layout.shrink.includes(key) && "is-shrinkable"].filter(Boolean).join(" ") || undefined;
-  return <footer className="window-statusbar" aria-label="Workspace status" tabIndex={hasFacts ? 0 : undefined} title={droppedTitle || undefined}>
+  return <footer ref={barRef} className="window-statusbar" aria-label="Workspace status" tabIndex={hasFacts ? 0 : undefined} title={droppedTitle || undefined}>
     <div ref={factsRef} className="window-statusbar-facts" data-shrink-lead={layout.shrinkLead ? "1" : undefined}>
       {lead}
       {value.engineVersion && <span className={factClass("engine")} data-status="engine" title={value.engineVersion}>{value.engineVersion}</span>}
@@ -1525,6 +1552,26 @@ export function WindowStatusBar({ scope, fallback = {}, lead }: { scope: string;
       {value.refreshing && <span className={factClass("refreshing")} data-status="refreshing" title="Refreshing…">Refreshing…</span>}
       {refreshed && <span className={factClass("refreshed", "window-statusbar-refresh")} data-status="refreshed" title={refreshedTitle}>Refreshed {refreshed}</span>}
     </div>
+    {droppedFacts.length > 0 && (
+      <span ref={moreRef} className="window-statusbar-more-wrap">
+        <Popover
+          label={moreLabel}
+          trigger={`+${droppedFacts.length}`}
+          className="window-statusbar-more-anchor"
+          buttonClassName="window-statusbar-more"
+          panelClassName="window-statusbar-more-panel"
+          buttonTitle={moreLabel}
+          width={280}
+        >
+          <div className="popover-title">More status</div>
+          <ul className="window-statusbar-more-list">
+            {droppedFacts.map((fact) => (
+              <li key={fact.key} data-status-more={fact.key}>{fact.text}</li>
+            ))}
+          </ul>
+        </Popover>
+      </span>
+    )}
   </footer>;
 }
 

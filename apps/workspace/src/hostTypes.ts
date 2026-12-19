@@ -246,7 +246,12 @@ export type RecordingContext = {
   waits?: {
     available?: boolean;
     unavailable?: string | null;
-    window?: { status?: string; events?: Record<string, unknown>[] } | null;
+    window?: {
+      status?: string;
+      events?: Record<string, unknown>[];
+      more?: number;
+      untimed?: Record<string, unknown>[];
+    } | null;
   } | null;
 };
 
