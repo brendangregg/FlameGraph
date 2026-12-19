@@ -133,6 +133,99 @@ class HostApiTests(TraceHarness):
         conn.query_rows.side_effect = rows
         return conn
 
+    def test_second_host_sample_rechecks_identity_before_reading(self):
+        self._establish_session_proof()
+        conn = self._report_conn()
+        connection = self._conn_dict()
+        attached = ui._host_attach(conn, connection, self.workspace)
+        for changed in ('link', 'pid', 'start_time'):
+            with self.subTest(changed=changed):
+                self.metrics.take_sample.reset_mock(side_effect=True)
+                self.metrics.take_sample.return_value = {'t': 15}
+                with mock.patch.object(remote_trace, '_current',
+                                       side_effect=ValueError('Link changed') if changed == 'link' else None), \
+                        mock.patch.object(remote_trace, '_refresh_pid',
+                                          return_value=999 if changed == 'pid' else attached[1]), \
+                        mock.patch.object(remote_trace, '_start_time',
+                                          return_value=999 if changed == 'start_time' else attached[3]):
+                    with self.assertRaises(ValueError):
+                        ui._host_second_sample(conn, self.workspace, attached, connection['profile_id'])
+                self.metrics.take_sample.assert_not_called()
+
+    def test_second_host_sample_keeps_the_post_read_identity_check(self):
+        self._establish_session_proof()
+        conn = self._report_conn()
+        connection = self._conn_dict()
+        attached = ui._host_attach(conn, connection, self.workspace)
+        for changed in ('link', 'pid', 'start_time'):
+            with self.subTest(changed=changed):
+                self.metrics.take_sample.reset_mock(side_effect=True)
+                self.metrics.take_sample.return_value = {'t': 15}
+                with mock.patch.object(remote_trace, '_current',
+                                       side_effect=[None, ValueError('Link changed')] if changed == 'link' else None), \
+                        mock.patch.object(remote_trace, '_refresh_pid',
+                                          side_effect=[attached[1], 999] if changed == 'pid' else None,
+                                          return_value=attached[1]), \
+                        mock.patch.object(remote_trace, '_start_time',
+                                          side_effect=[attached[3], 999] if changed == 'start_time' else None,
+                                          return_value=attached[3]):
+                    with self.assertRaises(ValueError):
+                        ui._host_second_sample(conn, self.workspace, attached, connection['profile_id'])
+                self.metrics.take_sample.assert_called_once()
+
+    def _status_secret_family(self, secret):
+        # Fixed status codes survive; the same spelling in host text does not.
+        from test_report_host import DIAGNOSTIC
+        family = {'family': 'host', 'status': secret,
+                  'diagnostics': [dict(DIAGNOSTIC, status=secret,
+                                       verdict='Host path /mnt/secret-%s/end' % secret)], 'metrics': []}
+        self.rules.host_family.return_value = family
+        self.metrics.take_sample.reset_mock(side_effect=True)
+        self.metrics.take_sample.side_effect = [{'t': 100}, {'t': 105}]
+        conn = self._report_conn()
+        conn.password = secret
+        return conn
+
+    def test_health_status_word_password_keeps_codes_and_redacts_host_text(self):
+        self._establish_session_proof()
+        for secret in ('ok', 'watch', 'problem'):
+            with self.subTest(secret=secret):
+                conn = self._status_secret_family(secret)
+                samples = [{'t': 100.0, 'status': {}}, {'t': 105.0, 'status': {}}]
+                with mock.patch.object(health, 'read_variables', return_value={}), \
+                        mock.patch.object(health, '_rows', return_value=[]), \
+                        mock.patch.object(health, 'take_sample', side_effect=samples), \
+                        mock.patch.object(health, 'compute_health', return_value={'notes': []}), \
+                        mock.patch.object(ui.time, 'monotonic', return_value=105.0):
+                    result = ui._health_host_response(conn, {'connection': self._conn_dict(), 'interval': 5},
+                                                     self.workspace)
+                self.assertEqual(result['host']['status'], secret)
+                self.assertEqual(result['host']['diagnostics'][0]['status'], secret)
+                self.assertNotIn('/mnt/secret-%s/end' % secret, json.dumps(result))
+
+    def test_report_status_word_password_survives_every_export(self):
+        from myflames import report
+        from test_report_host import _report
+        self._establish_session_proof()
+        for secret in ('ok', 'watch', 'problem'):
+            with self.subTest(secret=secret):
+                conn = self._status_secret_family(secret)
+                samples = [{'t': 100.0, 'status': {}}, {'t': 105.0, 'status': {}}]
+                with mock.patch.object(health, 'read_variables', return_value={}), \
+                        mock.patch.object(health, '_rows', return_value=[]), \
+                        mock.patch.object(health, 'take_sample', side_effect=samples):
+                    finish = ui._report_host(conn, self._conn_dict(), self.workspace)
+                    host = finish({})
+                result = _report(host)
+                for fmt in ('text', 'markdown', 'html', 'digest', 'json'):
+                    with self.subTest(fmt=fmt):
+                        output = report.export(result, fmt)
+                        self.assertTrue(output)
+                        self.assertNotIn('/mnt/secret-%s/end' % secret, output)
+                self.assertEqual(host['family']['status'], secret)
+                finding = next(f for f in result['findings'] if f['id'] == 'host.memory_pressure')
+                self.assertEqual(finding['status'], secret)
+
     def test_report_host_without_a_link_adds_no_host_section(self):
         with mock.patch.object(self.store, 'remote_access_effective', return_value=None):
             self.assertIsNone(ui._report_host(mock.Mock(), self._conn_dict(), self.workspace))

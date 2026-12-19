@@ -13,7 +13,6 @@ import hashlib
 import json
 import math
 import os
-import posixpath
 import re
 import secrets
 import threading
@@ -398,12 +397,22 @@ def _paths(conn):
     # mysql-server/sql/sys_vars.cc and mariadb-server/sql/sys_vars.cc define
     # datadir, tmpdir, log_bin_basename; InnoDB defines log_group_home_dir.
     rows = conn.query_rows("SHOW GLOBAL VARIABLES WHERE Variable_name IN "
-                          "('datadir', 'innodb_log_group_home_dir', 'log_bin_basename', 'tmpdir')")
+                          "('datadir', 'innodb_log_group_home_dir', 'log_bin_basename', 'tmpdir', 'port')")
     values = {str(row[0]).lower(): row[1] for row in rows if len(row) == 2}
+    # Both Sys_port definitions allow 0..65535: mysql-server/sql/sys_vars.cc:3479
+    # and mariadb-server/sql/sys_vars.cc:3156. Preserve zero (no TCP listener),
+    # rather than substituting the client default for the server's actual port.
+    port = values.get('port')
+    port = int(port) if type(port) is int or (isinstance(port, str) and re.fullmatch(r'[0-9]{1,5}', port)) else None
+    if port is not None and not 0 <= port <= 65535:
+        port = None
+    # Keep the file prefix intact; host_metrics._role_paths owns dirname.
+    # rpl_make_log_name: mysql-server/sql/mysqld.cc:4840-4868 and
+    # mariadb-server/sql/mysqld.cc:3906-3928. fn_format keeps a supplied
+    # relative directory without MY_RELATIVE_PATH (mysys/mf_format.cc:85-96
+    # and mysys/mf_format.c:38-52 respectively); _role_paths resolves it.
     result = {'datadir': values.get('datadir'), 'redo': values.get('innodb_log_group_home_dir'),
-              'binlog': values.get('log_bin_basename'), 'tmpdir': values.get('tmpdir')}
-    if result['binlog']:
-        result['binlog'] = posixpath.dirname(result['binlog'])
+              'binlog': values.get('log_bin_basename'), 'tmpdir': values.get('tmpdir'), 'port': port}
     return result
 
 

@@ -3679,10 +3679,8 @@ def _host_second_sample(conn, workspace, attached, profile_id):
     import copy
     from . import host_metrics, remote_trace
     target, pid, paths, start_time = attached
-    with host_metrics.session_for(workspace.store, profile_id) as remote:
-        if remote is None:
-            raise ValueError('The SSH session closed. Read host to open it again.')
-        sample = host_metrics.take_sample(remote, pid, paths=paths)
+
+    def check_process(remote):
         remote_trace._current(workspace, target)
         with remote_trace._LOCK:
             cached = copy.deepcopy(remote_trace._registry(workspace)['proofs'].get(profile_id))
@@ -3690,6 +3688,13 @@ def _host_second_sample(conn, workspace, attached, profile_id):
         current_pid = remote_trace._refresh_pid(conn, proof)
         if current_pid != pid or remote_trace._start_time(remote, pid) != start_time:
             raise ValueError('The database process changed between host samples.')
+
+    with host_metrics.session_for(workspace.store, profile_id) as remote:
+        if remote is None:
+            raise ValueError('The SSH session closed. Read host to open it again.')
+        check_process(remote)
+        sample = host_metrics.take_sample(remote, pid, paths=paths)
+        check_process(remote)
         return sample
 
 
@@ -3741,7 +3746,9 @@ def _report_host(conn, connection, workspace):
             sql = {'variables': variables, 'status': sql_second['status'],
                    'status_rates': _status_rates(sql_first, sql_second)}
             family = host_rules.host_family(host_metrics.compare(host_first, host_second), sql)
-            return {'family': remote_trace._redact_value(family, secrets)}
+            shown = remote_trace._redact_value(family, secrets)
+            remote_trace._restore_host_family_facts(shown, family)
+            return {'family': shown}
         except (ValueError, ConnectorError) as exc:
             return dict(unavailable, reason=remote_trace._redact_text(str(exc), secrets))
     return finish
@@ -3821,6 +3828,7 @@ def _health_host_response(conn, payload, workspace):
                                             {'variables': variables, 'status': second['status'],
                                              'status_rates': rates})
             report['host'] = remote_trace._redact_value(family, secrets)
+            remote_trace._restore_host_family_facts(report['host'], family)
         except (ValueError, ConnectorError) as exc:
             unavailable['reason'] = remote_trace._redact_text(str(exc), secrets)
     return report

@@ -462,6 +462,86 @@ class TestParsers(unittest.TestCase):
 
 
 class TestPaths(unittest.TestCase):
+    def sql_paths(self, **variables):
+        from myflames import remote_trace
+        conn = mock.Mock()
+        conn.query_rows.side_effect = lambda sql: [(key, value) for key, value in variables.items()
+                                                 if "'%s'" % key in sql]
+        result = remote_trace._paths(conn)
+        return result
+
+    def test_sql_binlog_prefix_reaches_its_mount_with_one_dirname(self):
+        for prefix, directory in (('/mnt/binlog/mysql-bin', '/mnt/binlog'),
+                                  ('/var/lib/mysql/mysql-bin', '/var/lib/mysql'),
+                                  ('logs/mysql-bin', '/var/lib/mysql/logs'),
+                                  ('mysql-bin', '/var/lib/mysql')):
+            with self.subTest(prefix=prefix):
+                paths = self.sql_paths(datadir='/var/lib/mysql', log_bin_basename=prefix, port='3306')
+                self.assertEqual(paths['binlog'], prefix)
+                self.assertEqual(hm._role_paths(paths)['binlog'], directory)
+
+    def test_sql_absent_binlog_keeps_the_existing_fallback(self):
+        paths = self.sql_paths(datadir='/var/lib/mysql', port='3306')
+        self.assertIsNone(paths['binlog'])
+        self.assertNotIn('binlog', hm._role_paths(paths))
+
+    def test_sql_port_3307_selects_the_listener_and_namespace(self):
+        for case, namespace in (('plain_vm', 'same'), ('container_namespaces', 'other')):
+            with self.subTest(case=case):
+                remote = FakeRemote(case)
+                for snapshot in remote.snapshots:
+                    for path in ('/proc/1234/net/tcp', '/proc/net/tcp'):
+                        snapshot['files'][path] = snapshot['files'][path].replace(':0CEA', ':0CEB')
+                paths = self.sql_paths(port='3307')
+                self.assertEqual(paths['port'], 3307)
+                sample = hm.take_sample(remote, PID, paths, clock=Clock())
+                self.assertEqual(sample['listen'], {'port': 3307, 'queue': 3})
+                self.assertEqual(sample['net']['namespace'], namespace)
+                self.assertFalse(any('3306' in note for note in sample['notes']))
+
+    def test_sql_port_zero_never_borrows_the_3306_listener(self):
+        paths = self.sql_paths(port='0')
+        self.assertEqual(paths['port'], 0)
+        remote = FakeRemote('plain_vm')
+        sample = hm.take_sample(remote, PID, paths, clock=Clock())
+        self.assertEqual(sample['listen'], {'port': 0, 'queue': None})
+        self.assertIsNone(sample['net']['namespace'])
+        self.assertTrue(any('port 0' in note for note in sample['notes']))
+        self.assertFalse(any('3306' in note for note in sample['notes']))
+        self.assertNotIn('/proc/1234/net/tcp', remote.reads)
+
+    def test_invalid_or_missing_sql_port_stays_unknown(self):
+        for value in (None, '', '-1', '65536', '3307.0', True, 3307.5):
+            with self.subTest(value=value):
+                paths = self.sql_paths(port=value)
+                self.assertIsNone(paths['port'])
+                sample = hm.take_sample(FakeRemote('plain_vm'), PID, paths, clock=Clock())
+                self.assertEqual(sample['listen'], {'port': None, 'queue': None})
+                self.assertTrue(any('port' in note for note in sample['notes']))
+        for value in ('1', '65535', 3307):
+            self.assertEqual(self.sql_paths(port=value)['port'], int(value))
+
+    def test_tmpdir_list_maps_and_checks_each_mount_once(self):
+        remote = FakeRemote('plain_vm')
+        snapshot = remote.current
+        mounts = ('51 36 8:2 / /mnt/tmp-a rw - ext4 /dev/sda2 rw\n'
+                  '52 36 8:3 / /mnt/tmp-b rw - ext4 /dev/sda3 rw\n')
+        for path in ('/proc/1234/mountinfo', '/proc/self/mountinfo'):
+            snapshot['files'][path] += mounts
+        fields = next(line.split() for line in snapshot['files']['/proc/diskstats'].splitlines()
+                      if line.split()[2] == 'sda2')
+        fields[1:3] = ['3', 'sda3']
+        snapshot['files']['/proc/diskstats'] += ' '.join(fields) + '\n'
+        for mount, free in (('/mnt/tmp-a', 100), ('/mnt/tmp-b', 200)):
+            snapshot['vfs'][mount] = dict(snapshot['vfs']['/'], bavail=free)
+        paths = self.sql_paths(tmpdir='/mnt/tmp-a:/mnt/tmp-b:/mnt/tmp-a', port='3306')
+        sample = hm.take_sample(remote, PID, paths, clock=Clock())
+        self.assertEqual([d['mount'] for d in sample['disks']], ['/mnt/tmp-a', '/mnt/tmp-b'])
+        self.assertEqual([d['roles'] for d in sample['disks']], [['tmpdir'], ['tmpdir']])
+        self.assertEqual([d['vfs']['free_bytes'] for d in sample['disks']], [100 * 4096, 200 * 4096])
+        self.assertEqual([d['name'] for d in sample['disks']], ['sda2', 'sda3'])
+        self.assertEqual(remote.statvfs_calls, ['/mnt/tmp-a', '/mnt/tmp-b'])
+
     def test_role_paths(self):
         roles = hm._role_paths(PATHS)
         self.assertEqual(roles, {'datadir': '/var/lib/mysql', 'redo': '/var/lib/mysql/#innodb_redo',
