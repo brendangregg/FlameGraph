@@ -130,6 +130,14 @@ assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-dev;x"), null);
 assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-" + "a".repeat(41)), null);
 assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-" + "a".repeat(41), "AliSQL"), "AliSQL ?");
 assert.equal(identity.aliSQLLabel("8.4.11-11", "Percona Server"), null);
+// A debug or sanitizer build appends its own segments after the server suffix
+// (AliSQL build.sh defaults to debug; sql/mysqld.cc adds -debug, -asan, -tsan, -valgrind).
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-dev-debug"), "AliSQL 8.0.44-3");
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-dev-debug-asan"), "AliSQL 8.0.44-3");
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql"), "AliSQL 8.0.44-3");
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-dev--debug"), null, "no empty segment");
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-dev-"), null, "no trailing dash");
+assert.equal(identity.aliSQLLabel("8.0.44-3-alisql-a-b-c-d-e-f"), null, "at most five suffix segments");
 
 for (const [engine, version, product, short, full] of [
   ["mysql", "8.4.11", "MySQL", "MySQL 8.4.11", "MySQL 8.4.11"],

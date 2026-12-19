@@ -360,6 +360,35 @@ async function lazyPlanRegressions(browser, launchUrl) {
     await page.waitForFunction(() => !document.querySelector('dialog.import-dialog'));
     assert.equal(await page.$eval('.topbar .plans-import', (el) => document.activeElement === el), true);
   });
+  // MariaDB prints string members without escaping them, so a pasted plan can
+  // be invalid JSON. Investigations' Import plan hands it to the backend, which
+  // repairs it, as Plans' Import does, instead of failing in the browser.
+  await scenario({ plan: false }, async ({ page, place }) => {
+    const mariadb = '{\n  "query_block": {\n    "select_id": 1,\n    "table": {\n      "table_name": "tt",\n'
+      + '      "access_type": "ALL",\n      "rows": 10,\n      "filtered": 100,\n'
+      + '      "attached_condition": "tt.kind = \'a"b\'"\n    }\n  }\n}';
+    assert.throws(() => JSON.parse(mariadb), SyntaxError, "the sample is not strict JSON");
+    await place("Investigations");
+    await page.waitForSelector('.workspace[data-place="investigations"] .library');
+    await page.locator('.library button ::-p-text(Import plan)').click();
+    const area = await page.waitForSelector("dialog.import-dialog[open] textarea");
+    await area.evaluate((e, raw) => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(e, raw);
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    }, mariadb);
+    const analyzed = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/analyze", { timeout: 15000 })
+      .catch(() => null);
+    await page.locator("dialog.import-dialog button ::-p-text(Analyze plan)").click();
+    const outcome = await page.waitForFunction(() =>
+      document.querySelector("dialog.import-dialog [role=alert]")?.textContent
+        || (!document.querySelector("dialog.import-dialog") && "closed"), { timeout: 15000 });
+    assert.equal(await outcome.jsonValue(), "closed", "the pasted MariaDB plan reaches the backend");
+    const response = await analyzed;
+    assert.ok(response, "the import asked the backend to analyze the plan");
+    assert.equal(response.status(), 200);
+    assert.ok(response.request().postData().includes("tt.kind = 'a\\\"b'"), "the backend got the text as pasted");
+    await page.waitForSelector('.workspace[data-place="plans"]');
+  });
   console.log("Lazy Plans and Import failures, retries, modal ownership and loading-area drops passed.");
 }
 

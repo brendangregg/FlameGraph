@@ -89,7 +89,7 @@ Verified against server source (mysql-server 9.7 "M/", mariadb-server 13.0
 """
 import datetime
 
-from . import cluster, galera_checks, privileges
+from . import cluster, galera_checks, privileges, server_info
 from .connector import ConnectorError
 from .ps_instruments import BUILTIN_MEMORY
 from .perf_common import (Reader, Server, _bytes_text as _bytes, _count_text, _duration_text, _number, base_report,
@@ -111,7 +111,7 @@ SESSION_MEMORY = ("sort_buffer_size", "join_buffer_size", "read_buffer_size", "r
 MEMORY_VARIABLES = GLOBAL_MEMORY + SESSION_MEMORY + (
     "max_connections", "tmp_table_size", "max_heap_table_size", "internal_tmp_mem_storage_engine",
     "temptable_max_ram", "temptable_max_mmap", "aria_pagecache_buffer_size", "key_cache_block_size",
-    "aria_block_size", "wsrep_on", "wsrep_provider")
+    "aria_block_size", "wsrep_on", "wsrep_provider", "duckdb_mode", "duckdb_memory_limit")
 VARIABLES += MEMORY_VARIABLES
 CACHE_STATUS = ("Key_blocks_used", "Key_blocks_unused", "Key_read_requests", "Key_reads",
                 "Aria_pagecache_blocks_used", "Aria_pagecache_blocks_unused",
@@ -790,6 +790,13 @@ def _memory_budget(server, raw):
     global_names = list(GLOBAL_MEMORY)
     if server.engine == "mariadb":
         global_names += ["query_cache_size", "aria_pagecache_buffer_size"]
+    # MariaDB registers the limit only while the plugin is loaded (ha_duckdb.cc
+    # MYSQL_SYSVAR(memory_limit)). AliSQL registers it even with DuckDB off, so
+    # there duckdb_mode must be ON.
+    duckdb_active = (server.engine == "mariadb" and "duckdb_memory_limit" in variables) or (
+        getattr(server, "flavor", None) == "alisql" and _on(variables.get("duckdb_mode")))
+    if duckdb_active:
+        global_names.append("duckdb_memory_limit")
     binlog_names = ("binlog_cache_size", "binlog_stmt_cache_size")
     log_bin = (variables.get("log_bin") or "").upper()
     # Count both caches only with logging ON. An unknown state leaves a
@@ -804,10 +811,18 @@ def _memory_budget(server, raw):
         value = _nonnegative(variables.get(name))
         if value is None:
             missing.append(name)
-        numbers.append(_evidence(name, value, True))
+        if name == "duckdb_memory_limit" and value == 0:
+            # Zero selects DuckDB's automatic limit, not zero bytes.
+            numbers.append(_number_item(name, "0 (automatic)", 0))
+        else:
+            numbers.append(_evidence(name, value, True))
         return value or 0
 
     global_bytes = sum(read(n) for n in global_names)
+    if duckdb_active and _nonnegative(variables.get("duckdb_memory_limit")) == 0:
+        # Automatic caps depend on memory detected by the server, unavailable
+        # over SQL. Zero is not a zero-byte allocation or measured usage.
+        missing.append("duckdb_memory_limit is 0 (automatic limit is unknown)")
     # MariaDB allocates two redo buffers on its non-mmap path. This is a
     # configured scenario: mmap can bypass them (see caveat), not measured RSS.
     if server.engine == "mariadb":
@@ -859,6 +874,8 @@ def _memory_budget(server, raw):
                 _evidence("Physical memory bytes", ram, True)]
     status = "unknown"
     observation = "Computed configured global capacities plus per-connection scenario times each connection count"
+    if duckdb_active:
+        observation += " and DuckDB limit (configured cap, not measured usage)"
     if missing:
         observation += "; incomplete inputs: " + ", ".join(missing)
     if ram is None:
@@ -899,6 +916,13 @@ def _version_support(server, as_of=None):
               "Listed end dates come from vendor policy/release pages, not server source or tag timestamps. "
               "Month-only dates use the first day after the final maintenance month. "
               "Verify vendor policy before scheduling an upgrade; this table can become stale.")
+    if getattr(server, "flavor", None) == "alisql":
+        label = server_info.server_label({"flavor": "alisql", "server_version": server.version})
+        return _check("version_support", "observability", "Version support", "unknown",
+                      "%s: AliSQL publishes its own releases without upstream MySQL lifecycle dates" % label,
+                      "version_support", caveat=caveat, numbers=numbers, value="unknown",
+                      sources=["version", "version_comment"],
+                      action={"text": "Check AliSQL's release and support policy."})
     if getattr(server, "flavor", None) == "villagesql":
         # VillageSQL has its own release maturity; upstream dates are reference only.
         upstream = ("MySQL %d.%d maintenance ends %s" %

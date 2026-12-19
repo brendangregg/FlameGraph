@@ -758,6 +758,13 @@ def _names(entries, limit=5):
     return ["%s.%s" % (e["schema"], e["table"]) for e in entries[:limit]]
 
 
+def _engine_size_text(engine):
+    """An engine's total size; DuckDB reports no table sizes (schema_health sets None)."""
+    if engine.get("bytes") is not None:
+        return _bytes_text(engine["bytes"])
+    return "size not reported by DuckDB" if (engine.get("engine") or "").upper() == "DUCKDB" else "size not reported"
+
+
 def _tables_findings(rep):
     s = rep.get("summary") or {}
     why = {w["key"]: w["text"] for w in rep.get("why") or []}
@@ -837,7 +844,7 @@ def _tables_findings(rep):
         "Converting rebuilds the table and changes locking and crash behavior; test it first." if myisam else None,
         {"text": "Convert MyISAM tables to InnoDB where possible (ALTER TABLE ... ENGINE=InnoDB); each needs the "
                  "db-operations confirmation."} if myisam else None,
-        [_num(e["engine"], "%d table%s, %s" % (e["tables"], "" if e["tables"] == 1 else "s", _bytes_text(e["bytes"])),
+        [_num(e["engine"], "%d table%s, %s" % (e["tables"], "" if e["tables"] == 1 else "s", _engine_size_text(e)),
               e["tables"]) for e in engines], (), [_view_link("tables")],
         {"view": "tables", "kind": "summary", "key": "engines"}))
     return out

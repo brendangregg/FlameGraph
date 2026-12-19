@@ -1009,9 +1009,9 @@ def _append_duckdb_notes(report, server):
     elif route == "mariadb" and not saw_row_image:
         notes.append(
             "Replicated UPDATEs into DuckDB tables need the full row: use binlog_row_image=FULL on the source. "
-            "With MINIMAL or NOBLOB, the replica stops on any UPDATE whose row image leaves a column out "
+            "With MINIMAL, NOBLOB or FULL_NODUP, the replica stops on any UPDATE whose row image leaves a column out "
             "(MINIMAL logs only the columns the statement sets; NOBLOB leaves out unchanged BLOB and TEXT "
-            "columns)."
+            "columns; FULL_NODUP leaves unchanged columns out of the after-image)."
         )
 
 

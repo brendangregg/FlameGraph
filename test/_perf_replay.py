@@ -140,7 +140,7 @@ def expand_replication_variables_sql(sql):
 
 
 def _duckdb_preflight_alias(sql, answers, version=''):
-    """Return the current statement when *sql* is a pre-DuckDB Health or Indexes read."""
+    """Return the current statement when *sql* is a pre-DuckDB Health, Indexes or Checks read."""
     from myflames.health import HEALTH_TAG, VARIABLES as health_variables
     health_prefix = HEALTH_TAG + 'SHOW GLOBAL VARIABLES WHERE Variable_name IN '
     is_vsql = any('villagesql' in (str(answer or '') + ' ' + version).lower() for answer in answers)
@@ -152,6 +152,18 @@ def _duckdb_preflight_alias(sql, answers, version=''):
             return _show_in_sql(health_prefix, health_variables)
         return None
     from myflames.perf_common import PREFLIGHT_VARIABLES
+    # Checks now reads optional DuckDB memory settings. Preserve recorded
+    # absence with an exact old-list alias, including pre-VillageSQL captures.
+    from myflames.server_checks import VARIABLES as checks_variables
+    checks_prefix = '/*myflames:checks*/ SHOW GLOBAL VARIABLES WHERE Variable_name IN '
+    if sql.startswith(checks_prefix):
+        names = sorted(set(PREFLIGHT_VARIABLES + checks_variables))
+        old_names = [n for n in names if n not in ('duckdb_mode', 'duckdb_memory_limit')]
+        old_pre_vsql = [n for n in old_names if n != 'villagesql_server_version']
+        if sql == _show_in_sql(checks_prefix, old_names) or (
+                sql == _show_in_sql(checks_prefix, old_pre_vsql) and not is_vsql):
+            return _show_in_sql(checks_prefix, names)
+        return None
     indexes_prefix = '/*myflames:indexes*/ SHOW GLOBAL VARIABLES WHERE Variable_name IN '
     if sql.startswith(indexes_prefix):
         names = sorted(set(PREFLIGHT_VARIABLES))
@@ -181,7 +193,7 @@ class ReplayConn(object):
         # merge with an expanded statement that was itself recorded live.
         recorded_sql = set(self.answers)
         for sql in tuple(self.answers):
-            # Synthetic aliases only for exact pre-DuckDB Health and Indexes
+            # Synthetic aliases only for exact pre-DuckDB Health, Indexes and Checks
             # variable lists. Unknown SHOW names are omitted; no other alias is
             # permitted, and no unseen intermediate alias is left behind.
             expanded = _duckdb_preflight_alias(sql, self.answers[sql], version)
