@@ -3244,7 +3244,7 @@ def _f2_mysql_temp_target(host, variables, vt):
             return (
                 "tmpdir",
                 "tmpdir",
-                tmp_disks[0] if tmp_disks else None,
+                tmp_disks or None,  # Every mount of a colon-separated tmpdir.
                 "internal_tmp_disk_storage_engine=MYISAM uses tmpdir",
                 None,
             )
@@ -3344,7 +3344,7 @@ def _check_tmp_disk_tables_vs_tmpdir(host, sql):
     else:
         target_role = "tmpdir"
         target_label = "tmpdir"
-        td = tmp_disks[0] if tmp_disks else None
+        td = tmp_disks or None  # Every mount of a colon-separated tmpdir.
         uses_datadir = False
         binlog_note = (
             "binlog cache spills use #binlog_cache_files next to the binary log in MariaDB 11.7.1+"

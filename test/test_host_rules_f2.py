@@ -548,3 +548,31 @@ class TmpInodeTableTests(unittest.TestCase):
         h["disks"][1]["total_inodes"] = 131072
         d = by_key(host_rules.cross_checks(h, sql))["tmp_disk_tables_vs_tmpdir"]
         self.assertEqual(d["status"], "problem")
+
+
+class TmpdirSeveralMountsTests(unittest.TestCase):
+    """A colon-separated tmpdir maps to several mounts: every one is judged."""
+
+    @staticmethod
+    def _two_tmp_mounts(second_free):
+        h = make_split_host(datadir_fs="ext4", tmpdir_fs="ext4", tmpdir_free=1 << 30)
+        second = copy.deepcopy(h["disks"][1])
+        second["device"], second["mount"], second["free_bytes"] = "sdc", "/z-spill", second_free
+        h["disks"].append(second)
+        return h
+
+    def test_mariadb_full_second_tmpdir_mount_is_a_problem(self):
+        sql = make_mariadb_sql("11.4.14-MariaDB")
+        sql["status_rates"]["Created_tmp_disk_tables"] = 1.5
+        d = by_key(host_rules.cross_checks(self._two_tmp_mounts(0), sql))["tmp_disk_tables_vs_tmpdir"]
+        self.assertEqual(d["status"], "problem", d["verdict"])
+        self.assertIn("/z-spill", json.dumps(d["numbers"]))
+        d = by_key(host_rules.cross_checks(self._two_tmp_mounts(1 << 30), sql))["tmp_disk_tables_vs_tmpdir"]
+        self.assertNotEqual(d["status"], "problem", d["verdict"])
+
+    def test_mysql_57_myisam_full_second_tmpdir_mount_is_a_problem(self):
+        sql = make_mysql_sql("5.7.44")
+        sql["variables"].update(datadir="/var/lib/mysql", internal_tmp_disk_storage_engine="MYISAM")
+        sql["status_rates"]["Created_tmp_disk_tables"] = 3.0
+        d = by_key(host_rules.cross_checks(self._two_tmp_mounts(0), sql))["tmp_disk_tables_vs_tmpdir"]
+        self.assertEqual(d["status"], "problem", d["verdict"])

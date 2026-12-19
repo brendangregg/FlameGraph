@@ -344,3 +344,20 @@ class HostApiTests(TraceHarness):
                 status, result, _wait = self.read_host(open_session=open_session)
                 self.assertEqual(status, 200, result)
         self.session_opener.assert_not_called()
+
+
+class HostFamilyRestoreMetricsTests(unittest.TestCase):
+    """A saved password equal to a status word leaves metric codes intact."""
+
+    def test_metric_status_and_group_survive_redaction(self):
+        from myflames import remote_trace
+        family = {"family": "host", "status": "ok",
+                  "diagnostics": [{"key": "cpu_steal", "status": "ok", "verdict": "ok here"}],
+                  "metrics": [{"key": "cpu_busy", "group": "host", "status": "ok", "label": "CPU ok"},
+                              {"key": "swap", "group": "host", "status": "info", "label": "Swap"}]}
+        shown = remote_trace._redact_value(family, ["ok", "host", "info"])
+        remote_trace._restore_host_family_facts(shown, family)
+        self.assertEqual([m["status"] for m in shown["metrics"]], ["ok", "info"])
+        self.assertEqual([m["group"] for m in shown["metrics"]], ["host", "host"])
+        self.assertNotIn("ok", shown["metrics"][0]["label"].split())
+        self.assertNotIn("ok", shown["diagnostics"][0]["verdict"].split())

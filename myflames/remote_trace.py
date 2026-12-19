@@ -569,6 +569,15 @@ def _restore_host_family_facts(redacted, original):
             if isinstance(red_diag, dict) and isinstance(raw_diag, dict):
                 if raw_diag.get('status') in _FAMILY_STATUSES:
                     red_diag['status'] = raw_diag['status']
+    raw_metrics = original.get('metrics')
+    view_metrics = redacted.get('metrics')
+    if isinstance(raw_metrics, list) and isinstance(view_metrics, list) and len(raw_metrics) == len(view_metrics):
+        for red_metric, raw_metric in zip(view_metrics, raw_metrics):
+            if isinstance(red_metric, dict) and isinstance(raw_metric, dict):
+                if raw_metric.get('status') in _FAMILY_STATUSES:
+                    red_metric['status'] = raw_metric['status']
+                if raw_metric.get('group') == 'host':
+                    red_metric['group'] = 'host'
 
 
 def _redacted_proof(raw, secrets):
