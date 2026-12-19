@@ -20,5 +20,6 @@ This file lists the changes merged since the last release. Add an entry under [U
 
 ### Bug fixes
 
+- Fixed an issue where a section's page in **Tuning** > **Full analysis** listed its findings as unstyled buttons, with each finding's status, title and value run together; the findings are now rows with the status, title and value apart, across the page's full width.
 - Fixes the **Server > Health** tile **Buffer pool hit ratio**, which showed a cut-off sentence instead of a value when the sampled window had no page requests; it now shows a dash, and the tile's details still say why.
 - Fixes MariaDB plans that failed to open with "Cannot parse as JSON" when the query had a double quote or backslash inside a string, or ran under `sql_mode` `ANSI_QUOTES`: MariaDB writes that SQL text into its JSON plan without escaping it, and myflames now repairs those values when it reads the plan, in the Query editor and in captured plans.

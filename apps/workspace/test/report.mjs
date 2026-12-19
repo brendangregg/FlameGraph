@@ -565,6 +565,30 @@ try {
   await h.select(`${view} .report-sections li[data-section="indexes"]`);
   await inspectorTitle("Indexes");
   assert.deepEqual(await page.$$eval(".view-inspector li[data-finding]", (els) => els.map((e) => e.dataset.finding)), ["indexes.redundant", "indexes.full_scans", "indexes.unused"]);
+  // Each finding is a full-width row with its status, title and value apart, not a bare button.
+  const rowLayout = await page.$$eval(".view-inspector li[data-finding] .report-section-link", (els) => els.map((b) => {
+    const style = getComputedStyle(b);
+    const pill = b.querySelector(".status-pill").getBoundingClientRect();
+    const title = b.querySelector(".report-section-title").getBoundingClientRect();
+    const list = b.closest("ul").getBoundingClientRect();
+    return { display: style.display, background: style.backgroundColor, full: Math.abs(b.getBoundingClientRect().width - b.parentElement.getBoundingClientRect().width) < 1, apart: title.left - pill.right >= 8, flush: Math.abs(b.getBoundingClientRect().left - list.left) <= 1 };
+  }));
+  assert.ok(rowLayout.length > 0, "the section lists its findings as rows");
+  for (const row of rowLayout) {
+    assert.equal(row.display, "flex", "a section finding row lays out its parts");
+    assert.match(row.background, /rgba\(0, 0, 0, 0\)|transparent/, "a section finding row has no button background");
+    assert.ok(row.full, "a section finding row spans the list");
+    assert.ok(row.apart, "the status and the title are apart");
+    assert.ok(row.flush, "a section finding row starts at the list's edge (no list indent)");
+  }
+  // The findings block spans every column of the inspector's grid, not one of two.
+  const span = await page.$eval(".view-inspector .inspector-block:has(> .report-section-findings)", (b) => {
+    const grid = b.parentElement;
+    const cs = getComputedStyle(grid);
+    const inner = grid.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return { columns: cs.display === "grid" ? cs.gridTemplateColumns.split(" ").length : 1, full: Math.abs(b.getBoundingClientRect().width - inner) < 1 };
+  });
+  assert.ok(span.full, `the findings block spans the inspector's full width (${span.columns} column(s))`);
   // Enter on a finding there: the inspector shows it, and focus moves to its title (not lost to the page).
   await page.focus('.view-inspector li[data-finding="indexes.full_scans"] button');
   await page.keyboard.press("Enter");
