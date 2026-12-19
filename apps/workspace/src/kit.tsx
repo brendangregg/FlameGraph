@@ -1387,6 +1387,49 @@ export function useWindowStatus(scope: string, value: WindowStatus) {
   }, [publish, scope, engineVersion, connectionState, transaction, refreshedAt, refreshing, sessionState, lastRunAt, durationMs, rows]);
   useEffect(() => () => publish?.(scope, null), [publish, scope]);
 }
+type StatusLayout = { dropped: string[]; shrink: string[]; shrinkLead: boolean };
+const EMPTY_STATUS_LAYOUT: StatusLayout = { dropped: [], shrink: [], shrinkLead: false };
+const STATUS_TIER_2 = ["refreshing", "rows", "duration", "session", "transaction"];
+const STATUS_TIER_3 = ["refreshed", "last-run"];
+function fitStatusFacts(avail: number, gap: number, items: { status: string; width: number }[]): StatusLayout {
+  const widthOf = (list: { width: number }[]) =>
+    list.reduce((sum, item) => sum + item.width, 0) + gap * Math.max(0, list.length - 1);
+  if (avail <= 0 || widthOf(items) <= avail) return EMPTY_STATUS_LAYOUT;
+  const dropped = new Set<string>();
+  const visible = () => items.filter((item) => !dropped.has(item.status));
+  // Tier 3 (last run and refreshed) drops first while keeping its DOM node,
+  // tooltip and assistive text reachable.
+  for (const key of STATUS_TIER_3) {
+    if (widthOf(visible()) <= avail) break;
+    if (items.some((item) => item.status === key)) dropped.add(key);
+  }
+  if (widthOf(visible()) <= avail) {
+    return { dropped: [...dropped], shrink: [], shrinkLead: false };
+  }
+  // Tier 1 (safety lead, engine, connection) stays whole whenever the bar can hold it;
+  // Tier 2 (transaction, session, rows, duration, refreshing) shrinks next.
+  const tier1 = items.filter((item) => !STATUS_TIER_2.includes(item.status) && !STATUS_TIER_3.includes(item.status));
+  const tier1Width = widthOf(tier1);
+  const tier2Count = visible().filter((item) => STATUS_TIER_2.includes(item.status)).length;
+  if (tier1Width <= avail && (tier2Count === 0 || avail - tier1Width - gap >= 24)) {
+    return { dropped: [...dropped], shrink: [], shrinkLead: false };
+  }
+  for (const key of STATUS_TIER_2) {
+    if (items.some((item) => item.status === key)) dropped.add(key);
+  }
+  if (tier1Width <= avail) {
+    return { dropped: [...dropped], shrink: [], shrinkLead: false };
+  }
+  const shrink: string[] = [];
+  if (items.some((item) => item.status === "connection")) shrink.push("connection");
+  const withoutConnection = tier1.filter((item) => item.status !== "connection");
+  if (widthOf(withoutConnection) > avail && items.some((item) => item.status === "engine")) {
+    shrink.push("engine");
+  }
+  const leadOnly = withoutConnection.filter((item) => item.status !== "engine");
+  return { dropped: [...dropped], shrink, shrinkLead: widthOf(leadOnly) > avail };
+}
+
 /** The window footer. *lead* comes first, left-aligned: the shell puts the
  * write safety of the connection in use there (Connections.tsx SafetyStatus)
  * on the places that send to it. */
@@ -1404,19 +1447,83 @@ export function WindowStatusBar({ scope, fallback = {}, lead }: { scope: string;
   const knownNumber = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
   const hasFacts = !!(lead || value.engineVersion || value.connectionState || value.sessionState || value.transaction
     || ran || knownNumber(value.durationMs) || knownNumber(value.rows) || value.refreshing || refreshed);
-  return <footer className="window-statusbar" aria-label="Workspace status" tabIndex={hasFacts ? 0 : undefined}>
-    <div className="window-statusbar-facts">
+  const factsRef = useRef<HTMLDivElement>(null);
+  const [layout, setLayout] = useState<StatusLayout>(EMPTY_STATUS_LAYOUT);
+  const measure = useCallback(() => {
+    const el = factsRef.current;
+    if (!el) return;
+    const avail = el.clientWidth;
+    if (avail <= 0) return;
+    const gap = parseFloat(getComputedStyle(el).columnGap || getComputedStyle(el).gap) || 0;
+    el.dataset.measuring = "1";
+    const items = Array.from(el.children).map((child) => ({
+      status: (child as HTMLElement).dataset.status || "lead",
+      width: child.getBoundingClientRect().width,
+    }));
+    delete el.dataset.measuring;
+    const next = fitStatusFacts(avail, gap, items);
+    setLayout((prev) =>
+      prev.shrinkLead === next.shrinkLead
+      && prev.dropped.length === next.dropped.length
+      && prev.shrink.length === next.shrink.length
+      && prev.dropped.every((v, i) => v === next.dropped[i])
+      && prev.shrink.every((v, i) => v === next.shrink[i])
+        ? prev
+        : next
+    );
+  }, []);
+  useLayoutEffect(measure, [
+    measure,
+    hasFacts,
+    lead,
+    value.engineVersion,
+    value.connectionState,
+    value.sessionState,
+    value.transaction,
+    value.lastRunAt,
+    value.durationMs,
+    value.rows,
+    value.refreshing,
+    value.refreshedAt,
+  ]);
+  useEffect(() => {
+    const el = factsRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [measure]);
+  const lastRunTitle = ran ? `Last run ${new Date(value.lastRunAt!).toLocaleString()}` : undefined;
+  const refreshedTitle = refreshed ? `Refreshed ${new Date(value.refreshedAt!).toLocaleString()}` : undefined;
+  const durationTitle = knownNumber(value.durationMs) ? `${value.durationMs.toLocaleString()} ms` : undefined;
+  const rowsTitle = knownNumber(value.rows) ? `${value.rows.toLocaleString()} ${value.rows === 1 ? "row" : "rows"}` : undefined;
+  const titles: Record<string, string | undefined> = {
+    engine: value.engineVersion,
+    connection: value.connectionState,
+    session: value.sessionState,
+    transaction: value.transaction,
+    "last-run": lastRunTitle,
+    duration: durationTitle,
+    rows: rowsTitle,
+    refreshing: value.refreshing ? "Refreshing…" : undefined,
+    refreshed: refreshedTitle,
+  };
+  const droppedTitle = layout.dropped.map((key) => titles[key]).filter(Boolean).join(" · ");
+  const factClass = (key: string, base?: string) =>
+    [base, layout.dropped.includes(key) && "is-dropped", layout.shrink.includes(key) && "is-shrinkable"].filter(Boolean).join(" ") || undefined;
+  return <footer className="window-statusbar" aria-label="Workspace status" tabIndex={hasFacts ? 0 : undefined} title={droppedTitle || undefined}>
+    <div ref={factsRef} className="window-statusbar-facts" data-shrink-lead={layout.shrinkLead ? "1" : undefined}>
       {lead}
-      {value.engineVersion && <span data-status="engine" title={value.engineVersion}>{value.engineVersion}</span>}
-      {value.connectionState && <span data-status="connection" title={value.connectionState}>{value.connectionState}</span>}
-      {value.sessionState && <span data-status="session" title={value.sessionState}>{value.sessionState}</span>}
-      {value.transaction && <span data-status="transaction" title={value.transaction}>{value.transaction}</span>}
-      {ran && <span data-status="last-run" title={`Last run ${new Date(value.lastRunAt!).toLocaleString()}`}>Last run {ran}</span>}
-      {knownNumber(value.durationMs) && <span data-status="duration" title={`${value.durationMs.toLocaleString()} ms`}>{value.durationMs.toLocaleString()} ms</span>}
-      {knownNumber(value.rows) && <span data-status="rows" title={`${value.rows.toLocaleString()} ${value.rows === 1 ? "row" : "rows"}`}>{value.rows.toLocaleString()} {value.rows === 1 ? "row" : "rows"}</span>}
+      {value.engineVersion && <span className={factClass("engine")} data-status="engine" title={value.engineVersion}>{value.engineVersion}</span>}
+      {value.connectionState && <span className={factClass("connection")} data-status="connection" title={value.connectionState}>{value.connectionState}</span>}
+      {value.sessionState && <span className={factClass("session")} data-status="session" title={value.sessionState}>{value.sessionState}</span>}
+      {value.transaction && <span className={factClass("transaction")} data-status="transaction" title={value.transaction}>{value.transaction}</span>}
+      {ran && <span className={factClass("last-run")} data-status="last-run" title={lastRunTitle}>Last run {ran}</span>}
+      {durationTitle && <span className={factClass("duration")} data-status="duration" title={durationTitle}>{durationTitle}</span>}
+      {rowsTitle && <span className={factClass("rows")} data-status="rows" title={rowsTitle}>{rowsTitle}</span>}
       {/* Drawn, not announced: the view's own status line announces its read. */}
-      {value.refreshing && <span data-status="refreshing" title="Refreshing…">Refreshing…</span>}
-      {refreshed && <span className="window-statusbar-refresh" data-status="refreshed" title={`Refreshed ${new Date(value.refreshedAt!).toLocaleString()}`}>Refreshed {refreshed}</span>}
+      {value.refreshing && <span className={factClass("refreshing")} data-status="refreshing" title="Refreshing…">Refreshing…</span>}
+      {refreshed && <span className={factClass("refreshed", "window-statusbar-refresh")} data-status="refreshed" title={refreshedTitle}>Refreshed {refreshed}</span>}
     </div>
   </footer>;
 }

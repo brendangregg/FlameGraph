@@ -4536,7 +4536,40 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.window-statusbar-facts > .safety-status { flex-shrink: 0; }
+.window-statusbar-facts > .safety-status,
+.window-statusbar-facts > [data-status="engine"],
+.window-statusbar-facts > [data-status="connection"] {
+  flex-shrink: 0;
+}
+.window-statusbar-facts > [data-status="last-run"],
+.window-statusbar-facts > [data-status="refreshed"] {
+  flex-shrink: 100;
+}
+.window-statusbar-facts > .is-shrinkable,
+.window-statusbar-facts[data-shrink-lead="1"] > .safety-status {
+  flex-shrink: 1;
+}
+.window-statusbar-facts > .is-dropped {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.window-statusbar-facts[data-measuring="1"] > *,
+.window-statusbar-facts[data-measuring="1"] > .safety-status {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  flex: 0 0 auto;
+}
 .window-statusbar-refresh { margin-left: auto; }
 @media (max-width: 1200px) {
   .window-statusbar { gap: var(--space-2); }
