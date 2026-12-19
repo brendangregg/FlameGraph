@@ -31,7 +31,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chooseConnection, openConnectionPicker } from "./chrome-helpers.mjs";
-import { EDITOR, editorSelection, setEditorText } from "./editor-helpers.mjs";
+import { EDITOR, editorSelection, setEditorText, waitForEditorText } from "./editor-helpers.mjs";
 import { load, open, pause } from "./perf-harness.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -4811,6 +4811,184 @@ GUIDES.push(
   }],
 );
 // ==== slot G10 end ====
+
+// ==== slot G11 start: DuckDB plans: MariaDB plugin and AliSQL ====
+// See what DuckDB ran for a MariaDB query (guide: duckdb-plan-mariadb) and
+// Show DuckDB's plan on AliSQL (guide: duckdb-plan-alisql). The plans, the
+// profiles and the AliSQL error come from the recorded lab captures under
+// test/fixtures/duckdb (MariaDB 11.8.10 with the plugin, AliSQL 8.0.44-3);
+// the profiling statements are built by the package's own
+// duckdb_profile.build_statement, and Open as plan goes through the real
+// /api/plan/duckdb-profile parser. Only the database reads are answered from
+// memory (as duckdb-plan.mjs does); nothing reaches a server.
+const DUCK_QUERY = "SELECT kind, COUNT(*) AS n, AVG(value) AS avg_value FROM events GROUP BY kind";
+const duckFixture = (dir, file) => fs.readFile(path.join(root, "test/fixtures/duckdb", dir, file), "utf8");
+const duckStatement = (route) => execFileSync(process.env.PYTHON || "python3", ["-I", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+from myflames import duckdb_profile
+print(duckdb_profile.build_statement(sys.argv[2], 'duck_lab', sys.argv[3]), end='')
+`, root, route, DUCK_QUERY], { cwd: root }).toString();
+const duckMariadbPlan = await duckFixture("mariadb-11.8.10", "q1.analyze.json");
+// The cell run_in_duckdb returns: the lab client printed it as a hex binary
+// cell; the profile text starts at its explain_key header.
+const duckMariadbCell = Buffer.from((await duckFixture("mariadb-11.8.10", "run_in_duckdb_cell.hex.txt")).trim().replace(/^0x/, ""), "hex").toString("utf8");
+const duckAliProfile = JSON.parse(await duckFixture("alisql-8.0.44-3", "duckdb_q1.analyze.json"));
+const duckAliDetail = (await duckFixture("alisql-8.0.44-3", "q1.explain_json.all.txt")).replace(/^ERROR 7501 \(HY000\) at line \d+: /, "").split("\n")[0];
+const DUCK_ALI_ERROR = "AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which does not accept FORMAT=JSON. Use Show DuckDB's plan to see what DuckDB ran.";
+const duckSession = (engine, version) => () => session({ engine, server_version: version, database_name: "duck_lab" });
+const duckBase = (engine, version) => {
+  const make = duckSession(engine, version);
+  return {
+    "/api/live/schemas": ok({ schemas: [{ name: "duck_lab", tables: 4, system: false }, ...schemas.schemas.filter((s) => s.system)], user_tables: 4 }),
+    "/api/editor/open": (body) => ok({ status: "idle", session: { ...make(), tab_id: body.tab_id } }),
+    "/api/editor/use": (body) => ok({ status: "ok", database: body.database, session: { ...make(), tab_id: body.tab_id } }),
+    "/api/analysis/prepare-query": (body) => ok({ sql: body.query, converted: false, warning: "", problem: "" }),
+  };
+};
+const duckRows = (sql, columns, rows) => ({ ...runBase(sql), id: "run-duck",
+  statements: [{ ...statement(sql), sent: sql }],
+  results: [{ type: "rows", statement: 0, columns: columns.map((name) => ({ name, hex: false, type: null })), columns_known: true,
+    rows, row_count: rows.length, truncated: false, limit: 1000, stopped: null, label: null, server_rows: rows.length, warnings: 0, duration_ms: 12 }],
+  counts: { statements: 1, run: 1, rows: rows.length, affected_rows: 0, warnings: 0, errors: 0 } });
+// The reasons dbops.classify gives for each route's statement.
+const DUCK_REASON = {
+  "mariadb-plugin": "run_in_duckdb runs any DuckDB SQL with DuckDB's own access (including files when duckdb_allow_file_io is ON) and executes the query it is given.",
+  alisql: "dbms_duckdb.query runs any DuckDB SQL with DuckDB's own access and executes the query it is given.",
+};
+const duckConfirmation = (sql, reason) => ({ token: "duck-token", expires_in: 300, title: "Risky write",
+  text: "Connection Dev MySQL is a Development connection. myflames asks only before risky writes, and this statement is one.",
+  tone: "danger", kind: "risky", category: "server",
+  reasons: [reason],
+  warnings: [], typed_target: null, alter_preflight: null, in_transaction: false, statements: [sql], count: 1,
+  connection_type: "development", connection: { name: "Dev MySQL", host: "dev.example", port: 3306, user: "dba" } });
+
+GUIDE_MOCKS.set("duckdb-plan-mariadb", () => {
+  const statementText = duckStatement("mariadb-plugin");
+  const metadata = { route: "mariadb-plugin", tables: ["duck_lab.events"], other_tables: [] };
+  const capture = { ...CAPTURE, raw: duckMariadbPlan, query: DUCK_QUERY, mode: "analyze", engine: "mariadb", server_version: "11.8.10-MariaDB",
+    runs: [{ total_time_ms: 318.99, statistics: null, session_status_delta: {}, plan: duckMariadbPlan }],
+    measurements: { count: 1, median_ms: 318.99, min_ms: 318.99, max_ms: 318.99, stdev_ms: 0 }, duckdb: metadata };
+  return { ...duckBase("mariadb", "11.8.10-MariaDB"),
+    "/api/live/start": ok({ id: "duck-capture" }),
+    "/api/live/status": ok({ id: "duck-capture", state: "complete", progress: 1, repeat: 1, error: "", query: DUCK_QUERY, result: capture }),
+    "/api/live/duckdb-profile/prepare": ok({ available: true, reason: null, route: "mariadb-plugin", statement: statementText, tables: metadata.tables }),
+    "/api/editor/preview": ok({ status: "ready", statements: [{ index: 0, kind: "risky", action_keys: [], state: "unknown", missing: [], reason: "" }],
+      aggregate: { state: "unknown", missing: [], reason: "", warning: "" }, policy: { action: "confirm", text: "" } }),
+    "/api/editor/run": (body) => body.confirmed === true
+      ? ok({ status: "complete", session: duckSession("mariadb", "11.8.10-MariaDB")(), run: duckRows(body.sql, [body.sql.trim().replace(/^SELECT\s+/i, "")], [[duckMariadbCell]]) })
+      : ok({ status: "needs_confirmation", session: duckSession("mariadb", "11.8.10-MariaDB")(), confirmation: duckConfirmation(body.sql, DUCK_REASON["mariadb-plugin"]) }),
+  };
+});
+GUIDE_MOCKS.set("duckdb-plan-alisql", () => {
+  const statementText = duckStatement("alisql");
+  const profileText = JSON.stringify(duckAliProfile, null, 4);
+  const make = duckSession("mysql", "8.0.44-3-alisql-dev");
+  return { ...duckBase("mysql", "8.0.44-3-alisql-dev"),
+    "/api/live/duckdb-profile/prepare": ok({ available: true, reason: null, route: "alisql", statement: statementText, tables: ["duck_lab.events"] }),
+    "/api/editor/preview": ok({ status: "ready", statements: [{ index: 0, kind: "risky", action_keys: [], state: "unknown", missing: [], reason: "" }],
+      aggregate: { state: "unknown", missing: [], reason: "", warning: "" }, policy: { action: "confirm", text: "" } }),
+    "/api/editor/run": (body) => {
+      if (body.explain_format) {
+        const sql = body.sql.trim();
+        const run = { ...runBase(sql), id: "run-duck-explain", state: "error",
+          statements: [{ ...statement(sql), sent: `EXPLAIN FORMAT=TRADITIONAL ${sql}`, status: "error" }],
+          results: [{ type: "error", statement: 0, code: 7501, sqlstate: "HY000", message: DUCK_ALI_ERROR, detail: duckAliDetail, interrupted: false, position: null }],
+          counts: { statements: 1, run: 1, rows: 0, affected_rows: 0, warnings: 0, errors: 1 } };
+        run.error = run.results[0];
+        return ok({ status: "complete", session: make(), run });
+      }
+      return body.confirmed === true
+        ? ok({ status: "complete", session: make(), run: duckRows(body.sql, ["explain_key", "explain_value"], [["analyzed_plan", profileText]]) })
+        : ok({ status: "needs_confirmation", session: make(), confirmation: duckConfirmation(body.sql, DUCK_REASON.alisql) });
+    },
+  };
+});
+/** The editor on the duck_lab database holding *sql*, recording from there. */
+async function duckEditor(h, rec, sql) {
+  const { page } = h;
+  await openEditor(h);
+  await setEditorText(page, sql);
+  await page.waitForSelector("[data-action=database] option[value=duck_lab]");
+  await page.select("[data-action=database]", "duck_lab");
+  await rec.restart();
+}
+/** Review the opened profiling statement, run it, confirm, and open its plan. */
+async function duckRunAndOpen(h, rec, statementText) {
+  const { page } = h;
+  await waitForEditorText(page, statementText);
+  await page.waitForFunction(() => /Run this to profile the query inside DuckDB/.test(document.body.textContent));
+  // The opened statement is selected and the editor shows its end: scroll
+  // back so its start (SELECT run_in_duckdb( or CALL dbms_duckdb.query() shows.
+  await page.$eval(".cm-scroller", (el) => { el.scrollLeft = 0; });
+  await rec.caption("");
+  await rec.hold(3500);
+  await rec.caption("click Run selection");
+  await page.click("[data-action=run]");
+  await page.waitForSelector(".confirm-sheet.editor-confirm", { visible: true });
+  await rec.caption("");
+  await rec.hold(2800);
+  await rec.caption("click Run statement");
+  await clickButton(page, "Run statement", ".confirm-sheet ");
+  await page.waitForFunction(() => [...document.querySelectorAll(".result-toolbar button")].some((b) => b.textContent.trim() === "Open as plan"));
+  await rec.caption("");
+  await rec.hold(2500);
+  await rec.caption("click Open as plan");
+  await clickButton(page, "Open as plan", ".result-toolbar ");
+  await page.waitForSelector(".duckdb-plan-caption", { visible: true, timeout: 15000 });
+  await page.waitForFunction(() => [...document.querySelectorAll(".plan-screen svg")].map((svg) => svg.textContent).join(" ").includes("Table scan"));
+  await rec.caption("");
+  await rec.hold(2500);
+  await rec.caption("open How to read it");
+  await page.click(".duckdb-plan-caption summary");
+  await page.waitForFunction(() => /Widths are CPU time summed over DuckDB's threads/.test(document.body.textContent));
+  await rec.caption("");
+  await rec.hold(3500);
+}
+const DUCK_SOURCES = ["apps/workspace/src/DuckdbPlan.tsx", "apps/workspace/src/PlanScreen.tsx", "apps/workspace/src/QueryLab.tsx", "apps/workspace/src/ResultsPane.tsx", "myflames/duckdb_profile.py"];
+GUIDES.push(
+  ["duckdb-plan-mariadb", DUCK_SOURCES, async (h, rec) => {
+    const { page } = h;
+    await duckEditor(h, rec, DUCK_QUERY);
+    await rec.hold(1500);
+    await rec.caption("click Run analysis");
+    await page.click("[data-action=analyze]");
+    await page.waitForSelector(".confirm-sheet", { visible: true });
+    await rec.caption("");
+    await rec.hold(2200);
+    await rec.caption("click Run analysis");
+    await page.click(".confirm-sheet .sheet-buttons button.primary");
+    await page.waitForFunction(() => !document.querySelector(".confirm-sheet"));
+    await page.waitForFunction(() => [...document.querySelectorAll(".plan-pane button")]
+      .some((b) => b.textContent.trim() === "Explore" && b.getClientRects().length), { timeout: 10000 });
+    await rec.caption("");
+    await rec.hold(1800);
+    await rec.caption("click Explore");
+    await clickButton(page, "Explore", ".plan-pane ");
+    await page.waitForSelector(".duckdb-plan-notice", { visible: true, timeout: 15000 });
+    await page.waitForFunction(() => [...document.querySelectorAll(".plan-screen svg")].map((svg) => svg.textContent).join(" ").length > 0);
+    assert.match(await page.$eval(".duckdb-plan-notice", (e) => e.textContent), /duck_lab\.events/);
+    await rec.caption("");
+    await rec.hold(3500);
+    await rec.caption("click Show DuckDB's plan");
+    await clickButton(page, "Show DuckDB's plan", ".duckdb-plan-notice ");
+    await duckRunAndOpen(h, rec, duckStatement("mariadb-plugin"));
+  }],
+  ["duckdb-plan-alisql", DUCK_SOURCES, async (h, rec) => {
+    const { page } = h;
+    await duckEditor(h, rec, DUCK_QUERY);
+    await rec.hold(1500);
+    await rec.caption("click Explain");
+    await page.click("[data-action=explain]");
+    await page.waitForFunction((text) => document.querySelector(".messages")?.textContent.includes(text), { timeout: 10000 }, DUCK_ALI_ERROR);
+    await rec.caption("");
+    await rec.hold(4000);
+    await rec.caption("click Show DuckDB's plan");
+    await clickButton(page, "Show DuckDB's plan", ".messages ");
+    await duckRunAndOpen(h, rec, duckStatement("alisql"));
+  }],
+);
+// ==== slot G11 end ====
 
 // ---- driver -------------------------------------------------------------------
 // The manifest (howto-manifest.json in the output folder) records which

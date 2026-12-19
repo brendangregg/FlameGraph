@@ -5,6 +5,8 @@ Use these guides to compare execution plans, keep investigations and inspect or 
 - [Compare before and after execution plans](howto-plans.md#compare-before-and-after-execution-plans)
 - [Find the slowest operator in a plan](howto-plans.md#find-the-slowest-operator-in-a-plan)
 - [Read a VillageSQL nearest-neighbor (KNN) scan](howto-plans.md#read-a-villagesql-nearest-neighbor-knn-scan)
+- [See what DuckDB ran for a MariaDB query](howto-plans.md#see-what-duckdb-ran-for-a-mariadb-query)
+- [Show DuckDB's plan on AliSQL](howto-plans.md#show-duckdbs-plan-on-alisql)
 - [Save and reopen an investigation](howto-plans.md#save-and-reopen-an-investigation)
 - [Export a plan report with literal values hidden](howto-plans.md#export-a-plan-report-with-literal-values-hidden)
 - [Import a CSV file into a table](howto-plans.md#import-a-csv-file-into-a-table)
@@ -62,6 +64,31 @@ Use this when a VillageSQL plan uses a custom-index nearest-neighbor scan and yo
 4. Select the card to inspect its measurements, then switch **Chart view** to **Flame graph** to place the scan's time in the plan.
 
 ![Open Plans, click Import plan and choose the villagesql-nearest-products.json plan file, see the KNN SCAN card with K=10 in its label and the measured rows below it in Visual Explain, select the card to inspect its measurements, then switch Chart view to Flame graph with the KNN SCAN frame selected.](../screenshots/howto-villagesql-knn-plan.gif)
+
+## See what DuckDB ran for a MariaDB query
+
+Use this when a MariaDB query reads DuckDB tables and you want the plan DuckDB ran, not MariaDB's own row-by-row plan.
+
+1. Open **Query editor**, choose the MariaDB connection that has the DuckDB plugin, pick the database in **Database** and type the query.
+2. Click **Run analysis**, then **Run analysis** again in the confirmation.
+3. Click **Explore** in the analysis result. The plan screen shows a banner that names the DuckDB tables and says MariaDB's `EXPLAIN` is not what DuckDB runs.
+4. Click **Show DuckDB's plan** in the banner. The exact `SELECT run_in_duckdb(...)` statement opens in a new Query editor tab, selected and not run. Read it: running it executes the query inside DuckDB.
+5. Click **Run selection**, then **Run statement** in the confirmation (myflames treats this statement as risky). The connection needs `SUPER` and `duckdb_allow_run_in_duckdb` ON.
+6. Click **Open as plan** above the result. DuckDB's profile opens in **Plans** and its **How to read it** note says the widths are CPU time summed over DuckDB's threads, next to the query's wall time.
+
+![Open Query editor with the query on the duck_lab database, click Run analysis and confirm it, click Explore to see the DuckDB banner, click Show DuckDB's plan in it to open the run_in_duckdb statement in a new tab, click Run selection and then Run statement, click Open as plan on the result to see DuckDB's plan, and open How to read it.](../screenshots/howto-duckdb-plan-mariadb.gif)
+
+## Show DuckDB's plan on AliSQL
+
+Use this when **Explain** fails with AliSQL error 7501 on a query that reads DuckDB tables (AliSQL with `duckdb_mode` on) and you want DuckDB's plan.
+
+1. Open **Query editor**, choose the AliSQL connection, pick the database in **Database** and type the query.
+2. Click **Explain**. AliSQL sends the `EXPLAIN` to DuckDB, which rejects `FORMAT=JSON`, so the **Messages** tab shows error 7501 with an explanation and a **Show DuckDB's plan** button.
+3. Click **Show DuckDB's plan**. The exact `CALL dbms_duckdb.query(...)` statement opens in a new Query editor tab, selected and not run. Read it: running it executes the query inside DuckDB.
+4. Click **Run selection**, then **Run statement** in the confirmation (myflames treats this statement as risky). The connection needs `SUPER`.
+5. Click **Open as plan** above the result. DuckDB's profile opens in **Plans**, and **How to read it** explains the CPU time widths.
+
+![Open Query editor with the query on the duck_lab database, click Explain to see AliSQL error 7501 in Messages, click Show DuckDB's plan to open the CALL dbms_duckdb.query statement in a new tab, click Run selection and then Run statement, click Open as plan on the result to see DuckDB's plan, and open How to read it.](../screenshots/howto-duckdb-plan-alisql.gif)
 
 ## Save and reopen an investigation
 
