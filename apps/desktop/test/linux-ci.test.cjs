@@ -167,7 +167,7 @@ test('signing requires protected manual dispatch on master with read-only conten
   assert.equal(download.with['run-id'], undefined, 'download must belong to this run');
   const upload = sign.steps.find(item => item.uses?.startsWith('actions/upload-artifact@'));
   assert.equal(upload.uses, 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
-  assert.equal(upload.with.name, 'myflames-linux-x64-signed-unverified');
+  assert.equal(upload.with.name, 'myflames-linux-x64-signed-internal');
   assert.equal(upload.with['retention-days'], 1);
   assert.equal(upload.with['if-no-files-found'], 'error');
   assert.deepEqual(upload.with.path.split('\n').map(line => line.trim()).filter(Boolean), [
@@ -283,12 +283,25 @@ test('signing evidence is signed and verified before private key removal, with i
   assert.doesNotMatch(JSON.stringify(verify), /secrets/);
   assert.deepEqual(verify.permissions, { contents: 'read' });
   assert.equal(verify['runs-on'], 'ubuntu-22.04');
-  const checks = verify.steps.find(item => item.name === 'Verify signed release files');
-  for (const name of ['linux-signing-evidence.json.asc', '$LINUX_RELEASE_BASE-SHA256SUMS.asc',
-    '$LINUX_RELEASE_BASE.AppImage.asc', 'sha256sum --check --strict']) assert.ok(checks.run.includes(name));
+  // Each verification is its own step, so the evidence step can record each outcome.
+  const stepRun = (id) => verify.steps.find(item => item.id === id)?.run || '';
+  assert.ok(stepRun('evidence-verify').includes('linux-signing-evidence.json.asc'));
+  for (const name of ['$LINUX_RELEASE_BASE-SHA256SUMS.asc', 'sha256sum --check --strict']) assert.ok(stepRun('checksums-verify').includes(name));
+  assert.ok(stepRun('appimage-verify').includes('$LINUX_RELEASE_BASE.AppImage.asc'));
+  const checks = verify.steps.find(item => item.id === 'evidence-verify');
   assert.ok(verify.steps.indexOf(checks) < verify.steps.findIndex(item => item.id === 'deb-install'));
+  // The evidence step runs after every check, fails on any failed check, and
+  // comes before the only upload of the release artifact.
+  const verifyEvidence = verify.steps.find(item => item.id === 'verify-evidence');
+  assert.ok(verifyEvidence, 'verify-signed writes its own evidence');
+  assert.equal(verifyEvidence.if, undefined, 'evidence is written only when every earlier step passed');
+  assert.match(verifyEvidence.run, /linux-verify-signed-evidence\.json/);
+  assert.doesNotMatch(verifyEvidence.run, /file_digest/, 'ubuntu-22.04 runs Python 3.10');
+  for (const id of ['evidence-verify', 'checksums-verify', 'appimage-verify', 'deb-install', 'rpm-query']) {
+    assert.ok(verify.steps.findIndex(item => item.id === id) < verify.steps.indexOf(verifyEvidence), id);
+  }
   const verifiedDownload = verify.steps.find(item => item.uses?.startsWith('actions/download-artifact@'));
-  assert.equal(verifiedDownload.with.name, 'myflames-linux-x64-signed-unverified');
+  assert.equal(verifiedDownload.with.name, 'myflames-linux-x64-signed-internal');
   assert.equal(verifiedDownload.with['run-id'], undefined, 'download must belong to this run');
   const verifiedUpload = verify.steps.find(item => item.uses?.startsWith('actions/upload-artifact@'));
   assert.equal(verifiedUpload.uses, 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
@@ -307,7 +320,10 @@ test('signing evidence is signed and verified before private key removal, with i
     'signed-linux/linux-install-evidence.json',
     'signed-linux/linux-signing-evidence.json',
     'signed-linux/linux-signing-evidence.json.asc',
+    'signed-linux/linux-verify-signed-evidence.json',
   ]);
+  assert.ok(verify.steps.indexOf(verifyEvidence) < verify.steps.indexOf(verifiedUpload));
+  assert.equal(verifiedUpload.if, undefined, 'the release artifact uploads only after every check passed');
   assert.ok(verify.steps.indexOf(checks) < verify.steps.indexOf(verifiedUpload));
   assert.ok(verify.steps.findIndex(item => item.id === 'deb-install') < verify.steps.indexOf(verifiedUpload));
   assert.ok(verify.steps.findIndex(item => item.id === 'rpm-query') < verify.steps.indexOf(verifiedUpload));
@@ -382,7 +398,8 @@ test('rpm metadata, requirements and both recommendations gate install evidence'
   assert.match(script, /rpm -qpi/);
   assert.match(script, /rpm -qpR/);
   assert.match(script, /%\{RECOMMENDNAME\}/);
-  assert.match(script, /grep -Fx libsecret/);
+  // The desktop app keeps saved passwords in its own vault: no libsecret.
+  assert.doesNotMatch(script, /libsecret/);
   assert.match(script, /grep -Fx zenity/);
   assert.equal(step('Write install evidence').env.STEP_RPM_VERIFY, '${{ steps.rpm-verify.outcome }}');
   assert.match(step('Write install evidence').run, /"rpm_verify": status/);

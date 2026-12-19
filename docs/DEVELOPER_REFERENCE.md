@@ -1504,9 +1504,10 @@ declares three `x64` Linux targets with literal `x64` artifact names:
 `myflames-${version}-linux-x64.AppImage` (`appImage.executableArgs: []`,
 `toolsets.appimage: "1.0.3"`, static type 2 runtime with no host `libfuse2`
 dependency), `myflames-${version}-linux-x64.deb` (`deb.packageName: "myflames"`,
-`recommends`: `libsecret-tools`, `zenity`), and
+`recommends`: `zenity`; the desktop app keeps saved passwords in its own
+encrypted vault, so neither package recommends libsecret), and
 `myflames-${version}-linux-x64.rpm` (`rpm.packageName: "myflames"`, `fpm`:
-`Recommends: libsecret, zenity`, and `--directories /opt/myflames` so removing
+`Recommends: zenity`, and `--directories /opt/myflames` so removing
 the rpm also removes its folders). Both `.deb` and `.rpm` install under the
 package name `myflames`, placing the application in `/opt/myflames`, the
 launcher link at `/usr/bin/myflames`, and the desktop entry at
@@ -1707,7 +1708,7 @@ and adds an AppArmor profile only where AppArmor is enabled and
   verifies the AppImage static type 2 ELF runtime (`AI\x02`, no `INTERP` or
   `NEEDED`), checks that extracted `AppRun` and `.desktop` files contain no
   `--no-sandbox`, smoke-tests the extracted AppImage with SUID `chrome-sandbox`,
-  verifies `.rpm` metadata and `Recommends` (`libsecret`, `zenity`), and
+  verifies `.rpm` metadata and `Recommends` (`zenity`), and
   uploads all three packages, their `.sha256` files, and
   `linux-install-evidence.json` as `myflames-linux-x64`.
 - **Signing.** The Linux desktop workflow uses two release jobs, `sign` and
@@ -1752,23 +1753,31 @@ and adds an AppArmor profile only where AppArmor is enabled and
   `GNUPGHOME`; final cleanup runs even after failure. `sign` uploads those 12
   files (the three packages, their `.sha256` files, the AppImage `.asc`,
   `SHA256SUMS` and its `.asc`, the unchanged install evidence, and signing
-  evidence with its `.asc`) as `myflames-linux-x64-signed-unverified` with a
-  1-day retention period.
+  evidence with its `.asc`) as `myflames-linux-x64-signed-internal` with a
+  1-day retention period. The signing evidence also records the workflow
+  `run_id` and `run_attempt`.
 
   `verify-signed` runs after `sign` on a separate runner with no environment
-  or secrets. It downloads `myflames-linux-x64-signed-unverified`, verifies the
-  evidence, checksum-list and AppImage signatures against the committed public
-  key, and runs `sha256sum --check --strict`. It then installs the signed deb's
-  dependencies, installs and queries the deb, removes it, and queries the
-  signed rpm. Only after all checks and installs pass does it upload the same 12
-  files as `myflames-linux-x64-signed`; this job writes no evidence.
+  or secrets. It downloads `myflames-linux-x64-signed-internal` and verifies,
+  each in its own step, the evidence signature, the checksum-list signature
+  with `sha256sum --check --strict`, and the AppImage signature against the
+  committed public key. It then installs the signed deb's dependencies,
+  installs and queries the deb, removes it, and queries the signed rpm. Only
+  after all of these pass does it write `linux-verify-signed-evidence.json`
+  (job `verify-signed`, commit, `run_id`, `run_attempt`, the SHA-256 of each
+  package it checked, and a `pass` for each check), remove its keyring, and
+  upload the same 12 files plus that evidence (13 files) as
+  `myflames-linux-x64-signed`, the only artifact a release takes.
 
   `scripts/check_release_assets.py` requires these Linux files from 3.7.3,
   including prereleases and versions with build suffixes. The release
   machine needs GnuPG (`gpg` and `gpgv`). Supply downloaded files with
-  `--linux-evidence`, `--linux-signing-evidence` and
-  `--linux-signing-evidence-sig`, alongside `--commit` and the Windows
-  `--evidence`. The checker verifies the evidence signature over the exact
+  `--linux-evidence`, `--linux-signing-evidence`,
+  `--linux-signing-evidence-sig` and `--linux-verify-signed-evidence`,
+  alongside `--commit` and the Windows `--evidence`. The verify-signed evidence
+  must name job `verify-signed`, the tag commit, the same `run_id` as the
+  signed signing evidence, a `pass` for every check, and package digests equal
+  to the attached packages. The checker verifies the evidence signature over the exact
   bytes with a fresh public-only keyring (in a short `/tmp/mfg-*` homedir on
   POSIX hosts) from the committed key, without network access. It runs `gpgv`
   with `--weak-digest SHA1` and `--status-fd 1`, requires exactly one
@@ -1946,8 +1955,9 @@ are the contracts of the tools that check them.
   `scripts/check_release_assets.py X.Y.Z RELEASE_JSON --evidence
   windows-install-evidence.json --commit TAG_COMMIT` (from 3.7.3, also pass
   `--linux-evidence linux-install-evidence.json`,
-  `--linux-signing-evidence linux-signing-evidence.json` and
-  `--linux-signing-evidence-sig linux-signing-evidence.json.asc`; see the
+  `--linux-signing-evidence linux-signing-evidence.json`,
+  `--linux-signing-evidence-sig linux-signing-evidence.json.asc` and
+  `--linux-verify-signed-evidence linux-verify-signed-evidence.json`; see the
   Signing paragraph under [Linux packaging](#linux-packaging); RELEASE_JSON is the
   `gh api repos/vgrippa/myflames/releases/tags/vX.Y.Z` answer, which carries
   each asset's `digest`; for a draft, which has no tag yet, select the draft

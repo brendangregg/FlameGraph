@@ -18,7 +18,7 @@ Checks, all reported at once:
 - docs/handbook/manifest.json parses and every chapter file it lists exists
   (the website renders it);
 - README.md, docs/DESKTOP.md, ROADMAP.md and every docs/handbook/*.md name
-  only VERSION's DMG, Windows installer and update zip download files;
+  only VERSION's macOS, Windows and Linux downloads, checksums and signatures;
 - every '## ' section of docs/handbook/howto.md and docs/handbook/howto-*.md
   embeds a ../screenshots/howto-<id>.gif (except HOWTO_SECTIONS_WITHOUT_GIF),
   every embedded GIF exists in docs/screenshots and has an entry in
@@ -44,7 +44,9 @@ ROOT = HERE.parent
 README_SCREENSHOTS = ("home.png", "plan-visual-explain.png", "query-editor.png", "server-health.png")
 DOWNLOAD_RE = re.compile(
     r"\bmyflames-(?P<version>[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)-"
-    r"(?:macos-arm64\.(?:dmg|zip)|windows-x64-setup\.exe)(?![0-9A-Za-z_-])")
+    r"(?:macos-arm64\.(?:dmg|zip)|windows-x64-setup\.exe|"
+    r"linux-x64\.(?:deb|rpm)(?:\.sha256)?|linux-x64\.AppImage(?:\.sha256|\.asc)?|"
+    r"linux-x64-SHA256SUMS(?:\.asc)?)(?![0-9A-Za-z_-])")
 
 
 def _read(path):
