@@ -155,6 +155,7 @@ try {
   await analyze();
   prepareDelay = 600;
   const anchor = '.duckdb-plan-notice button';
+  const beforeBusy = calls('live/duckdb-profile/prepare').length;
   await page.focus(anchor);
   await page.keyboard.press('Enter');
   await page.waitForSelector(`${anchor}[aria-busy=true]`);
@@ -163,7 +164,7 @@ try {
   await page.waitForSelector('.why-disabled:popover-open');
   assert.match(await h.text('.why-disabled:popover-open'), /Use an account with SUPER/);
   assert.equal(await page.$eval(anchor, el => el.getAttribute('popovertarget')), await page.$eval('.why-disabled:popover-open', el => el.id));
-  assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount + 1, 'busy click does not prepare again');
+  assert.equal(calls('live/duckdb-profile/prepare').length, beforeBusy + 1, 'busy click does not prepare again');
   await page.keyboard.press('Escape');
   prepareDelay = 0;
 
