@@ -6846,6 +6846,14 @@ def _redact_secret_call_values(text):
     return ''.join(parts) + text[kept:]
 
 
+_ESCAPED_CONTROLS = (
+    (("\0", "\\0"), ("\n", "\\n"), ("\r", "\\r"), ("\x1a", "\\Z")),
+    (("\0", "\\u0000"), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t"), ("\x1a", "\\u001a")),
+    (("\0", "\\x00"), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t"), ("\x1a", "\\x1a")),
+    (("\0", "\\0"), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")),
+)
+
+
 def secret_variants(password):
     """Literal spellings of a known password, including SQL and newline forms.
 
@@ -6863,13 +6871,17 @@ def secret_variants(password):
                          form.replace("\\", "\\\\").replace('"', '\\"'),
                          form.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"')))
         if any(char in form for char in "\0\n\r\t\x1a"):
-            # Escaped control characters: the client's escape set
+            # Escaped control characters, each convention with every quote
+            # choice (none, \', \", both): the client's escape set
             # (mysql-server mysys/escape_string.cc escape_string_for_mysql:
-            # NUL, LF, CR, backslash, both quotes, Ctrl-Z as \Z) and the
-            # C-style spelling host diagnostics print (\0, \n, \r, \t).
-            escaped = form.replace("\\", "\\\\").replace("\0", "\\0").replace("\n", "\\n").replace("\r", "\\r")
-            variants.update((escaped.replace("\x1a", "\\Z").replace("'", "\\'").replace('"', '\\"'),
-                             escaped.replace("\t", "\\t")))
+            # NUL, LF, CR, Ctrl-Z as \Z; TAB stays raw), JSON, Python repr and
+            # C-style, as host diagnostics print them.
+            for table in _ESCAPED_CONTROLS:
+                escaped = form.replace("\\", "\\\\")
+                for char, spelled in table:
+                    escaped = escaped.replace(char, spelled)
+                single = escaped.replace("'", "\\'")
+                variants.update((escaped, single, escaped.replace('"', '\\"'), single.replace('"', '\\"')))
     return variants
 
 

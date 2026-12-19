@@ -2,6 +2,7 @@
 facts and one-pass redaction (findings 1, 3, 4, 6 and 7), the RR7 re-review
 of that fix (findings 1 to 4) and the RR8 re-review of the RR7 fix
 (findings 1 to 3)."""
+import json
 import tracemalloc
 import unittest
 from unittest import mock
@@ -279,6 +280,52 @@ class RR8EscapedControlRecordingTests(TraceHarness):
             for text in _strings(blob):
                 self.assertNotIn('Rr8Head', text)
                 self.assertNotIn('Rr8Tail', text)
+
+
+_RR9_SECRETS = ('Rr9"Head\tRr9Tail', "Rr9'Head\tRr9Tail", 'Rr9\'Head"Mid\nRr9Tail',
+                'Rr9Head\x00Mid\x1aRr9Tail', 'Rr9\'Head\r\nRr9Tail')
+
+
+def _rr9_spellings(secret):
+    """How host diagnostics print a secret: JSON, Python repr and the client's escape."""
+    client = secret.replace('\\', '\\\\')
+    for char, spelled in (('\0', '\\0'), ('\n', '\\n'), ('\r', '\\r'), ('\x1a', '\\Z'),
+                          ("'", "\\'"), ('"', '\\"')):
+        client = client.replace(char, spelled)
+    return {json.dumps(secret)[1:-1], repr(secret)[1:-1], client}
+
+
+class RR9EscapedSpellingTests(unittest.TestCase):
+    def test_quote_and_control_escapes_in_every_convention(self):
+        for secret in _RR9_SECRETS:
+            for spelled in _rr9_spellings(secret):
+                with self.subTest(secret=secret, spelled=spelled):
+                    for out in (dbops.redact('warn %s end' % spelled, secret),
+                                remote_actions._redact_text('warn %s end' % spelled, secret),
+                                remote_service._safe('warn %s end' % spelled, secret)):
+                        self.assertEqual(out, 'warn [redacted] end')
+
+
+class RR9EscapedSpellingRecordingTests(TraceHarness):
+    _configure = test_redaction_rr5.RedactionRR5EndToEndTests._configure
+    _run_real = test_redaction_rr5.RedactionRR5EndToEndTests._run_real
+
+    def test_json_spelling_of_quote_and_tab_is_hidden_in_notes_saved_files_and_audit(self):
+        secret = 'Rr9"Head\tRr9Tail'
+        spelled = json.dumps(secret)[1:-1]
+        self._configure('ssh-rr9-secret', secret)
+        raw = (_stack_map(('104,mysqld,\n\t0x10 work (/app/bin)\n,', 3))
+               + '\nWARNING: value %s was quoted\n' % spelled)
+        done = self._run_real(_galera_style_result(raw, 'ssh-rr9-secret', outcome='ok'))
+        self.assertEqual(done['state'], 'done', done)
+        saved = remote_trace.save({'recording_id': done['recording_id']}, self.workspace)
+        failed = self._run_real(_galera_style_result(
+            'ERROR: failed %s\n' % spelled, 'ssh-rr9-secret', outcome='error', exit_code=1,
+            reason='The host command exited with status 1.'))
+        self.assertEqual(failed['state'], 'failed', failed)
+        for blob in (done, saved, failed, self.store.audit_records()):
+            for text in _strings(blob):
+                self.assertNotIn('Rr9', text)
 
 
 if __name__ == '__main__':
