@@ -813,7 +813,11 @@ def _memory_budget(server, raw):
         value = _nonnegative(variables.get(name))
         if value is None:
             missing.append(name)
-        numbers.append(_evidence(name, value, True))
+        if name == "duckdb_memory_limit" and value == 0:
+            # Zero selects DuckDB's automatic limit, not zero bytes.
+            numbers.append(_number_item(name, "0 (automatic)", 0))
+        else:
+            numbers.append(_evidence(name, value, True))
         return value or 0
 
     global_bytes = sum(read(n) for n in global_names)

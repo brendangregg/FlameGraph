@@ -1598,6 +1598,9 @@ class TestAdditionalCheckFamilies(ReportShape):
                 self.assertEqual(result['value'], 'partial budget')
                 self.assertIn('duckdb_memory_limit is 0 (automatic limit is unknown)', result['why'])
                 self.assertEqual(result['status'], 'unknown')
+                # Zero selects an automatic limit: never shown as "0 B" of memory.
+                limit = [n for n in result['numbers'] if n['label'] == 'duckdb_memory_limit']
+                self.assertEqual([(n['text'], n['value']) for n in limit], [('0 (automatic)', 0)])
 
     def test_gate_duckdb_status_without_limit_is_incomplete(self):
         _, variables, raw = self.memory('mariadb114')
