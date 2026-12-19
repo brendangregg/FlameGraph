@@ -4835,7 +4835,7 @@ const duckMariadbPlan = await duckFixture("mariadb-11.8.10", "q1.analyze.json");
 const duckMariadbCell = Buffer.from((await duckFixture("mariadb-11.8.10", "run_in_duckdb_cell.hex.txt")).trim().replace(/^0x/, ""), "hex").toString("utf8");
 const duckAliProfile = JSON.parse(await duckFixture("alisql-8.0.44-3", "duckdb_q1.analyze.json"));
 const duckAliDetail = (await duckFixture("alisql-8.0.44-3", "q1.explain_json.all.txt")).replace(/^ERROR 7501 \(HY000\) at line \d+: /, "").split("\n")[0];
-const DUCK_ALI_ERROR = "AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which does not accept FORMAT=JSON. Use Show DuckDB's plan to see what DuckDB ran.";
+const DUCK_ALI_ERROR = "AliSQL sends EXPLAIN of DuckDB tables to DuckDB, which accepts no FORMAT option. Use Show DuckDB's plan to see what DuckDB ran.";
 const duckSession = (engine, version) => () => session({ engine, server_version: version, database_name: "duck_lab" });
 const duckBase = (engine, version) => {
   const make = duckSession(engine, version);
@@ -4892,8 +4892,8 @@ GUIDE_MOCKS.set("duckdb-plan-alisql", () => {
       if (body.explain_format) {
         const sql = body.sql.trim();
         const run = { ...runBase(sql), id: "run-duck-explain", state: "error",
-          statements: [{ ...statement(sql), sent: `EXPLAIN FORMAT=TRADITIONAL ${sql}`, status: "error" }],
-          results: [{ type: "error", statement: 0, code: 7501, sqlstate: "HY000", message: DUCK_ALI_ERROR, detail: duckAliDetail, interrupted: false, position: null }],
+          statements: [{ ...statement(sql), sent: `EXPLAIN FORMAT=${{ table: "TRADITIONAL", tree: "TREE", json: "JSON" }[body.explain_format]} ${sql}`, status: "error" }],
+          results: [{ type: "error", statement: 0, code: 7501, sqlstate: "HY000", message: DUCK_ALI_ERROR, ...(body.explain_format === "json" ? { detail: duckAliDetail } : {}), interrupted: false, position: null }],
           counts: { statements: 1, run: 1, rows: 0, affected_rows: 0, warnings: 0, errors: 1 } };
         run.error = run.results[0];
         return ok({ status: "complete", session: make(), run });
