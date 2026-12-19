@@ -1134,16 +1134,17 @@ class TestPrivateFoldersSecurity(IsolatedHome):
         machine_dir = self.home / '.local' / 'share' / 'myflames-desktop'
         runtime_dir = machine_dir / 'runtime'
         temp_dir = runtime_dir / 'temp-1234'
-        colon_dir = self.home / 'dir:with:colon' / 'myflames-desktop'
-        for folder in (data_dir, machine_dir, runtime_dir, temp_dir, colon_dir):
+        # A colon is a valid POSIX folder name character (and the JSON list must
+        # not split on it); Windows refuses it in names, so it is POSIX only.
+        colon_dirs = [] if os.name == 'nt' else [self.home / 'dir:with:colon' / 'myflames-desktop']
+        for folder in [data_dir, machine_dir, runtime_dir, temp_dir] + colon_dirs:
             folder.mkdir(parents=True, exist_ok=True)
-        roots = [
-            str(data_dir), str(machine_dir), str(temp_dir), str(colon_dir),
+        roots = [str(data_dir), str(machine_dir), str(temp_dir)] + [str(d) for d in colon_dirs] + [
             '', 'relative/path', '/', str(self.home / 'a' / '..' / 'b'), '/bad\x00path',
         ]
         with mock.patch.dict(os.environ, {'MYFLAMES_PRIVATE_DIRS': json.dumps(roots)}):
             listed = secret_store.private_folders()
-            for expected in (data_dir, machine_dir, temp_dir, colon_dir):
+            for expected in [data_dir, machine_dir, temp_dir] + colon_dirs:
                 self.assertIn(os.path.realpath(str(expected)), listed)
             self.assertNotIn('/', listed)
             self.assertNotIn(os.path.realpath(str(self.home / 'b')), listed)
@@ -1151,13 +1152,12 @@ class TestPrivateFoldersSecurity(IsolatedHome):
             downloads = self.home / 'Downloads'
             downloads.mkdir(exist_ok=True)
             secret_store.check_public_path(downloads / 'export.sql')
-            for target in (
+            for target in [
                 data_dir / 'chromium' / 'Cookies',
                 machine_dir / 'updates' / 'staged-update.json',
                 machine_dir / 'tools' / 'mysqlsh',
                 temp_dir / 'myflames-opt.cnf',
-                colon_dir / 'file',
-            ):
+            ] + [d / 'file' for d in colon_dirs]:
                 with self.subTest(target=str(target)):
                     with self.assertRaisesRegex(ValueError, 'private to myflames'):
                         secret_store.check_public_path(target)
