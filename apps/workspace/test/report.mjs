@@ -581,6 +581,14 @@ try {
     assert.ok(row.apart, "the status and the title are apart");
     assert.ok(row.flush, "a section finding row starts at the list's edge (no list indent)");
   }
+  // The findings block spans every column of the inspector's grid, not one of two.
+  const span = await page.$eval(".view-inspector .inspector-block:has(> .report-section-findings)", (b) => {
+    const grid = b.parentElement;
+    const cs = getComputedStyle(grid);
+    const inner = grid.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return { columns: cs.display === "grid" ? cs.gridTemplateColumns.split(" ").length : 1, full: Math.abs(b.getBoundingClientRect().width - inner) < 1 };
+  });
+  assert.ok(span.full, `the findings block spans the inspector's full width (${span.columns} column(s))`);
   // Enter on a finding there: the inspector shows it, and focus moves to its title (not lost to the page).
   await page.focus('.view-inspector li[data-finding="indexes.full_scans"] button');
   await page.keyboard.press("Enter");
