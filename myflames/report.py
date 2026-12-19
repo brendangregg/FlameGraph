@@ -545,6 +545,21 @@ def _age_text(taken_at, now=None):
     return "less than a minute"
 
 
+def _host_numbers(diagnostic):
+    """A Host diagnostic's numbers as report numbers. Saved recordings are
+    read back from disk, so an entry without a label or text is skipped or
+    shown as "?" instead of failing the whole report."""
+    out = []
+    for n in diagnostic.get("numbers") or []:
+        if not isinstance(n, dict):
+            continue
+        label = n.get("label") or n.get("key")
+        if not label:
+            continue
+        out.append(_num(str(label), n.get("text"), n.get("value"), n.get("unit")))
+    return out
+
+
 def _host_findings(host):
     """Project the already collected Host family and saved recordings."""
     if host is None:
@@ -560,10 +575,13 @@ def _host_findings(host):
     family = host.get("family") or {}
     for diagnostic in family.get("diagnostics") or []:
         key = diagnostic.get("key") or "host"
+        rec = diagnostic.get("recommendation") or {}
         findings.append(_finding("host." + str(key), "host", diagnostic.get("status"),
                                  diagnostic.get("title") or str(key), diagnostic.get("headline", ""),
                                  diagnostic.get("verdict", ""), diagnostic.get("why", ""),
-                                 rule=diagnostic.get("rule"), numbers=diagnostic.get("numbers", ()),
+                                 rule=diagnostic.get("rule"), caveat=rec.get("caveat"),
+                                 action={"text": dbops.redact(rec["text"])} if rec.get("text") else None,
+                                 numbers=_host_numbers(diagnostic),
                                  settings=diagnostic.get("settings", ()),
                                  links=(_view_link("host"),),
                                  source={"kind": "diagnostic", "view": "host", "key": key}))
@@ -574,11 +592,13 @@ def _host_findings(host):
         result = recording.get("result") or {}
         for diag_index, diagnostic in enumerate(result.get("diagnostics") or []):
             key = diagnostic.get("key") or str(diag_index)
+            rec = diagnostic.get("recommendation") or {}
             findings.append(_finding("host.recording.%d.%s" % (index, key), "host",
                                      diagnostic.get("status"), "%s: %s" % (label, diagnostic.get("title") or key),
                                      diagnostic.get("headline", ""), diagnostic.get("verdict", ""),
-                                     diagnostic.get("why", ""), rule=diagnostic.get("rule"),
-                                     numbers=diagnostic.get("numbers", ()), settings=diagnostic.get("settings", ()),
+                                     diagnostic.get("why", ""), rule=diagnostic.get("rule"), caveat=rec.get("caveat"),
+                                     action={"text": dbops.redact(rec["text"])} if rec.get("text") else None,
+                                     numbers=_host_numbers(diagnostic), settings=diagnostic.get("settings", ()),
                                      links=(_view_link("recordings", label="Open Recordings"),),
                                      source={"kind": "diagnostic", "view": "recordings", "key": key}))
     return findings
@@ -1645,6 +1665,12 @@ def format_digest(report):
             line += " | %s" % numbers
         if f.get("rule") and f["status"] in ("problem", "watch"):
             line += " | rule: %s" % f["rule"]
+        if f.get("family") == "host":
+            action = f.get("action") or {}
+            if action.get("text"):
+                line += " | suggestion: " + action["text"]
+            if f.get("caveat"):
+                line += " | caveat: " + f["caveat"]
         out.append(" ".join(line.split()))
     out.append("ok: %d; info: %d (not listed)" % (s["ok"], s["info"]))
     a = report.get("attribution") or {}

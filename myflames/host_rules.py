@@ -28,6 +28,8 @@ SQL_VARIABLES = (
     "version",
     "version_comment",
     "villagesql_server_version",
+    "duckdb_mode",
+    "duckdb_memory_limit",
     "innodb_buffer_pool_size",
     "innodb_log_buffer_size",
     "innodb_log_file_mmap",
@@ -2384,6 +2386,17 @@ def _check_memory_budget_vs_host(host, sql):
     ]
     if engine == "mariadb":
         setting_names += ["query_cache_size", "aria_pagecache_buffer_size"]
+    # MariaDB exposes the variable when the plugin is loaded; AliSQL also
+    # exposes it with the engine disabled (ha_duckdb.cc:1524-1528,1650;
+    # AliSQL sql/sys_vars_ext.cc:46-57).
+    flavor = product_identity(version, variables.get("version_comment"),
+                              variables.get("villagesql_server_version"))["flavor"]
+    duckdb_active = ((engine == "mariadb" and ("duckdb_memory_limit" in variables or
+                      any(str(k).lower().startswith("duckdb_") for k in status_map))) or
+                     (flavor == "alisql" and str(variables.get("duckdb_mode") or "").strip().upper() == "ON"))
+    if duckdb_active:
+        setting_names.append("duckdb_memory_limit")
+        sources += ("duckdb_memory_limit",)
     settings = [_sql_setting(variables, n, engine, version) for n in setting_names]
 
     # Effective cgroup memory ceiling: tightest of memory.max and memory.high.
@@ -2454,6 +2467,17 @@ def _check_memory_budget_vs_host(host, sql):
         if qc:
             global_bytes += qc
 
+    duckdb_limit = None
+    if duckdb_active:
+        duckdb_limit = _read_nonneg("duckdb_memory_limit")
+        if duckdb_limit == 0:
+            # Zero selects an automatic limit, not zero usage: MariaDB
+            # ha_duckdb.cc:1524-1528 and runtime/duckdb_config.cc:84-94;
+            # AliSQL sql/sys_vars_ext.cc:53-57.
+            missing.append("duckdb_memory_limit (automatic limit is unknown)")
+        elif duckdb_limit is not None:
+            global_bytes += duckdb_limit
+
     session_names = ("sort_buffer_size", "join_buffer_size", "read_buffer_size", "read_rnd_buffer_size", "thread_stack")
     session_bytes = 0
     for name in session_names:
@@ -2503,7 +2527,7 @@ def _check_memory_budget_vs_host(host, sql):
     numbers = [
         health._number_item("ceiling_bytes", "Effective memory ceiling (%s)" % ceil_desc, ceiling, "B"),
         health._number_item("buffer_pool_bytes", "innodb_buffer_pool_size", bp, "B") if bp is not None else None,
-        health._number_item("global_bytes", "Configured global buffers", global_bytes, "B"),
+        health._number_item("global_bytes", "Configured global buffers and DuckDB limit" if duckdb_active else "Configured global buffers", global_bytes, "B"),
         health._number_item("session_bytes", "Per-connection sizing estimate", session_bytes, "B", estimate=True),
         health._number_item("max_connections", "max_connections", max_conn, "") if max_conn is not None else None,
         health._number_item(
@@ -2514,6 +2538,9 @@ def _check_memory_budget_vs_host(host, sql):
             estimate=True,
         ) if budget_max is not None else None,
     ]
+    if duckdb_active and duckdb_limit is not None:
+        numbers.append(health._number_item("duckdb_memory_limit", "duckdb_memory_limit (configured limit)",
+                                           duckdb_limit, "B", text="0 (automatic)" if duckdb_limit == 0 else None))
     if connected is not None:
         numbers.append(
             health._number_item(
@@ -2554,15 +2581,18 @@ def _check_memory_budget_vs_host(host, sql):
         if unreadable:
             cg_unknown_note += " " + unreadable
 
-    # Global buffers alone exceeding the known ceiling is a warning, not an OOM prediction.
+    # Configured sizing inputs exceeding the known ceiling are a warning, not an OOM prediction.
+    global_label = "global buffers and DuckDB limit" if duckdb_active else "global buffers"
     if bp is not None and global_bytes > ceiling:
         pct = (100.0 * global_bytes / ceiling) if ceiling > 0 else 100.0
         return _diag_from_rule(
             key,
             "watch",
-            "Global-buffer sizing estimate %s > %s" % (_bytes_text(global_bytes), _bytes_text(ceiling)),
-            "Configured global buffers alone (%s, %.0f%% of %s %s) exceed the memory ceiling; this sizing estimate "
+            "%s sizing estimate %s > %s" % ("Global buffers and DuckDB limit" if duckdb_active else "Global-buffer",
+                                           _bytes_text(global_bytes), _bytes_text(ceiling)),
+            "Configured %s (%s, %.0f%% of %s %s) exceed the memory ceiling; this sizing estimate "
             "does not establish that the server will run out of memory%s.%s" % (
+                global_label,
                 _bytes_text(global_bytes),
                 pct,
                 ceiling_label,
@@ -2575,7 +2605,8 @@ def _check_memory_budget_vs_host(host, sql):
             numbers=numbers,
             settings=settings,
             recommendation={
-                "text": "Lower innodb_buffer_pool_size (or the other global buffers) or raise %s." % ceiling_label,
+                "text": ("Review %s or raise %s." % (global_label, ceiling_label) if duckdb_active else
+                         "Lower innodb_buffer_pool_size (or the other global buffers) or raise %s." % ceiling_label),
                 "caveat": "The buffer pool fills as data is read, so a warm server can reach this size; shrinking "
                           "it can increase disk reads.",
             },
@@ -2583,7 +2614,7 @@ def _check_memory_budget_vs_host(host, sql):
         )
 
     if missing or budget_max is None:
-        verdict = "Memory budget cannot be fully computed; missing SQL variables: %s.%s" % (
+        verdict = "Memory budget cannot be fully computed; missing or unresolved SQL inputs: %s.%s" % (
             ", ".join(missing),
             cg_unknown_note,
         )
@@ -2594,7 +2625,7 @@ def _check_memory_budget_vs_host(host, sql):
             "Unknown (partial %s)" % _bytes_text(global_bytes),
             verdict,
             RULES[key]["why"] + " " + RULES[key]["caveat"],
-            "Not judged: missing SQL variables (%s)." % ", ".join(missing),
+            "Not judged: missing or unresolved SQL inputs (%s)." % ", ".join(missing),
             numbers=numbers,
             settings=settings,
             sources=sources,
@@ -2606,11 +2637,12 @@ def _check_memory_budget_vs_host(host, sql):
         headline = "%s sizing estimate (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))
         verdict = (
             "Sizing estimate at max_connections (%s, %.0f%% of %s %s) exceeds the limit; "
-            "configured global buffers alone (%s) fit.%s" % (
+            "configured %s (%s) fit.%s" % (
                 _bytes_text(budget_max),
                 pct_max,
                 ceiling_label,
                 _bytes_text(ceiling),
+                global_label,
                 _bytes_text(global_bytes),
                 cg_unknown_note,
             )
@@ -2627,12 +2659,13 @@ def _check_memory_budget_vs_host(host, sql):
             ceiling_label,
         )
         verdict = (
-            "Sizing estimate at max_connections is %s (%.0f%% of %s %s; global buffers %s), but the effective "
+            "Sizing estimate at max_connections is %s (%.0f%% of %s %s; %s %s), but the effective "
             "cgroup memory limit could not be read and could be lower.%s" % (
                 _bytes_text(budget_max),
                 pct_max,
                 ceiling_label,
                 _bytes_text(ceiling),
+                global_label,
                 _bytes_text(global_bytes),
                 cg_unknown_note,
             )
@@ -2656,11 +2689,12 @@ def _check_memory_budget_vs_host(host, sql):
         headline = "%s sizing estimate (%.0f%% of %s)" % (_bytes_text(budget_max), pct_max, _bytes_text(ceiling))
         verdict = (
             "Sizing estimate at max_connections (%s, %.0f%% of %s %s) is below the ceiling "
-            "(global buffers %s)." % (
+            "(%s %s)." % (
                 _bytes_text(budget_max),
                 pct_max,
                 ceiling_label,
                 _bytes_text(ceiling),
+                global_label,
                 _bytes_text(global_bytes),
             )
         )

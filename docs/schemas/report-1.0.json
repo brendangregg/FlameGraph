@@ -26,7 +26,7 @@
     "schema_version": {"const": "report-1.0"},
     "myflames_version": {"type": "string"},
     "engine": {"type": "string", "enum": ["mysql", "mariadb"]},
-    "flavor": {"type": "string", "enum": ["mysql", "percona", "villagesql", "mariadb"], "description": "Product family. Percona Server and Percona XtraDB Cluster are MySQL builds: engine mysql, flavor percona."},
+    "flavor": {"type": "string", "enum": ["mysql", "percona", "villagesql", "alisql", "mariadb"], "description": "Product family. Percona Server and Percona XtraDB Cluster are MySQL builds: engine mysql, flavor percona."},
     "server_base": {"enum": ["mysql", "percona", null]},
     "server_product": {"type": "string", "description": "The name the server is shown with: MySQL, Percona Server, Percona XtraDB Cluster or MariaDB."},
     "server_version": {"type": ["string", "null"]},
@@ -47,7 +47,7 @@
           "required": ["engine", "version", "version_comment", "uptime_s", "performance_schema"],
           "properties": {
             "engine": {"type": "string", "enum": ["mysql", "mariadb"]},
-            "flavor": {"type": "string", "enum": ["mysql", "percona", "villagesql", "mariadb"], "description": "Product family. Percona Server and Percona XtraDB Cluster are MySQL builds: engine mysql, flavor percona."},
+            "flavor": {"type": "string", "enum": ["mysql", "percona", "villagesql", "alisql", "mariadb"], "description": "Product family. Percona Server and Percona XtraDB Cluster are MySQL builds: engine mysql, flavor percona."},
             "server_base": {"enum": ["mysql", "percona", null]},
             "product": {"type": "string", "description": "MySQL, Percona Server, Percona XtraDB Cluster or MariaDB."},
             "version": {"type": ["string", "null"]},
@@ -203,7 +203,8 @@
         "innodb",
         "replication",
         "security",
-        "observability"
+        "observability",
+        "host"
       ]
     },
     "view_key": {
@@ -218,7 +219,8 @@
         "instruments",
         "checks",
         "tables",
-        "indexes"
+        "indexes",
+        "host"
       ]
     },
     "view": {
@@ -299,8 +301,8 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^[a-z_]+\\.[a-z_]+$",
-          "description": "<view>.<key>, stable across runs."
+          "pattern": "^(?:[a-z_]+\\.[a-z_]+|host\\.recording\\.[0-9]+\\.[a-z_]+)$",
+          "description": "<view>.<key>, or host.recording.<index>.<key> for a saved recording."
         },
         "family": {"$ref": "#/$defs/family"},
         "status": {"$ref": "#/$defs/status"},

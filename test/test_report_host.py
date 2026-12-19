@@ -1,10 +1,14 @@
 """Host-family projections in the Full analysis report."""
 import datetime
+import json
+from pathlib import Path
 import unittest
 from unittest import mock
 
 from _perf_replay import PASSWORD, FakeTime, replay as raw_replay
-from myflames import report
+from myflames import report, health
+from myflames.perf_common import Server
+from test_chart_data import validate
 
 
 def _epoch(text):
@@ -38,6 +42,43 @@ class TestHostReport(unittest.TestCase):
         self.assertEqual(finding["numbers"], DIAGNOSTIC["numbers"])
         self.assertEqual(finding["settings"], DIAGNOSTIC["settings"])
         self.assertEqual(finding["links"][0]["view"], "host")
+
+    def test_schema_generated_reports(self):
+        schema = json.loads((Path(__file__).resolve().parent.parent / "docs/schemas/report-1.0.json").read_text())
+        server = Server({"version": "8.0.44-alisql-3", "performance_schema": "ON"}, {})
+        ali = report.compose_report(server, {}, _report(None)["attribution"])
+        self.assertEqual(ali["flavor"], "alisql")
+        real_number = health._number_item("available", "Available", 123, "B", estimate=True)
+        diagnostic = dict(DIAGNOSTIC, numbers=[real_number])
+        for result in (ali, _report({"family": {"diagnostics": [diagnostic]}}),
+                       _report({"state": "no_session"}),
+                       _report({"family": {"diagnostics": []}, "recordings": [{"result": {"diagnostics": [diagnostic]}}]})):
+            validate(json.loads(report.export(result, "json")), schema)
+
+    def test_malformed_saved_numbers_do_not_break_the_report(self):
+        # Saved recordings are read back from disk: a number without a label
+        # or text, or one that is not an object, must not fail the report.
+        diagnostic = dict(DIAGNOSTIC, numbers=[{"value": 1}, "x", {"key": "k", "value": 2}])
+        findings = report._host_findings({"family": {"diagnostics": []},
+                                          "recordings": [{"result": {"diagnostics": [diagnostic]}}]})
+        self.assertEqual(findings[0]["numbers"], [{"label": "k", "text": "?", "value": 2}])
+
+    def test_recommendation_in_every_export_and_redacted(self):
+        diagnostic = dict(DIAGNOSTIC, recommendation={"text": "Inspect memory pressure",
+                                                       "caveat": "Check the observation window"})
+        result = _report({"family": {"diagnostics": [diagnostic]}})
+        finding = next(f for f in result["findings"] if f["id"] == "host.memory_pressure")
+        self.assertEqual(finding["action"], {"text": "Inspect memory pressure"})
+        self.assertEqual(finding["caveat"], "Check the observation window")
+        for fmt in ("text", "markdown", "html", "digest", "json"):
+            with self.subTest(fmt=fmt):
+                output = report.export(result, fmt)
+                self.assertIn("Inspect memory pressure", output)
+                self.assertIn("Check the observation window", output)
+        sensitive = dict(DIAGNOSTIC, recommendation={"text": "SET PASSWORD = 'hostsecret'",
+                                                     "caveat": "SET PASSWORD = 'hostsecret'"})
+        finding = report._host_findings({"family": {"diagnostics": [sensitive]}})[0]
+        self.assertNotIn("hostsecret", json.dumps(finding))
 
     def test_a_host_reader_is_called_once_after_the_views(self):
         family = {"family": "host", "status": "watch", "diagnostics": [DIAGNOSTIC], "metrics": []}

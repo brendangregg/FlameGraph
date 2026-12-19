@@ -812,6 +812,30 @@ class HostRulesContractTests(unittest.TestCase):
         self.assertEqual(d_unk["status"], "unknown")
         self.assertIn("permission", d_unk["verdict"])
 
+    def test_duckdb_memory_budget(self):
+        sql = make_mariadb_sql()
+        baseline = by_key(host_rules.cross_checks(BASE_HOST, sql))["memory_budget_vs_host"]
+        self.assertEqual(baseline["status"], "ok")
+        sql["variables"]["duckdb_memory_limit"] = str(64 * (1 << 30))
+        large = by_key(host_rules.cross_checks(BASE_HOST, sql))["memory_budget_vs_host"]
+        self.assertEqual(large["status"], "watch")
+        self.assertIn("duckdb_memory_limit", str(large))
+        self.assertTrue(any(n.get("key") == "duckdb_memory_limit" and n["value"] == 64 * (1 << 30)
+                            for n in large["numbers"]))
+        sql["variables"]["duckdb_memory_limit"] = "0"
+        auto = by_key(host_rules.cross_checks(BASE_HOST, sql))["memory_budget_vs_host"]
+        self.assertEqual(auto["status"], "unknown")
+        self.assertIn("duckdb_memory_limit", auto["verdict"])
+        self.assertIn("automatic", auto["verdict"])
+        ali = make_mysql_sql()
+        ali["variables"].update(version="8.0.44-alisql-3", duckdb_mode="ON", duckdb_memory_limit=str(64 * (1 << 30)))
+        self.assertEqual(by_key(host_rules.cross_checks(BASE_HOST, ali))["memory_budget_vs_host"]["status"], "watch")
+        ali["variables"]["duckdb_mode"] = "NONE"
+        self.assertEqual(by_key(host_rules.cross_checks(BASE_HOST, ali))["memory_budget_vs_host"]["status"], "ok")
+        ali["variables"]["duckdb_mode"] = "ON"
+        del ali["variables"]["duckdb_memory_limit"]
+        self.assertEqual(by_key(host_rules.cross_checks(BASE_HOST, ali))["memory_budget_vs_host"]["status"], "unknown")
+
     def test_rule_open_files_limit_vs_os(self):
         sql = make_mysql_sql()
         d_ok = by_key(host_rules.cross_checks(BASE_HOST, sql))["open_files_limit_vs_os"]
