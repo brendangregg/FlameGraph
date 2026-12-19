@@ -17,13 +17,13 @@ The shell remembers theme, sidebar width, Server navigation and Health auto-refr
 The workspace ships as the macOS desktop app: an Apple Silicon
 `.app` that bundles Python and opens directly from Finder, signed with a
 Developer ID, notarized by Apple and attached to the GitHub release as
-`myflames-3.7.2-macos-arm64.dmg`. Windows x64 ships in the
+`myflames-3.8.0-macos-arm64.dmg`. Windows x64 ships in the
 [Microsoft Store](https://apps.microsoft.com/detail/9NS0NZGL63LF) (Store ID
 `9NS0NZGL63LF`, signed by Microsoft and updated by the Store), and an unsigned
-Windows x64 installer (`myflames-3.7.2-windows-x64-setup.exe`) ships beside
+Windows x64 installer (`myflames-3.8.0-windows-x64-setup.exe`) ships beside
 it on GitHub for PCs without the Store. Linux x86_64 packages (`.deb`, `.rpm`,
 and `AppImage`, glibc 2.34 or newer, with in-place updates for `AppImage` and
-release-page update notices for `.deb` and `.rpm`) are delivered in Unreleased.
+release-page update notices for `.deb` and `.rpm`) ship from 3.8.0, GPG-signed.
 All three platforms bundle the official MySQL 8.4 LTS client (`mysql`, `mysqldump`) as the
 last place the app looks for one, so a computer with no client installed can
 connect; installed clients keep precedence.
@@ -39,9 +39,9 @@ The app is Electron around the existing React/TypeScript workspace and Python
 engine. The
 working UI includes the new compact shell, command palette, full-width Server
 details, catalog completion and reviewed table-data edits. Setup and current
-limits are described in [Desktop app](docs/DESKTOP.md). SSH tunnels have
-shipped. The remaining proposed extensions are server history
-beyond parameter snapshots, object editing and incident collection.
+limits are described in [Desktop app](docs/DESKTOP.md). SSH tunnels and incident
+collection (**Capture when…** in Health) have shipped. The remaining proposed
+extensions are server history beyond parameter snapshots and object editing.
 
 Schema versions (shipped after 3.3.0) saves a database's schema locally and
 compares any two schemas, saved or read now on any connection, as a source
@@ -446,8 +446,8 @@ Taken in 3.3.3:
   visible instead of waiting to be turned on, waiting one full sampling
   interval after each completed read before starting the next one.
 - Linux x86_64 packages (`.deb`, `.rpm`, and `AppImage` with AppImage in-place
-  updates and release-page update notices for `.deb` and `.rpm`) are delivered
-  in Unreleased.
+  updates and release-page update notices for `.deb` and `.rpm`) ship from
+  3.8.0.
 
 Next, from the same comparison: Unix socket, TLS client certificate and init
 command connections; object editors for routines, triggers, events and views,
@@ -488,7 +488,7 @@ Possible follow-ups: per-partition free space from `information_schema.PARTITION
 
 Possible follow-ups: per-table buffer pool usage as an explicit opt-in (MySQL `INNODB_CACHED_INDEXES` is cheap; `INNODB_BUFFER_PAGE` scans the whole pool), and links from a plan's table to its I/O and index rows.
 
-**Shipped (backend): Full analysis report and workload attribution.** `POST /api/live/report` (`report-1.0`) runs every Server view once on one connection (at most three at a time, windowed views first) and composes ranked findings with their numbers, rule, why, caveat and a suggestion that is never applied, one "look at first" pick, and sections from memory to Performance Schema coverage, exported as text, JSON, Markdown, static HTML or a token-cheap digest. New read-only checks cover replication status on a replica, accounts without a password, anonymous accounts, `root` from any host, the MariaDB query cache and binary log expiry. Top statements orders and filters link Health's joins without an index and Indexes' full scans to the statement digests behind them, every table match labeled "text match, not proof". MySQLTuner served as a checklist only. Recorded live on MySQL 8.4 (a replica), MySQL 8.0 (as root and as a limited account) and MariaDB 11.4 (Performance Schema on and off). The workspace Tuning place (Scorecard and Full analysis tabs), Refresh all, and statement links are implemented. Galera configuration checks now name settings in Cluster and the Full analysis. Remaining families listed as not checked: the MyISAM key cache and Aria page cache, and a total memory budget shown as an upper bound.
+**Shipped (backend): Full analysis report and workload attribution.** `POST /api/live/report` (`report-1.0`) runs every Server view once on one connection (at most three at a time, windowed views first) and composes ranked findings with their numbers, rule, why, caveat and a suggestion that is never applied, one "look at first" pick, and sections from memory to Performance Schema coverage, exported as text, JSON, Markdown, static HTML or a token-cheap digest. New read-only checks cover replication status on a replica, accounts without a password, anonymous accounts, `root` from any host, the MariaDB query cache and binary log expiry. Top statements orders and filters link Health's joins without an index and Indexes' full scans to the statement digests behind them, every table match labeled "text match, not proof". MySQLTuner served as a checklist only. Recorded live on MySQL 8.4 (a replica), MySQL 8.0 (as root and as a limited account) and MariaDB 11.4 (Performance Schema on and off). The workspace Tuning place (Scorecard and Full analysis tabs), Refresh all, and statement links are implemented. Galera configuration checks now name settings in Cluster and the Full analysis. The Full analysis also includes the MyISAM key cache and Aria page cache checks (scoped to the Tables engine inventory) and a total memory budget configured scenario (not an upper bound; physical RAM stays unknown over SQL unless read through Host). Remaining items listed as not checked: OS memory, swap, CPU and disk (unless an open proved SSH session provides Host data) and Lock tables (who blocks whom).
 
 **Shipped (workspace and API): Upgrade check, dump, restore and clone.** Server > Setup > Maintenance and `POST /api/lifecycle/*` run MySQL Shell, `mysqldump`, `mariadb-dump` and the `mysql` client from the machine running myflames (passwords in a removed 0600 option file, CLONE's on stdin), with a plan and exact commands shown before a confirmation (typed target for restore and clone), the connection's write policy, progress, cancel of the process group and the server session, verification (manifest checksums, exact row counts, `clone_status` tied to this clone, the GTID set) and an audit record per attempt. Without MySQL Shell the upgrade check is a labeled partial subset whose reserved-word list matches `information_schema.KEYWORDS` read live on MySQL 8.0, 8.4 and 9.7. Validated live on MySQL 8.0.46, 8.4.11 and 9.7.2 (dump and restore both ways, a DATA DIRECTORY clone, in-place clones through the restart, cancel mid-copy) and MariaDB 11.4 (guidance paths). The workspace screen shipped too: Server > Setup > Maintenance (Tools, Upgrade check, Dump, Restore, Clone) with read-only preflights, confirmation sheets with the exact commands, job progress and Cancel, and `POST /api/lifecycle/jobs` so a reload or a lost Start reply finds a job instead of starting it twice. Next: wiring MariaDB `mariadb-backup` (backend exists; it needs the server host's files), and a live MariaDB dump and restore run with MariaDB client tools installed.
 

@@ -568,8 +568,9 @@ namespaces are restricted it prints the AppArmor profile commands only for an
 accepted path, otherwise asking the user to move or rename the AppImage to a
 private folder such as `~/Applications`); `.deb` and `.rpm` include `AppRun`
 root-owned, but their desktop entries do not use it.
-The `.deb` package recommends `libsecret-tools` and `zenity`; the `.rpm`
-package recommends `libsecret` and `zenity`. Both keep electron-builder's
+The `.deb` and `.rpm` packages recommend only `zenity` for file dialogs (saved
+passwords stay in myflames' own encrypted vault on every platform, so neither
+needs libsecret). Both keep electron-builder's
 default `afterInstall` hook for sandbox setup, which adds an AppArmor profile
 only where AppArmor is enabled and its parser accepts the profile. Packaged
 configuration and workspace data live in `$XDG_CONFIG_HOME/myflames-desktop`
