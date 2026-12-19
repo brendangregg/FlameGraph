@@ -40,10 +40,10 @@ export function ShowDuckdbPlan({ target, onOpenSql, blocked = "" }: {
     setBusy(false); setUnavailable(""); setError(""); setPendingReason(null);
     return () => { request.current?.abort(); request.current = null; };
   }, [identity, blocked]);
-  // A new privileges answer (a refresh after a GRANT or REVOKE) supersedes an
-  // earlier refusal; the next click prepares and checks again.
-  const gateState = gate?.state || "";
-  useEffect(() => { setUnavailable(""); }, [gateState]);
+  // A fresh privileges report of the target's connection (a refresh, for
+  // example after a GRANT or REVOKE) supersedes an earlier refusal, even when
+  // its answer is unchanged; the next click prepares and checks again.
+  useEffect(() => { setUnavailable(""); }, [report]);
   useEffect(() => {
     if (!pendingReason || busy) return;
     setPendingReason(null);

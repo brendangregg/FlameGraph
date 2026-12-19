@@ -140,6 +140,14 @@ try {
   await h.setPrivileges({ duckdb_profile: privilegeAnswer('allowed', 'SUPER') });
   await page.waitForFunction(() => document.querySelector('.duckdb-plan-notice button')?.getAttribute('aria-disabled') === 'false');
   assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount, 'a privileges refresh prepares nothing by itself');
+  // The same answer again, from a fresh report, also clears a new refusal.
+  await h.button("Show DuckDB's plan", '.duckdb-plan-notice ');
+  await page.waitForSelector('.why-disabled:popover-open');
+  assert.equal(calls('live/duckdb-profile/prepare').length, preparedCount + 1, 'the re-enabled button prepares again');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.duckdb-plan-notice button[aria-disabled=true]');
+  await h.setPrivileges({ duckdb_profile: privilegeAnswer('allowed', 'SUPER') });
+  await page.waitForFunction(() => document.querySelector('.duckdb-plan-notice button')?.getAttribute('aria-disabled') === 'false');
   await h.setPrivileges({});
 
   // The previous popover mounted the real shared host. A new capture must
