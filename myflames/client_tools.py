@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 
-from . import connector, managed_shell, server_info
+from . import connector, managed_shell, secret_store, server_info
 
 PROGRAMS = ('mysql', 'mariadb', 'mysqldump', 'mariadb-dump', 'mariadb-backup',
             'mariadb-upgrade', 'mysqlpump', 'mysqlsh')
@@ -698,8 +698,12 @@ def choice_keys(discovered, choices):
         try:
             if group is None:
                 raise ValueError('The installation is unavailable.')
+            if value != 'bundled':
+                secret_store.check_public_path(os.path.realpath(value))
             program = (group['programs'][_program(group, 'client')]['path'] if value == 'bundled'
                        else _choice_program(engine, value))
+            if value != 'bundled':
+                secret_store.check_public_path(os.path.realpath(program))
             connector.checked_program(program, bundled=value == 'bundled')
         except (OSError, ValueError, connector.ClientMissingError):
             errors[engine] = ('The client tools chosen in Settings > Client tools are no longer at %s.' % value)
@@ -744,8 +748,11 @@ def validate_choice(engine, path):
     # Refuse network/device paths before any stat can contact a remote host.
     if os.name == 'nt' and value.replace('/', '\\').startswith('\\\\'):
         raise ValueError('Choose a local client named mysql.exe or mariadb.exe.')
+    if not bundled:
+        secret_store.check_public_path(os.path.realpath(value))
     program = _choice_program(engine, value)
     if not bundled:
+        secret_store.check_public_path(os.path.realpath(program))
         connector._check_client_trust(program)
         connector._check_client_trust(os.path.realpath(program))
     banner = connector.probe_client(os.path.realpath(program), check_trust=not bundled, chosen=program)['version']
@@ -775,7 +782,9 @@ def discover_choices(choices, refresh=False, automatic=True, names=None):
         if not value or value == 'bundled':
             continue
         try:
+            secret_store.check_public_path(os.path.realpath(value))
             program = _choice_program(engine, value)
+            secret_store.check_public_path(os.path.realpath(program))
             connector._check_client_trust(program)
             connector._check_client_trust(os.path.realpath(program))
         except (ValueError, OSError):
@@ -822,7 +831,9 @@ def discover_lifecycle(path=None, common_dirs=None, choices=None, refresh=False,
         if not value or value == 'bundled':
             continue
         try:
+            secret_store.check_public_path(os.path.realpath(value))
             program = _choice_program(engine, value)
+            secret_store.check_public_path(os.path.realpath(program))
             connector._check_client_trust(program)
             connector._check_client_trust(os.path.realpath(program))
         except (ValueError, OSError):

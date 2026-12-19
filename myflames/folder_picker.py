@@ -36,6 +36,8 @@ import subprocess
 import sys
 import threading
 
+from . import secret_store
+
 TIMEOUT = 120
 PROMPT = 'Choose a directory for myflames'
 _MANUAL_FALLBACK = ' Type the directory path manually instead.'
@@ -201,6 +203,7 @@ def _validate(raw):
     if not os.path.isabs(raw):
         raise ValueError('The directory chooser returned a relative path: %s.%s'
                          % (raw, _MANUAL_FALLBACK))
+    secret_store.check_public_path(os.path.realpath(raw))
     if not os.path.isdir(raw):
         raise ValueError('The directory chooser returned a directory that does '
                          'not exist: %s.%s' % (raw, _MANUAL_FALLBACK))

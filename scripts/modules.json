@@ -80,6 +80,7 @@
         "test/test_folder_picker.py",
         "test/test_labels.py",
         "test/test_percona.py",
+        "test/test_private_paths.py",
         "test/test_redact_gate4.py",
         "test/test_redact_gate4_low.py",
         "test/test_redact_gate5.py",
@@ -300,6 +301,7 @@
         "test/test_perf_common.py",
         "test/test_perf_replay.py",
         "test/test_pin_mysql_shell.py",
+        "test/test_private_paths.py",
         "test/test_privileges.py",
         "test/test_readiness.py",
         "test/test_redact_clause_fallback.py",
@@ -692,6 +694,7 @@
         "test/test_connmap_guards.py",
         "test/test_consent_canary.py",
         "test/test_mysql57_views.py",
+        "test/test_private_paths.py",
         "test/test_redact_villagesql.py",
         "test/test_regex_anchors.py",
         "test/test_sensitive_budget_digest.py",
@@ -899,7 +902,8 @@
       "scripts": [],
       "tests": [
         "test/test_error_log.py",
-        "test/test_mysql57_views.py"
+        "test/test_mysql57_views.py",
+        "test/test_private_paths.py"
       ],
       "suites": [
         "errorlog-static.mjs",
@@ -1322,6 +1326,7 @@
         "test/test_lifecycle_cli.py",
         "test/test_lifecycle_errors.py",
         "test/test_pin_mysql_shell.py",
+        "test/test_private_paths.py",
         "test/test_redact_gate4.py",
         "test/test_redact_gate4_low.py",
         "test/test_redact_gate5.py",

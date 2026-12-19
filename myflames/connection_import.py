@@ -11,6 +11,8 @@ import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import secret_store
+
 MAX_BYTES = 2 * 1024 * 1024
 MAX_CONNECTIONS = 1000
 FILENAMES = {'workbench': 'connections.xml', 'dbeaver': 'data-sources.json'}
@@ -249,6 +251,7 @@ def read_file(path, tool):
     raw = str(path)
     if not os.path.isabs(raw) or any(ord(c) < 32 or ord(c) == 127 for c in raw):
         raise ValueError('Choose an absolute connection file path without control characters.')
+    secret_store.check_public_path(os.path.realpath(raw))
     path = Path(raw)
     if path.name != FILENAMES[tool] or path.is_symlink():
         raise ValueError('Choose %s, not a password store or a symbolic link.' % FILENAMES[tool])
