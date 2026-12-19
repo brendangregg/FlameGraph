@@ -1715,9 +1715,10 @@ and adds an AppArmor profile only where AppArmor is enabled and
 - **Signing.** The Linux desktop workflow uses two release jobs, `sign` and
   `verify-signed`, only for manual dispatch with `sign: true` on `master` in
   `vgrippa/myflames`. Both have read-only repository permissions and pin
-  actions to commit SHAs. The owner must configure the `linux-release`
-  environment with deployment branches limited to `master`, the owner as
-  required reviewer, and administrators not allowed to bypass protection.
+  actions to commit SHAs. The `linux-release` environment allows
+  deployments only from branch `master`, has no required reviewer (since
+  2026-12-19, when Linux signing became automatic like macOS and the Store),
+  and administrators cannot bypass protection.
   Store `LINUX_RELEASE_GPG_KEY` (armored private key) and
   `LINUX_RELEASE_GPG_PASSPHRASE` (which may be empty) only as environment
   secrets, never as repository secrets. Only `sign` uses this environment.
